@@ -101,6 +101,24 @@ def test_nope_checkpoint_has_no_override(tmp_path: Path):
     assert "--hf-overrides" not in _render(_vals(str(d), "1048576"))
 
 
+def test_ernie_bundled_yarn_is_left_alone(tmp_path: Path):
+    # ERNIE-5.5-Flash-Preview (ernie5_5_moe): checkpoint が YaRN (factor 16 /
+    # original 65536) を同梱し max_position_embeddings = 1M。scaling 済みなので
+    # 1M を選んでも launcher は rope を足さない (エンジンのテーブルがもう伸びている)
+    cfg = {"model_type": "ernie5_5_moe",
+           "architectures": ["Ernie5_5_MoeForCausalLM"],
+           "max_position_embeddings": 1048576,
+           "rope_scaling": {"rope_type": "yarn", "factor": 16.0,
+                            "beta_fast": 32, "beta_slow": 1,
+                            "original_max_position_embeddings": 65536}}
+    d = tmp_path / "model"
+    d.mkdir(exist_ok=True)
+    (d / "config.json").write_text(json.dumps(cfg), "utf-8")
+    assert "--hf-overrides" not in _render(_vals(str(d), "1048576"))
+    # 1M × 2並列 = 2M 総量でも 1人あたり 1M = trained 内 (同梱 YaRN の上限)
+    assert "--hf-overrides" not in _render(_vals(str(d), "2097152", "2"))
+
+
 def test_flat_config_writes_top_level_rope(tmp_path: Path):
     argv = _render(_vals(_checkpoint(tmp_path, nested=False), "524288"))
     payload = json.loads(argv[argv.index("--hf-overrides") + 1])

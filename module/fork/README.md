@@ -75,6 +75,23 @@ WebUI のセットアップタブ (モデルダウンロード) でも同じ置�
 上限は checkpoint の 1M。キャリブレーションは single (auto) が DSpark vs none を自動選定、
 multi が並行 / MoE ノブ + DSpark 腕を校正します (MTP ゲート env の調整対象はありません)。
 
+**ERNIE-5.5-Flash-Preview**: fork の `docs/models.md` known-good 表に
+`baidu/ERNIE-5.5-Flash-Preview` (block-fp8 dense + MXFP4 experts・280B total / 14B active) と
+`-FP8` 兄弟 (fp8 experts・同じ reader) が並び、セットアップ ② の対応モデル一覧から選べます。
+エキスパートは **offload 専用・TP=1 専用** (`--moe-strategy offload`。VRAM 常駐の fused は
+非対応)。KV は bf16 固定 (37 HCA 層の 128-token window + 圧縮 KV と、6 MLA-DSA 層の
+全履歴 latent/index slab) で `--kv-cache-dtype` の量子化は非対応 — ③ の稼働設定は
+KV 形式 / GPU 分割の質問を出さず、エキスパート配置は offload を推奨します。DSA slab は
+約 8.4KB/token (1M ≒ slab だけで 8.4GiB) なので長コンテキストは `--num-tokens` の
+予算取りが必要 (ウィザードの推奨は HCA tier 込みの約 48KB/token で計算)。YaRN
+(factor 16 / original 65536) は checkpoint 同梱で上限 1M がそのまま効きます
+(ランチャーは rope を足しません)。**投機デコードは非対応** (同梱 DSpark ヘッド
+`model.mtp.*` は未 served・config 時に拒否) — キャリブレーション single (auto) は
+投機 sweep をスキップして none / lookup を自動選定します。オプションの FlashIndexer
+ヘッドルーティング (64 indexer heads の top-8 でスコアする速度パス) は
+`--hf-overrides '{"enable_flashindexer": true}'` で有効化できます (ゲートは
+checkpoint の `flashindexer/` サブフォルダに同梱。既定は全ヘッドでスコア)。
+
 **GGUF は量子化を選んでダウンロード** (ウィザード ②): GGUF リポジトリは
 safetensors 配布と違い全量子化が 1 repo に入る (数十〜百 GB 級) ので、repo を
 選ぶと HF のファイル一覧から量子化を選択する欄が出ます (サイズ・分割ファイル

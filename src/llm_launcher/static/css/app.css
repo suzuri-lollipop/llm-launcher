@@ -411,10 +411,121 @@ button .ic{margin-right:1px}
 .cb-warn{margin-top:8px;padding:8px 10px;border-radius:var(--r2);font-size:12px;line-height:1.5;
   color:var(--warn);background:#fef7e0;border:1px solid #f5e0a0;display:flex;gap:6px;align-items:flex-start}
 .cb-warn .ic{margin-top:2px}
-.cb-live-text{margin-top:8px;padding:8px 10px;background:var(--bg2);border-radius:var(--r2);
-  font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow-y:auto}
 .cb-log{margin-top:8px;padding:10px;background:#101418;color:#d6e2f0;border-radius:var(--r2);
   font-size:11.5px;line-height:1.45;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+/* ---------------- ハーネス GUI セッション表示 (Gemini 風デザイン) ----------------
+   タスク → アシスタント (思考 / 本文) → ツールカード (引数 + 実行結果 + 成否) の時系列。
+   白いチャットサーフェス + 大きな角丸 + 余白広いタイポグラフィ + ソフトな面。
+   実行中カードと履歴の出力パネルで共用。スクロール枠は .cb-sess (ライブ) /
+   .cb-tx-body (履歴、中身は .cb-sess.flat) が持ち、末尾追従は data-logkey で行う。 */
+:root{
+  --gm-surface:#f8fafd; --gm-bubble:#f0f4f9; --gm-line:#e8eaed;
+  --gm-grad:linear-gradient(90deg,#4285f4,#9b72cb,#d96570);
+}
+.cb-live{position:relative;overflow:hidden;border-radius:16px;border-left:1px solid var(--line);
+  box-shadow:0 1px 3px rgba(60,64,67,.08)}
+.cb-live::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--gm-grad)}
+.cb-sess{margin-top:12px;max-height:480px;overflow:auto;padding:18px 20px;
+  background:var(--card);border:1px solid var(--gm-line);border-radius:24px;
+  scrollbar-width:thin;scrollbar-color:#dadce0 transparent}
+.cb-sess::-webkit-scrollbar{width:8px}
+.cb-sess::-webkit-scrollbar-thumb{background:#dadce0;border-radius:99px}
+.cb-sess.flat{margin:0;max-height:none;overflow:visible;padding:0;border:0;background:transparent}
+.cb-sess-wait{margin-top:12px;padding:14px 18px;background:var(--gm-surface);border:0;
+  border-radius:20px;font-size:13px;color:var(--sub);display:flex;gap:8px;align-items:center}
+.cb-s-empty{padding:18px 6px;font-size:13px}
+.cb-s-note{font-size:11.5px;color:var(--sub);padding:2px 2px 8px;display:flex;gap:6px;align-items:center}
+.cb-s-who{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;
+  color:#444746;letter-spacing:.2px;margin-bottom:6px}
+.cb-s-who .ic{color:#9b72cb}
+.cb-s-meta{margin-left:auto;font-weight:400;font-size:11px;color:#80868b;white-space:nowrap}
+.cb-s-user{margin-bottom:14px}
+.cb-s-user .cb-s-who{color:var(--acc)}
+.cb-s-user .cb-s-who .ic{color:var(--acc)}
+.cb-s-task{border:0;background:var(--gm-bubble);border-radius:24px}
+.cb-s-task summary{display:flex;gap:8px;align-items:center;padding:13px 18px;font-size:13px;
+  cursor:pointer;min-height:0;list-style:none;border-radius:24px}
+.cb-s-task summary::-webkit-details-marker{display:none}
+.cb-s-task summary:hover{background:#e9eef6}
+.cb-s-task summary .ellip{min-width:0;flex:0 1 auto}
+.cb-s-taskbody{margin:0;padding:13px 18px;font-size:12.5px;line-height:1.65;white-space:pre-wrap;
+  word-break:break-word;max-height:280px;overflow:auto;background:var(--gm-bubble);border-radius:24px}
+.cb-s-task .cb-s-taskbody{border-top:1px solid #e3e9f2;border-radius:0 0 24px 24px}
+.cb-s-msg{padding:12px 0;border-top:1px solid #f1f3f4}
+.cb-s-msg:first-child{border-top:0}
+.cb-s-think{border:0;border-radius:16px;background:var(--gm-surface);margin:6px 0}
+.cb-s-think summary{display:flex;gap:7px;align-items:center;padding:9px 14px;font-size:12.5px;
+  color:#7c5cbf;font-weight:600;cursor:pointer;min-height:0;list-style:none;border-radius:16px}
+.cb-s-think summary::-webkit-details-marker{display:none}
+.cb-s-think summary:hover{background:#f0f4f9}
+.cb-s-think summary .ic{color:#9b72cb}
+.cb-s-think summary .muted{font-weight:400;color:#80868b}
+.cb-s-thinkbody{padding:10px 14px;border-top:1px solid var(--gm-line);font-size:12.5px;
+  color:#5f6368;line-height:1.7;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto}
+.cb-s-text{font-size:13.5px;line-height:1.75;color:#1f1f1f;word-break:break-word;overflow-wrap:anywhere}
+.cb-s-text .pg-pre{margin:8px 0;border-radius:12px;border-color:var(--gm-line);background:var(--gm-surface)}
+.cb-s-text .pg-pre code{color:#188038}
+.cb-s-text .pg-ic{border-radius:6px;background:var(--gm-surface);border-color:var(--gm-line)}
+.cb-cursor::after{content:"▍";color:#9b72cb;animation:pgblink 1s steps(1) infinite}
+.cb-s-err{margin-top:8px;padding:10px 14px;border-radius:16px;font-size:12.5px;line-height:1.6;
+  color:var(--err);background:#fce8e6;border:0;display:flex;gap:8px;align-items:flex-start}
+.cb-s-retry{margin:8px 0;padding:9px 14px;border-radius:16px;font-size:12px;line-height:1.6;
+  color:var(--warn);background:#fef7e0;border:0;display:flex;gap:8px;align-items:flex-start}
+/* ライブ活動 footer: Gemini 風グラデーションシマー + パルスドット */
+.cb-s-live{display:flex;align-items:center;gap:9px;padding:12px 2px 2px;font-size:13px;font-weight:600}
+.cb-s-act{background:var(--gm-grad);background-size:200% 100%;-webkit-background-clip:text;
+  background-clip:text;color:transparent;animation:gmsheen 2.4s linear infinite}
+@keyframes gmsheen{to{background-position:-200% 0}}
+.cb-s-pulse{width:9px;height:9px;border-radius:50%;background:var(--gm-grad);flex:none;
+  animation:gmpulse 1.4s ease-in-out infinite}
+@keyframes gmpulse{50%{opacity:.35;transform:scale(.8)}}
+.cb-s-live .muted{margin-left:auto;font-weight:400;white-space:nowrap;font-size:11.5px}
+/* ツールカード: ソフトな面 + 大きな角丸 + ホバーで浮く。閉じていても結果 1 行目が見える */
+.cb-tool{border:1px solid transparent;border-radius:16px;background:var(--gm-surface);margin:8px 0;
+  transition:border-color .15s,box-shadow .15s}
+.cb-tool:hover{border-color:var(--gm-line);box-shadow:0 1px 3px rgba(60,64,67,.1)}
+.cb-tool summary{display:flex;align-items:center;gap:9px;padding:10px 14px;cursor:pointer;
+  font-size:12.5px;min-height:0;flex-wrap:wrap;list-style:none;border-radius:16px}
+.cb-tool summary::-webkit-details-marker{display:none}
+.cb-tool-ic{flex:none;display:inline-flex;align-items:center;justify-content:center;
+  width:26px;height:26px;border-radius:50%;background:var(--card);color:#5f6368;
+  box-shadow:0 1px 2px rgba(60,64,67,.12)}
+.cb-tool-ic .ic{width:14px;height:14px}
+.cb-tool-name{font-weight:600;flex:none;color:#1f1f1f}
+.cb-tool-brief{color:#5f6368;min-width:0;flex:1 1 auto;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.cb-tool-st{margin-left:auto;font-size:11px;color:#5f6368;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:5px;flex:none;
+  background:var(--card);border-radius:999px;padding:3px 9px;box-shadow:0 1px 2px rgba(60,64,67,.08)}
+.cb-tool-ok{color:var(--ok);font-weight:700}
+.cb-tool-x{color:var(--err);font-weight:700}
+.cb-tool-q{color:#80868b}
+.cb-tool.done .cb-tool-st{color:var(--ok)}
+.cb-tool.done .cb-tool-ic{color:var(--ok)}
+.cb-tool.error{background:#fdf3f2}
+.cb-tool.error .cb-tool-ic{color:var(--err)}
+.cb-tool.error .cb-tool-st{color:var(--err)}
+.cb-tool.running .cb-tool-ic,.cb-tool.streaming .cb-tool-ic{color:var(--acc)}
+.cb-tool-peek{flex-basis:100%;font-size:11.5px;color:#80868b;padding-left:35px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cb-tool[open] .cb-tool-peek{display:none}
+.cb-tool-body{border-top:1px solid var(--gm-line);padding:12px 14px}
+.cb-tool-lab{font-size:11px;font-weight:600;color:#5f6368;letter-spacing:.2px;margin:8px 0 4px}
+.cb-tool-lab:first-child{margin-top:0}
+.cb-tool-lab .muted{font-weight:400;color:#80868b}
+.cb-tool-body pre{margin:0;padding:9px 12px;background:var(--card);border:1px solid var(--gm-line);
+  border-radius:12px;font-size:11.5px;line-height:1.55;white-space:pre-wrap;
+  word-break:break-word;max-height:260px;overflow:auto}
+.cb-tool-old{background:#fdf3f2!important;border-color:#f5c0bb!important;color:#a50e0e}
+.cb-tool-new{background:#eef7f0!important;border-color:#ceead6!important;color:#0d652d}
+.cb-tool-out{margin-top:8px}
+.cb-tool-out.err pre{background:#fce8e6;border-color:#f5c0bb;color:var(--err)}
+.cb-tool-run{display:flex;gap:7px;align-items:center;font-size:12px;padding:4px 0;color:#5f6368}
+@media(max-width:560px){
+  .cb-sess{max-height:400px;padding:14px 14px;border-radius:20px}
+  .cb-tool-brief{flex-basis:100%;order:5;padding-left:35px}
+  .cb-tool-peek{padding-left:35px}
+}
 .cb-hrow{padding:12px 14px}
 /* 出力履歴 (モデルが出力したトークン内容: text / thinking / ツール引数) */
 .cb-tx{margin-top:10px;border:1px solid var(--line);border-radius:var(--r2);background:var(--bg2);padding:8px 10px}
@@ -422,15 +533,6 @@ button .ic{margin-right:1px}
 .cb-tx-tab{font-size:11.5px;padding:4px 10px;margin-bottom:0;border-bottom:0;border-radius:6px}
 .cb-tx-tab.on{background:#e8f0fe}
 .cb-tx-body{margin-top:6px;max-height:480px;overflow:auto}
-.cb-tx-msg{padding:8px 6px;border-top:1px solid var(--line)}
-.cb-tx-msg:first-child{border-top:0}
-.cb-tx-hd{font-size:11px;margin-bottom:4px}
-.cb-tx-text{margin:4px 0;padding:8px 10px;background:var(--card);border:1px solid var(--line);border-radius:var(--r2);
-  font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word}
-.cb-tx-think,.cb-tx-args{margin:4px 0;padding:8px 10px;background:#101418;color:#d6e2f0;border-radius:var(--r2);
-  font-size:11.5px;line-height:1.45;max-height:300px;overflow:auto;white-space:pre-wrap;word-break:break-word}
-.cb-tx .adv{margin-top:4px}
-.cb-tx .adv summary{font-size:11.5px}
 /* メトリクス比較表 (実行を列にする) */
 .cb-table{border-collapse:collapse;width:100%;font-size:12px}
 .cb-table th,.cb-table td{border:1px solid var(--line);padding:6px 9px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
