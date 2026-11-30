@@ -42,7 +42,7 @@ NODE_DRIVER = """
 const items = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const out = items.map(it => {
   if (it.kind === "hw") return { name: it.name, hw: hwFromSystem(it.sys) };
-  if (it.kind === "kvbytes") return { name: it.name, bytes: cfKvBytes(it.kv) };
+  if (it.kind === "kvbytes") return { name: it.name, bytes: cfKvBytes(it.kv, it.model) };
   if (it.kind === "ggufbase") return { name: it.name, base: ggufBase(it.fname) };
   if (it.kind === "gguftext") return { name: it.name, bases: ggufTextBases(it.gguf) };
   if (it.kind === "ftmodel") return { name: it.name, mi: ftModelInfo(it.dlReq, it.job, it.mdList, it.modelPath, it.localList) };
@@ -518,12 +518,18 @@ def test_gguf_text_bases_excludes_drafter_sidecars():
 
 def test_ft_model_info_family_detection():
     md = [{"name": "Inkling-2-Mini", "repo_id": "unsloth/Inkling-2-Mini-GGUF"},
-          {"name": "Qwen3.8-Flash-Next", "repo_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4"}]
+          {"name": "Qwen3.8-Flash-Next", "repo_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4"},
+          {"name": "ERNIE-5.5-Flash-Preview", "repo_id": "baidu/ERNIE-5.5-Flash-Preview"},
+          {"name": "ERNIE-5.5-Flash-Preview", "repo_id": "baidu/ERNIE-5.5-Flash-Preview-FP8"}]
     got = _run([
         {"kind": "ftmodel", "name": "inkling", "mdList": md,
          "dlReq": {"repo_id": "unsloth/Inkling-2-Mini-GGUF"}},
         {"kind": "ftmodel", "name": "qwen", "mdList": md,
          "dlReq": {"repo_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4"}},
+        {"kind": "ftmodel", "name": "ernie", "mdList": md,
+         "dlReq": {"repo_id": "baidu/ERNIE-5.5-Flash-Preview"}},
+        {"kind": "ftmodel", "name": "ernie_fp8", "mdList": md,
+         "dlReq": {"repo_id": "baidu/ERNIE-5.5-Flash-Preview-FP8"}},
         {"kind": "ftmodel", "name": "unknown", "mdList": md,
          "dlReq": {"repo_id": "someone/Unknown-Model"}},
         {"kind": "ftmodel", "name": "local", "mdList": md, "dlReq": None, "job": None,
@@ -533,11 +539,17 @@ def test_ft_model_info_family_detection():
          "dlReq": {"repo_id": "org/Qwen3.8-Flash-Next-GGUF"}},
     ])
     assert got["inkling"]["mi"] == {"name": "Inkling-2-Mini", "repo": "unsloth/Inkling-2-Mini-GGUF",
-                                    "ple": False, "inkling": True, "known": True}
+                                    "ple": False, "inkling": True, "ernie": False, "known": True}
     assert got["qwen"]["mi"]["ple"] is True and got["qwen"]["mi"]["inkling"] is False
+    # ERNIE 5.5 (本家 / -FP8 兄弟) は ernie 家系 (KV bf16 固定・TP1 専用・投機非対応)
+    assert got["ernie"]["mi"] == {"name": "ERNIE-5.5-Flash-Preview",
+                                  "repo": "baidu/ERNIE-5.5-Flash-Preview",
+                                  "ple": False, "inkling": False, "ernie": True, "known": True}
+    assert got["ernie_fp8"]["mi"]["ernie"] is True and got["ernie_fp8"]["mi"]["known"] is True
     # 表に無い repo は known=false (質問を絞らない保守側)。repo 名からの家系判定は効く
     assert got["unknown"]["mi"]["known"] is False
     assert got["unknown"]["mi"]["ple"] is False and got["unknown"]["mi"]["inkling"] is False
+    assert got["unknown"]["mi"]["ernie"] is False
     # 済みモデル採用 (job/dlReq 無し) は model_path → スキャン一覧で repo を復元
     assert got["local"]["mi"]["inkling"] is True and got["local"]["mi"]["known"] is True
     assert got["gguf_repo_name"]["mi"]["ple"] is True
@@ -586,3 +598,51 @@ def test_inkling_kernel_and_multi_gpu_recommendations():
     assert got["ink_1gpu"]["rec"]["tp"] is None      # 1 枚では複数 GPU 方式を推奨しない
     assert got["qwen_2gpu"]["rec"]["kern"] is None
     assert got["qwen_2gpu"]["rec"]["tp"] is None
+
+
+def test_ernie_kv_is_bf16_fixed_and_moe_offload_only():
+    """ERNIE 5.5: KV は bf16 固定 (pool が量子化形式を持たない) なので環境によらず
+    auto (エンジン既定 = bf16)。エキスパートは offload 専用なので auto ではなく offload 推奨。
+    他家系の環境ベース推奨 (fp8 / auto) は変わらない。"""
+    er = {"ernie": True, "inkling": False, "ple": False, "known": True}
+    got = _run([
+        {"kind": "rec", "name": "er_tight", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)]), "sel": _sel(), "engine": None, "model": er},
+        {"kind": "rec", "name": "er_ample", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(96, cc=9.0)]), "sel": _sel(), "engine": None, "model": er},
+        {"kind": "rec", "name": "er_no_gpu", "backend": "freetoken-fork",
+         "sys": None, "sel": _sel(), "engine": None, "model": er},
+        {"kind": "rec", "name": "qwen_tight", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)]), "sel": _sel(), "engine": None,
+         "model": {"ernie": False, "inkling": False, "ple": True, "known": True}},
+    ])
+    for nm in ("er_tight", "er_ample", "er_no_gpu"):
+        assert got[nm]["rec"]["kv"] == "auto"
+        assert "bf16" in got[nm]["why"]["kv"]
+    assert got["er_tight"]["rec"]["moe"] == "offload"
+    assert "offload" in got["er_tight"]["why"]["moe"]
+    assert got["qwen_tight"]["rec"]["kv"] == "fp8"     # 他家系は不変
+    assert got["qwen_tight"]["rec"]["moe"] == "auto"
+
+
+def test_ernie_kv_bytes_use_dsa_slab_cost_model():
+    """ERNIE 5.5 の KV 予算は実コスト目安 ≒48KB/token (全履歴 DSA slab 8.4KB +
+    HCA window/圧縮/state ring・既定 swa 比 0.2)。汎用 bf16 目安 (96KiB) の半分で、
+    24GB カードなら 512K まで収まる推奨になる (汎用目安だと 256K 止まり)。"""
+    er = {"ernie": True, "inkling": False, "ple": False, "known": True}
+    got = _run([
+        {"kind": "kvbytes", "name": "ernie_bf16", "kv": "auto", "model": er},
+        {"kind": "kvbytes", "name": "ernie_fp8_sel", "kv": "fp8", "model": er},
+        {"kind": "kvbytes", "name": "plain_bf16", "kv": "auto"},
+        {"kind": "rec", "name": "er_ctx", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)]), "sel": _sel(ctx="131072", kv="auto", par="1"),
+         "engine": None, "model": er},
+        {"kind": "rec", "name": "plain_ctx", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)]), "sel": _sel(ctx="131072", kv="auto", par="1"),
+         "engine": None, "model": {"ernie": False, "inkling": False, "ple": True, "known": True}},
+    ])
+    assert got["ernie_bf16"]["bytes"] == 48 * 1024
+    assert got["ernie_fp8_sel"]["bytes"] == 48 * 1024   # KV 形式の選択に関わらず bf16 固定
+    assert got["plain_bf16"]["bytes"] == 96 * 1024
+    assert got["er_ctx"]["rec"]["ctx"] == "524288"
+    assert got["plain_ctx"]["rec"]["ctx"] == "262144"

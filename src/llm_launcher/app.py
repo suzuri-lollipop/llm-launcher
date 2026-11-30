@@ -697,6 +697,7 @@ def create_app(root: Path) -> FastAPI:
     app.state.root = root
     app.state.auth = auth
     app.state.auth_enabled = auth_enabled
+    app.state.coding = coding
 
     @app.on_event("startup")
     async def _startup() -> None:
@@ -3042,6 +3043,35 @@ def create_app(root: Path) -> FastAPI:
             return await asyncio.to_thread(coding.transcript, rid, phase)
         except CodingError as e:
             raise HTTPException(422, str(e))
+
+    @app.get("/api/coding/runs/{rid}/stream")
+    async def coding_stream(rid: str) -> Any:
+        """実装状況のライブ配信 (SSE)。接続時にスナップショット (hello) を送り、
+        以降はトークン delta (120ms 合流) / ツール成否 / フェーズ / 進捗を逐次流す。
+        ブラウザは EventSource で接続 (Cookie 認証)。切断時は自動再接続される。"""
+        if not coding.get(rid):
+            raise HTTPException(404, "コーディングベンチマークが見つかりません")
+        q, hello = coding.stream_subscribe(rid)
+
+        async def _events():
+            try:
+                yield f"data: {json.dumps(hello, ensure_ascii=False)}\n\n"
+                while True:
+                    try:
+                        msg = await asyncio.wait_for(q.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": ping\n\n"      # プロキシ / ブラウザの切断防止
+                        continue
+                    yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+                    if msg.get("t") == "status" and msg.get("status") in (
+                            "completed", "failed", "cancelled", "lost"):
+                        break
+            finally:
+                coding.stream_unsubscribe(rid, q)
+
+        return StreamingResponse(_events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache",
+                                          "X-Accel-Buffering": "no"})
 
     # ------------------------------------------------------------ preview / viewer
 

@@ -1485,8 +1485,13 @@ function hwFromSystem(sys) {
 
 /* KV 1 トークンあたりのバイト数の保守的な目安。基準は Qwen3-30B-A3B クラス MoE
    (48 layers × 4 KV heads × 128 dim × 2 (K+V) = 96 KiB/token bf16、fp8/int8 は半減)。
-   dense な小型モデルには過大見積もり = 推奨は常に安全側に倒れる (実測は調整⑤の仕事)。 */
-function cfKvBytes(kv) {
+   dense な小型モデルには過大見積もり = 推奨は常に安全側に倒れる (実測は調整⑤の仕事)。
+   model は ftModelInfo の結果 (家系が判明しているときの実コスト目安)。 */
+function cfKvBytes(kv, model) {
+  /* ERNIE 5.5: KV は bf16 固定。全履歴 DSA latent/index slab が 6 層 × (576+128) × 2B
+     ≒ 8.4 KB/token、これに HCA の window / 圧縮 KV / compress-state ring (既定 swa 比 0.2)
+     が乗って合計 ≒ 48 KB/token (エンジン cost model ernie55_cache_per_page 相当)。 */
+  if (model && model.ernie) return 48 * 1024;
   const k = String(kv || "").toLowerCase();
   if (k === "fp8" || k === "int8" || k === "fp8_per_token_head") return 48 * 1024;
   if (k === "q4_0") return 24 * 1024;
@@ -1513,8 +1518,8 @@ function ggufTextBases(ggufList) {
 
 /* freetoken-fork の選択モデル家系 (docs/models.md 表 = mdList が正)。
    PLE は Qwen3.8-Flash-Next 系だけ / Inkling-2-Mini は K/V が L2・RMS 正規化済みで
-   int8 KV が fp8 より高精度。known=false (表に無い手入力 repo 等) のときは
-   質問を絞らない (保守側 — PLE 搭載かも知れないので質問は残す)。 */
+   int8 KV が fp8 より高精度 / ERNIE-5.5 は KV が bf16 固定・TP1 専用・投機デコード非対応。
+   known=false (表に無い手入力 repo 等) のときは質問を絞らない (保守側 — PLE 搭載かも知れない)。 */
 function ftModelInfo(dlReq, job, mdList, modelPath, localList) {
   let repo = String((dlReq || {}).repo_id || (job || {}).repo_id || "");
   if (!repo && modelPath) {
@@ -1525,7 +1530,7 @@ function ftModelInfo(dlReq, job, mdList, modelPath, localList) {
   const name = ent ? String(ent.name) : "";
   const src = name || repo;
   return { name, repo, ple: /qwen3\.8-flash-next/i.test(src),
-           inkling: /inkling/i.test(src), known: !!ent };
+           inkling: /inkling/i.test(src), ernie: /ernie/i.test(src), known: !!ent };
 }
 
 /* backend + 環境 + 現在の選択 + Strata / Maya エンジン値 → 質問ごとの推奨 {v, why}。
@@ -1552,6 +1557,10 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
      環境非依存の推奨 (out と同じ立場)。 */
   if (backend === "freetoken-fork" && model && model.inkling)
     rec.kv = { v: "int8", why: "Inkling-2-Mini の K/V は L2・RMS 正規化済み — 一様量子化の int8 が fp8 (仮数3bit) より高精度" };
+  /* ERNIE 5.5 の KV は bf16 固定 (HCA window + 全履歴 DSA slab の pool は bf16 しか
+     持たない — --kv-cache-dtype の量子化形式は起動時に拒否される)。モデル固有の事実。 */
+  if (backend === "freetoken-fork" && model && model.ernie)
+    rec.kv = { v: "auto", why: "ERNIE 5.5 の KV は bf16 固定 (HCA window + 全履歴 DSA slab) — KV 量子化 (--kv-cache-dtype) は非対応" };
   if (backend === "basalt")
     rec.vis = { v: "dynamic", why: "エンジンが必要時に読む — 常駐VRAMなし" };
   if (!hw) return rec;   // GPU 不明 → 環境ベースの推奨は出さない (workload 推奨だけ)
@@ -1579,7 +1588,7 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
   /* VRAM は LLM 専用前提で全量を予算の上限とする (2026-11-15 方針: 一律の重み予約は
      計算外。重みの配置と起動時の実空き検査はエンジン側 — Strata はエンジン値が優先)。 */
   const budget = vram;
-  const kvB = cfKvBytes(sel.kv);
+  const kvB = cfKvBytes(sel.kv, model);
   const parNow = Number(sel.par) > 0 ? Number(sel.par) : 1;
   /* RAM 上限: 1 スロットあたりホスト側バッファ 4GiB 目安、RAM の半分まで。 */
   const ramCap = hw.ramGiB ? ([1, 2, 4, 8].filter(p => p * 4 <= hw.ramGiB * 0.5).pop() || 1) : 8;
@@ -1620,7 +1629,7 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
     rec.kv = tight && ccMin >= 8
       ? { v: "fp8", why: `${vramTxt} はタイト + fp8 対応 GPU → メモリ半減` }
       : { v: "bf16", why: tight ? "GPU の fp8 対応が不明 → 安全な形式" : `${vramTxt} に余裕 → 品質優先` };
-  else if (backend === "freetoken-fork" && !(model && model.inkling))
+  else if (backend === "freetoken-fork" && !(model && (model.inkling || model.ernie)))
     rec.kv = tight && ccMin >= 8
       ? { v: "fp8", why: `${vramTxt} はタイト + fp8 対応 GPU → メモリ半減` }
       : tight && ccMin >= 7.5
@@ -1635,7 +1644,11 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
      RAM に余裕 (96GiB 以上) があれば pinned で取得を速く、無ければ既定の disk。
      VRAM 常駐は 1 枚あたり約 48GiB の空きが必要なので自動推奨しない (明示選択に任せる)。 */
   if (backend === "freetoken-fork") {
-    rec.moe = { v: "auto", why: "エンジン判定に任せる — 離散GPU→offload (RAM+VRAMキャッシュ)、統合メモリ (GB10)→VRAM常駐" };
+    /* ERNIE 5.5 の MXFP4 エキスパートは offload 専用 (RAM ピン留め + VRAM キャッシュ。
+       fused は非対応・TP=1 専用) — auto に任せず offload を推奨する。 */
+    rec.moe = model && model.ernie
+      ? { v: "offload", why: "ERNIE 5.5 のエキスパートは offload 専用 (RAMピン留め+VRAMキャッシュ) — VRAM常駐 (fused) は非対応・TP1専用" }
+      : { v: "auto", why: "エンジン判定に任せる — 離散GPU→offload (RAM+VRAMキャッシュ)、統合メモリ (GB10)→VRAM常駐" };
     rec.ple = (hw.ramGiB || 0) >= 96
       ? { v: "pinned", why: `RAM ${Math.round(hw.ramGiB)}GB に余裕 — 約48GiBのテーブルをRAMへ一括ロードして取得を高速化` }
       : { v: "disk", why: "エンジン既定 — 約48GiBのテーブルを必要時にチェックポイントから読み、RAM/VRAMを節約" };
@@ -2118,6 +2131,14 @@ async function renderConfig() {
           opts: [["1", "1枚", ""], ["tp", "TP (2枚)", ""], ["split", "Layer split (2枚)", ""]], cur: v => v };
       } else delete cfg.tp;
     } else delete cfg.kern;
+    if (W.ftModel.ernie) {
+      /* ERNIE 5.5: KV は bf16 固定 (pool が量子化形式を持たない — --kv-cache-dtype は
+         起動時に拒否)・TP=1 専用 (MXFP4 エキスパートは offload 専用)。両質問とも出さない。
+         ctx には全履歴 DSA slab の予算注意を足す (fork docs/models.md の Notes)。 */
+      delete cfg.kv; delete cfg.tp;
+      if (cfg.ctx) cfg.ctx = { ...cfg.ctx,
+        hint: cfg.ctx.hint + "。ERNIE 5.5: DSA 層の全履歴 slab が約8.4KB/token (1M ≒ slab だけで 8.4GiB) — 長コンテキストは KV 総量 (--num-tokens) の予算取りが必要です" };
+    }
   }
   /* 実際に描画する質問セットを記録する: 保存 (cf-go) / 推奨タグ / 補足は
      この出し分け込みの定義を使う (RUNCFG の静的定義だと Maya GLM で
@@ -2672,6 +2693,8 @@ async function renderCal() {
       caInfo += "\nこのモデルは調整不要です (エンジンが起動ごとに速度とメモリ配置をこの PC へ自動で合わせます)。スキップしてください。";
     if (calIsFt() && ftIsInkling((W.calPick || {}).values, (W.calPick || {}).name))
       caInfo += "\nInkling-2-Mini: MTP ヘッドは無いため、single は DSpark (公式 drafter) vs none の自動選定になります (DSpark は TP1 専用)。multi は並行 / MoE ノブを校正します。";
+    if (calIsFt() && ftIsErnie((W.calPick || {}).values, (W.calPick || {}).name))
+      caInfo += "\nERNIE 5.5: 投機デコードは非対応です (同梱 DSpark ヘッドは未 served — 起動時に拒否されます)。single は none / lookup のみの自動選定になります。multi は並行 / MoE ノブを校正します。";
     setInfo("#ca-info", caInfo);
     /* FreeToken 系: 校正対象 (single / multi) の説明 — ダッシュボードの
        「キャリブレーション」タブと同じ問いをウィザードでも出す (2026-11-17 報告:
@@ -2706,17 +2729,26 @@ const ftIsInkling = (v, name) => {
   return String(v.speculative_algorithm || "") === "dspark"
     || /inkling/i.test(`${v.model_path || ""} ${v.config || ""} ${v.served_model_name || ""} ${name || ""}`);
 };
+/* ERNIE-5.5 判定 (表示の出し分け用): モデル参照に ernie を含む。投機デコード自体が
+   非対応 (同梱 DSpark ヘッドは未 served) なので投機値による判定は無い。
+   校正の実判定はサーバー側 (calibrate._ft_phase_a_spec) が config.json の model_type で行う */
+const ftIsErnie = (v, name) => {
+  v = v || {};
+  return /ernie/i.test(`${v.model_path || ""} ${v.config || ""} ${v.served_model_name || ""} ${name || ""}`);
+};
 /* 選択中の校正対象に合わせて所要時間目安 (ca-time) と 1 行補足を出し分ける。
    single = 全部測りの 1 発 (3〜4 時間) / multi = 4 腕 × エンジン再起動 (15〜25 分) */
 function syncCalTime() {
   if (!calIsFt()) return;   // 他バックエンドの ca-time は renderCal が設定する
   const multi = $("#ca-mode").value === "multi";
   const ik = ftIsInkling((W.calPick || {}).values, (W.calPick || {}).name);
+  const er = ftIsErnie((W.calPick || {}).values, (W.calPick || {}).name);
   $("#ca-time").textContent = multi
     ? "multi は目安 15〜25 分かかります (4 腕 × エンジン再起動)"
     : "FreeToken は目安 3〜4 時間かかります (全部測りの 1 発)";
   $("#ca-mode-hint").textContent = multi
     ? "none / mixed / piped / piped+short-first を全並列数の 2 プローブで実測し、合算 tok/s 優先で選定 (stall は悪化ガード) して勝者の並行ノブ一式を書き戻します"
+    : er ? "ERNIE 5.5 は投機デコード非対応 — none / lookup から自動選定し、勝者の env を書き戻します (投機フラグは立てません)"
     : ik ? "none / DSpark (Inkling-2-Mini 公式 drafter) から自動選定し、勝者の --speculative-algorithm と env を書き戻します"
     : "none / MTP / lookup から自動選定し、勝者の --speculative と env を書き戻します";
 }

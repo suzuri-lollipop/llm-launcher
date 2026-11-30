@@ -18,6 +18,7 @@ import asyncio
 import json
 import stat
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -106,7 +107,10 @@ argv = sys.argv[1:]
 if "--version" in argv:
     print("fake-pi 1.0.0")
     sys.exit(0)
-prompt = argv[argv.index("--") + 1] if "--" in argv else ""
+raw = argv[argv.index("--") + 1] if "--" in argv else ""
+# launcher はプロンプトを argv に直接載せず @file で渡す (自己 kill 回避)。
+# 実 pi と同じく @file を展開して本文として扱う。
+prompt = Path(raw[1:]).read_text(encoding="utf-8") if raw.startswith("@") else raw
 if "FAIL_PI" in prompt:
     print("boom: provider unreachable", file=sys.stderr)
     sys.exit(1)
@@ -1848,6 +1852,420 @@ def test_api_transcript(tmp_path):
         st, r = await client.get("/api/coding/runs/missing/transcript")
         assert st == 404
     asyncio.run(go())
+
+
+# ------------------------------------------------------------------ 12b. ハーネス GUI タイムライン (items)
+# pi JSONL → タスク / アシスタント (思考・本文) / ツールカード (引数 + 結果 + 成否) /
+# 再試行 の時系列 + 生成中ライブ状態。実行中カードと履歴パネルがこれを描く。
+
+
+def _timeline_events():
+    return [
+        {"type": "message_end", "message": {"role": "user", "content": "依頼本文"}},
+        {"type": "message_start", "message": {"role": "assistant"}},
+        {"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "contentIndex": 0, "delta": "まず作る"}},
+        {"type": "message_end", "message": {
+            "role": "assistant", "timestamp": 1000, "stopReason": "toolUse",
+            "usage": {"input": 10, "output": 5},
+            "content": [
+                {"type": "thinking", "thinking": "まず作る"},
+                {"type": "text", "text": "作成します"},
+                {"type": "toolCall", "id": "c1", "name": "write",
+                 "arguments": {"file_path": "a.txt", "content": "hello"}},
+                {"type": "toolCall", "id": "c2", "name": "bash",
+                 "arguments": {"command": "false"}}]}},
+        {"type": "tool_execution_start", "toolCallId": "c1", "toolName": "write",
+         "args": {"file_path": "a.txt", "content": "hello"}},
+        {"type": "tool_execution_end", "toolCallId": "c1", "toolName": "write",
+         "isError": False, "result": {"content": [{"type": "text", "text": "wrote 5 bytes"}]}},
+        {"type": "tool_execution_start", "toolCallId": "c2", "toolName": "bash",
+         "args": {"command": "false"}},
+        {"type": "tool_execution_end", "toolCallId": "c2", "toolName": "bash",
+         "isError": True, "result": {"content": [{"type": "text", "text": "exited with code 1"}]}},
+        {"type": "turn_end", "message": {"role": "assistant", "timestamp": 1000},
+         "toolResults": [
+             {"toolCallId": "c1", "timestamp": 2500},
+             {"toolCallId": "c2", "timestamp": 1200}]},
+        {"type": "auto_retry_start", "attempt": 2, "errorMessage": "overloaded"},
+        {"type": "message_end", "message": {
+            "role": "assistant", "stopReason": "stop", "usage": {"input": 20, "output": 3},
+            "content": [{"type": "text", "text": "完了しました"}]}},
+    ]
+
+
+def _seed_timeline_log(tmp_path, rid="cb_tl", events=None):
+    logs = CodingAssets(tmp_path).runs_dir / rid / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    with open(logs / "backend.jsonl", "w", encoding="utf-8") as f:
+        for ev in events if events is not None else _timeline_events():
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    return logs
+
+
+def test_transcript_items_timeline(tmp_path):
+    mgr = _manager(tmp_path, _FakeManager(0))
+    _seed_timeline_log(tmp_path)
+    r = mgr.transcript("cb_tl", "backend")
+    items = r["items"]
+    assert [it["kind"] for it in items] == ["user", "assistant", "retry", "assistant"]
+    assert items[0]["text"] == "依頼本文"
+    a1 = items[1]
+    assert a1["thinking"] == "まず作る" and a1["text"] == "作成します"
+    t1, t2 = a1["tools"]
+    assert t1["name"] == "write" and t1["status"] == "done"
+    assert t1["result"] == "wrote 5 bytes" and t1["brief"] == "a.txt"
+    assert t1["secs"] == 1.5                      # turn_end の実時刻から算出
+    assert t2["status"] == "error" and t2["is_error"] is True
+    assert t2["result"] == "exited with code 1" and t2["brief"] == "false"
+    assert items[2]["attempt"] == 2 and "overloaded" in items[2]["error"]
+    assert r["live"]["generating"] is False and r["live"]["running_tools"] == []
+    # 旧形式 messages も従来どおり (後方互換)
+    assert r["total"] == 2 and r["messages"][0]["tools"][0]["name"] == "write"
+    # 内部キーは API へ漏らさない
+    assert all(not k.startswith("_") for it in items for k in it)
+    assert all(not k.startswith("_") for t in a1["tools"] for k in t)
+
+
+def test_transcript_live_partial_and_running_tool(tmp_path):
+    mgr = _manager(tmp_path, _FakeManager(0))
+    evs = [
+        {"type": "message_start", "message": {"role": "assistant"}},
+        {"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "contentIndex": 0, "delta": "考え中"}},
+        {"type": "message_update", "assistantMessageEvent": {
+            "type": "text_delta", "contentIndex": 1, "delta": "本文"}},
+        {"type": "message_update", "assistantMessageEvent": {
+            "type": "toolcall_start", "contentIndex": 2, "id": "c9", "toolName": "bash"}},
+    ]
+    _seed_timeline_log(tmp_path, events=evs)
+    r = mgr.transcript("cb_tl", "backend")
+    assert r["live"]["generating"] is True
+    pm = r["live"]["partial"]
+    assert pm["thinking"] == "考え中" and pm["text"] == "本文"
+    assert pm["tools"][0]["name"] == "bash" and pm["tools"][0]["status"] == "streaming"
+    # 確定 message_end → 実行開始: 部分メッセージは消え、ツールは実行中になる
+    evs += [
+        {"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "c9", "name": "bash", "arguments": {"command": "sleep 1"}}]}},
+        {"type": "tool_execution_start", "toolCallId": "c9", "toolName": "bash",
+         "args": {"command": "sleep 1"}},
+    ]
+    _seed_timeline_log(tmp_path, events=evs)
+    r = mgr.transcript("cb_tl", "backend")
+    assert r["live"]["generating"] is False
+    assert r["live"]["running_tools"] == ["bash"]
+    assert r["items"][-1]["tools"][0]["status"] == "running"
+
+
+def test_transcript_incremental_matches_full_parse(tmp_path):
+    """追記読み直し (ライブポーリング) が全文一括解析と同じ結果になる。"""
+    mgr = _manager(tmp_path, _FakeManager(0))
+    evs = _timeline_events()
+    logs = _seed_timeline_log(tmp_path, events=evs[:3])
+    r1 = mgr.transcript("cb_tl", "backend")
+    assert r1["live"]["generating"] is True       # まだ message_end が無い
+    with open(logs / "backend.jsonl", "a", encoding="utf-8") as f:
+        for ev in evs[3:]:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        f.write('{"type": "message_update", "assist')   # 行末未着の途中バイト
+    r2 = mgr.transcript("cb_tl", "backend")
+    fresh = _manager(tmp_path, _FakeManager(0))
+    full = fresh.transcript("cb_tl", "backend")
+    assert r2["items"] == full["items"]
+    assert r2["messages"] == full["messages"]
+    assert r2["live"] == full["live"]
+    # 途中バイトが完結したら続きとして消化される (二重取り込みなし)
+    with open(logs / "backend.jsonl", "a", encoding="utf-8") as f:
+        f.write('antMessageEvent": {"type": "text_delta", "delta": "!"}}\n')
+    r3 = mgr.transcript("cb_tl", "backend")
+    assert r3["live"]["partial"]["text"] == "!"
+    # ファイル差し替え (縮小) はキャッシュをリセットして読み直す
+    _seed_timeline_log(tmp_path, events=evs[:1])
+    r4 = mgr.transcript("cb_tl", "backend")
+    assert [it["kind"] for it in r4["items"]] == ["user"]
+
+
+def test_transcript_items_budget_keeps_tail(tmp_path, monkeypatch):
+    """items は予算超過で古いものから捨てる (ライブ閲覧は最新側が重要)。"""
+    mgr = _manager(tmp_path, _FakeManager(0))
+    big = "x" * 4096
+    evs = [{"type": "message_end", "message": {"role": "user", "content": "task"}}]
+    for i in range(8):
+        evs.append({"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": f"{i}:{big}"}]}})
+    _seed_timeline_log(tmp_path, events=evs)
+    monkeypatch.setattr(coding_mod, "TRANSCRIPT_MAX_BYTES", 10 * 1024)
+    r = mgr.transcript("cb_tl", "backend")
+    assert r["dropped"] > 0
+    assert len(r["items"]) < 9
+    assert r["items"][-1]["text"].startswith("7:")    # 最新は残る
+    assert r["total"] == 8                            # 件数は最後まで数える
+
+
+def test_api_transcript_items(tmp_path):
+    _seed_completed_run(tmp_path, rid="cb_tlapi")
+    _seed_timeline_log(tmp_path, rid="cb_tlapi")
+    client = Client(_app(tmp_path))
+
+    async def go() -> None:
+        st, r = await client.get("/api/coding/runs/cb_tlapi/transcript?phase=backend")
+        assert st == 200
+        assert r["items"][0]["kind"] == "user"
+        assert r["items"][1]["tools"][0]["result"] == "wrote 5 bytes"
+        assert "live" in r
+    asyncio.run(go())
+
+
+# ------------------------------------------------------------------ 12c. ライブ配信 (SSE)
+# トークン delta の合流配信 / 離散イベント / 再接続スナップショット / 購読解除。
+
+
+def _live_run(tmp_path, rid="cb_live"):
+    mgr = _manager(tmp_path, _FakeManager(0))
+    _seed_completed_run(tmp_path, rid=rid)
+    run = mgr.get(rid)
+    run["status"] = "running"
+    run["progress"] = {"phase": "backend", "turns": 0, "tool_calls": 0, "elapsed": 0}
+    return mgr, run
+
+
+def _feed(mgr, run, ev, phase="backend"):
+    line = (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+    logs = mgr.run_dir(run["id"]) / "logs"          # _run_pi と同じくファイルにも追記
+    logs.mkdir(parents=True, exist_ok=True)
+    with open(logs / f"{phase}.jsonl", "ab") as f:
+        f.write(line)
+    mgr._stream_consume(run, phase, ev, line)
+
+
+def test_stream_subscribe_delta_coalesce_and_events(tmp_path):
+    async def go() -> None:
+        mgr, run = _live_run(tmp_path)
+        q, hello = mgr.stream_subscribe("cb_live")
+        assert hello["t"] == "hello" and hello["phase"] == "backend"
+        _feed(mgr, run, {"type": "message_start", "message": {"role": "assistant"}})
+        # 直前に flush があった体にして 2 delta を 120ms 窓に合流させる
+        mgr._streams["cb_live"]["flush_t"] = time.monotonic()
+        for d in ("こんにちは", "世界"):
+            _feed(mgr, run, {"type": "message_update", "assistantMessageEvent": {
+                "type": "text_delta", "delta": d}})
+        _feed(mgr, run, {"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "こんにちは世界"}]}})
+        _feed(mgr, run, {"type": "tool_execution_start", "toolCallId": "c1",
+                         "toolName": "bash", "args": {"command": "ls"}})
+        _feed(mgr, run, {"type": "tool_execution_end", "toolCallId": "c1",
+                         "toolName": "bash", "isError": False,
+                         "result": {"content": [{"type": "text", "text": "ok"}]}})
+        msgs = []
+        while not q.empty():
+            msgs.append(q.get_nowait())
+        ts = [m["t"] for m in msgs]
+        assert ts[0] == "msg_start"
+        assert "delta" in ts and "msg_end" in ts and "tool_start" in ts and "tool_end" in ts
+        # delta は合流されてから届く (1 件にまとまる)
+        deltas = [m for m in msgs if m["t"] == "delta"]
+        assert any(m.get("text") == "こんにちは世界" for m in deltas)
+        # 離散イベントは delta より後 (順序保持)
+        assert ts.index("msg_end") > max(i for i, x in enumerate(ts) if x == "delta")
+        assert msgs[ts.index("tool_end")]["tool"]["result"] == "ok"
+        # REST はライブパーサから直接返す (ファイル不要)
+        r = mgr.transcript("cb_live", "backend")
+        assert r["items"][-1]["kind"] == "tool"
+        mgr.stream_unsubscribe("cb_live", q)
+        assert "cb_live" not in mgr._streams
+    asyncio.run(go())
+
+
+def test_stream_tool_args_delta(tmp_path):
+    """引数生成中の断片 (toolcall_delta) を蓄積・配信し、確定で生断片を畳む。"""
+    async def go() -> None:
+        mgr, run = _live_run(tmp_path)
+        q, _ = mgr.stream_subscribe("cb_live")
+        _feed(mgr, run, {"type": "message_start", "message": {"role": "assistant"}})
+        _feed(mgr, run, {"type": "message_update", "assistantMessageEvent": {
+            "type": "toolcall_start", "contentIndex": 0, "id": "c1", "toolName": "write"}})
+        mgr._streams["cb_live"]["flush_t"] = time.monotonic()
+        full = json.dumps({"file_path": "a.py", "content": "x" * 500}, ensure_ascii=False)
+        for i in range(0, len(full), 40):
+            _feed(mgr, run, {"type": "message_update", "assistantMessageEvent": {
+                "type": "toolcall_delta", "contentIndex": 0, "delta": full[i:i + 40]}})
+        mgr._stream_flush("cb_live", "backend")   # 120ms 窓の合流を手動で吐き出す
+        # 合流された tc_delta が届く
+        msgs = []
+        while not q.empty():
+            msgs.append(q.get_nowait())
+        tcd = [m for m in msgs if m["t"] == "tc_delta"]
+        assert tcd, msgs
+        assert "".join(m["tools"]["c1"] for m in tcd) == full   # 断片を繋ぐと全文
+        # パーサの args_raw に全文が蓄積されている
+        parser = mgr._tx_cache[("cb_live", "backend")]
+        entry = parser.tools_by_id["c1"]
+        assert entry["args_raw"] == full
+        assert entry["status"] == "streaming"
+        # 確定 (toolcall_end) で args が parsed になり args_raw は畳まれる
+        _feed(mgr, run, {"type": "message_update", "assistantMessageEvent": {
+            "type": "toolcall_end", "contentIndex": 0,
+            "toolCall": {"type": "toolCall", "id": "c1", "name": "write",
+                         "arguments": {"file_path": "a.py", "content": "x" * 500}}}})
+        assert entry["args"]["file_path"] == "a.py"
+        assert "args_raw" not in entry
+        assert entry["status"] == "queued"
+        # クリーン出力: streaming 中のみ args_raw を含める
+        assert "args_raw" in parser._clean_tool({"status": "streaming", "args_raw": "x"})
+        assert "args_raw" not in parser._clean_tool({"status": "done", "args_raw": "x"})
+        mgr.stream_unsubscribe("cb_live", q)
+    asyncio.run(go())
+
+
+def test_stream_phase_snapshot_and_status(tmp_path):
+    async def go() -> None:
+        mgr, run = _live_run(tmp_path)
+        q, _ = mgr.stream_subscribe("cb_live")
+        _feed(mgr, run, {"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "backend done"}]}})
+        run["progress"]["phase"] = "frontend"
+        mgr._stream_phase(run, "frontend")
+        msgs = []
+        while not q.empty():
+            msgs.append(q.get_nowait())
+        ph = [m for m in msgs if m["t"] == "phase"][-1]
+        assert ph["phase"] == "frontend" and ph["data"]["items"] == []
+        # backend のスナップショットは REST で取れる (ライブパーサ確定済み)
+        mgr._tx_cache[("cb_live", "backend")].live = False
+        r = mgr.transcript("cb_live", "backend")
+        assert r["messages"][-1]["text"] == "backend done"
+        mgr._publish("cb_live", {"t": "status", "status": "completed"})
+        assert q.get_nowait()["t"] == "status"
+        mgr.stream_unsubscribe("cb_live", q)
+    asyncio.run(go())
+
+
+def test_api_stream_sse(tmp_path):
+    """SSE エンドポイント: hello → イベント逐次 → 切断で購読解除。"""
+    mgr, run = _live_run(tmp_path, rid="cb_sse")
+    app = _app(tmp_path)
+    # _app が作る CodingManager と同じインスタンスを使うため app.state 経由で取得
+    coding = app.state.coding if hasattr(app.state, "coding") else None
+
+    async def go() -> None:
+        sent: list[dict] = []
+        recv_done = False
+
+        async def receive():
+            nonlocal recv_done
+            if recv_done:
+                await asyncio.sleep(3600)   # 切断はタスク cancel で起こす
+            recv_done = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(m):
+            sent.append(m)
+
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "http_version": "1.1", "method": "GET", "scheme": "http",
+                 "path": "/api/coding/runs/cb_sse/stream", "raw_path": b"/api/coding/runs/cb_sse/stream",
+                 "query_string": b"", "root_path": "", "headers": [(b"host", b"testserver")],
+                 "client": ("127.0.0.1", 50000), "server": ("test", 80)}
+        task = asyncio.create_task(app(scope, receive, send))
+        await asyncio.sleep(0.15)
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        assert start["status"] == 200
+        hdrs = dict(start.get("headers", []))
+        assert b"text/event-stream" in hdrs.get(b"content-type", b"")
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        assert b'"t": "hello"' in body or b'"t":"hello"' in body
+        # イベントを流して受信を確認
+        target = coding or mgr
+        target._publish("cb_sse", {"t": "progress", "phase": "backend",
+                                   "progress": {"elapsed": 5}})
+        await asyncio.sleep(0.15)
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        assert b'"progress"' in body
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass   # ミドルウェア経由の cancel 伝播形は問わない
+        await asyncio.sleep(0.05)
+        # 切断で購読解除されている
+        if coding is not None:
+            assert not coding._streams.get("cb_sse", {}).get("subs")
+    asyncio.run(go())
+
+
+# ------------------------------------------------------------------ 12d. exit 137 の OOM 判定
+# SIGKILL (137) を「OOM kill (メモリ不足)」と「外部からの強制終了 (非 OOM)」に区別する。
+
+
+def _fake_pi(tmp_path, code):
+    script = tmp_path / f"fakepi-{code}.sh"
+    script.write_text(f"#!/bin/sh\nexit {code}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+def _run_pi_exit(tmp_path, monkeypatch, code, oom_counts):
+    mgr = _manager(tmp_path, _FakeManager(0))
+    monkeypatch.setattr(mgr.pi, "command", lambda: _fake_pi(tmp_path, code))
+    it = iter(oom_counts)
+    monkeypatch.setattr(coding_mod.oom, "cgroup_oom_kills", lambda: next(it))
+    rid = "cb_exit"
+    run = {"id": rid, "name": "n", "model": "m", "phases": {},
+           "progress": {"phase": "backend", "elapsed": 0, "turns": 0,
+                        "tool_calls": 0, "tokens_in": 0, "tokens_out": 0}}
+    mgr.store.mutate(lambda lst: lst.append(run))
+    rd = mgr.run_dir(rid)
+    ws = rd / "workspace"
+    ws.mkdir(parents=True)
+    (rd / "logs").mkdir(parents=True, exist_ok=True)
+    params = _params(mgr, sandbox=False, phase_timeout=30)
+
+    async def go():
+        return await mgr._run_pi(run, "backend", "p", rd, ws, [], params, time.monotonic())
+    return mgr, run, asyncio.run(go())
+
+
+def test_exit137_oom_detected(tmp_path, monkeypatch):
+    with pytest.raises(CodingError) as ei:
+        _run_pi_exit(tmp_path, monkeypatch, 137, [0, 1])   # cgroup oom_kill +1
+    assert "OOM kill" in str(ei.value) and "メモリ不足" in str(ei.value)
+
+
+def test_exit137_not_oom(tmp_path, monkeypatch):
+    with pytest.raises(CodingError) as ei:
+        _run_pi_exit(tmp_path, monkeypatch, 137, [0, 0])   # oom_kill 増分なし
+    msg = str(ei.value)
+    assert "SIGKILL" in msg and "OOM (メモリ不足) ではありません" in msg
+    assert "OOM kill" not in msg
+
+
+def test_exit_other_code_generic(tmp_path, monkeypatch):
+    with pytest.raises(CodingError) as ei:
+        _run_pi_exit(tmp_path, monkeypatch, 1, [0, 0])
+    assert "exit 1 で終了" in str(ei.value)
+
+
+def test_docker_oom_killed_parsing(monkeypatch):
+    class R:
+        def __init__(self, rc, out):
+            self.returncode = rc
+            self.stdout = out
+    monkeypatch.setattr(coding_mod.subprocess, "run", lambda *a, **k: R(0, b"true\n"))
+    assert coding_mod.docker_oom_killed("x") is True
+    monkeypatch.setattr(coding_mod.subprocess, "run", lambda *a, **k: R(0, b"false\n"))
+    assert coding_mod.docker_oom_killed("x") is False
+    monkeypatch.setattr(coding_mod.subprocess, "run", lambda *a, **k: R(1, b""))
+    assert coding_mod.docker_oom_killed("x") is None
+
+
+def test_docker_argv_auto_remove_flag(tmp_path):
+    rd = tmp_path / "rd"
+    rd.mkdir()
+    a = coding_mod.docker_argv(rd, rd, image="img", name="n")
+    assert "--rm" in a
+    b = coding_mod.docker_argv(rd, rd, image="img", name="n", auto_remove=False)
+    assert "--rm" not in b
 
 
 # ------------------------------------------------------------------ 13. 実 pi + DSH ツール E2E

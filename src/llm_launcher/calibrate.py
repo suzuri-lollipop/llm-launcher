@@ -902,10 +902,11 @@ class CalibrationManager:
     def _ft_phase_a_spec(self, profile: dict[str, Any]) -> str:
         """auto フェーズ A の投機モード。Inkling-2-Mini は MTP ヘッドが無く公式 DSpark
         drafter (mtp.safetensors) を同梱するので、mtp の代わりに dspark を実測する。
-        判定はプロファイルの現在の投機値、または checkpoint の model_type (inkling2_loop)。
+        ERNIE 5.5 (ernie5_5_moe) は投機デコード自体を config 時に拒否する (同梱 DSpark
+        ヘッドは未 served) ので none = フェーズ A をスキップする。判定はプロファイルの
+        現在の投機値、または checkpoint の model_type (inkling2_loop / ernie5_5_moe)。
         それ以外は mtp (ヘッドの無いモデルでは基準セルが起動失敗して除外される)。"""
-        if self._ft_speculative(profile) == "dspark":
-            return "dspark"
+        cur = self._ft_speculative(profile)
         mp = ""
         with contextlib.suppress(ValueError):
             launch = load_launch_json(self.root, profile)
@@ -915,16 +916,20 @@ class CalibrationManager:
                            if t in ("--model-path", "--model") and i + 1 < len(argv)), "")
         if not mp.strip():
             mp = str((profile.get("values") or {}).get("model_path") or "")
-        if not mp.strip():
-            return "mtp"
-        p = Path(mp.strip())
-        if not p.is_absolute():
-            p = self.root / p
-        try:
-            cfg = json.loads((p / "config.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            return "mtp"
-        if isinstance(cfg, dict) and cfg.get("model_type") == "inkling2_loop":
+        model_type = ""
+        if mp.strip():
+            p = Path(mp.strip())
+            if not p.is_absolute():
+                p = self.root / p
+            try:
+                cfg = json.loads((p / "config.json").read_text("utf-8"))
+            except (OSError, ValueError):
+                cfg = None
+            if isinstance(cfg, dict):
+                model_type = str(cfg.get("model_type") or "")
+        if model_type == "ernie5_5_moe":
+            return "none"      # 投機フラグ自体が起動時に拒否される — 測らない
+        if cur == "dspark" or model_type == "inkling2_loop":
             return "dspark"
         return "mtp"
 
@@ -1344,27 +1349,35 @@ class CalibrationManager:
         (プロファイルの現在値が校正経路を分岐させるだけだった) ので、1 ジョブで決め、
         勝者の投機フラグと env ファミリーをまとめて適用する。Inkling-2-Mini は MTP ヘッドが
         無いのでフェーズ A は dspark (公式 DSpark drafter、env ノブ無し = 基準のみ) を実測し、
-        決勝は dspark / lookup / none の比較になる。判定: 単流スコア最優、
+        決勝は dspark / lookup / none の比較になる。ERNIE 5.5 は投機デコード自体が非対応
+        (同梱 DSpark ヘッドは未 served・config 時に拒否) なのでフェーズ A をスキップし、
+        決勝は none / lookup の比較になる。判定: 単流スコア最優、
         ただし並行上限で並行最優に FT_AUTO_PAR_LOSS を超えて負ける構成は差し替え
         (fork ツールの MAX_PARALLEL_LOSS と同じ哲学)。勝者には品質中立の転送/グラフ系
         env 微調整 (フェーズ D) も行う。所要 ≈ 2-3 時間。"""
         # ---- フェーズ A: 投機 sweep。適用はまだ (決着はトーナメント)。
         # MTP ヘッドの無いモデルでは基準セルが起動失敗する → その腕を外して続行する。
-        # Inkling-2-Mini は mtp の代わりに dspark を実測 (env 調整ノブ無し = 基準のみ)
+        # Inkling-2-Mini は mtp の代わりに dspark を実測 (env 調整ノブ無し = 基準のみ)。
+        # ERNIE 5.5 は投機デコード自体が config 時に拒否される (同梱 DSpark ヘッドは
+        # 未 served) — 起動失敗を待たずにフェーズ A をスキップし none / lookup で比較する
         phase_a = self._ft_phase_a_spec(profile)
-        job["step"] = "phase-dspark" if phase_a == "dspark" else "phase-mtp"
-        self._append_log(job, "[auto] フェーズ A: "
-                         + ("DSpark (Inkling-2-Mini 公式 drafter) を実測します…"
-                            if phase_a == "dspark" else "MTP (chain 込み) を実測します…"))
         mtp_env: dict[str, str] | None = None
         mtp_imp: float | None = None
-        try:
-            mtp = await self._run_freetoken(job, profile, apply=False, spec_override=phase_a)
-            mtp_env = {k: str(v) for k, v in (mtp.get("winner") or {}).items()}
-            mtp_imp = mtp.get("improvement_pct")
-        except CalibrateError as e:
-            self._append_log(job, f"[auto] フェーズ A: {phase_a} sweep 失敗 ({str(e)[:140]})"
-                                  f" — {phase_a} はトーナメントから除外")
+        if phase_a == "none":
+            self._append_log(job, "[auto] フェーズ A: ERNIE 5.5 は投機デコード非対応 "
+                                  "(同梱 DSpark ヘッドは未 served) — スキップして none / lookup を比較します")
+        else:
+            job["step"] = "phase-dspark" if phase_a == "dspark" else "phase-mtp"
+            self._append_log(job, "[auto] フェーズ A: "
+                             + ("DSpark (Inkling-2-Mini 公式 drafter) を実測します…"
+                                if phase_a == "dspark" else "MTP (chain 込み) を実測します…"))
+            try:
+                mtp = await self._run_freetoken(job, profile, apply=False, spec_override=phase_a)
+                mtp_env = {k: str(v) for k, v in (mtp.get("winner") or {}).items()}
+                mtp_imp = mtp.get("improvement_pct")
+            except CalibrateError as e:
+                self._append_log(job, f"[auto] フェーズ A: {phase_a} sweep 失敗 ({str(e)[:140]})"
+                                      f" — {phase_a} はトーナメントから除外")
         if job["id"] in self._cancel:
             raise _Cancelled()
 

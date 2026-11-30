@@ -36,13 +36,16 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from . import oom
 from .backends import api_key_from_argv
 from .process import VIA_CODING
 from .store import JsonStore, new_id, now
@@ -55,6 +58,13 @@ FILE_SCAN_MAX = 4000      # workspace 走査のファイル数上限
 FILE_READ_MAX = 512 * 1024        # コードビューアーの 1 ファイル読み込み上限
 LOG_TAIL_MAX = 64 * 1024          # ライブログ API が返す末尾バイト数
 TRANSCRIPT_MAX_BYTES = 4 * 1024 * 1024  # 出力履歴 API が返す本文の総上限
+# ハーネス GUI 形式タイムライン (items) のフィールド別上限。pi の JSONL は
+# 17MB 級になるので、本文は要約だけ残してライブ描画を軽くする。
+TX_TEXT_MAX = 48 * 1024           # アシスタント本文 / 思考 1 ブロックの上限
+TX_ARGS_MAX = 32 * 1024           # ツール引数 JSON の上限 (超えたら冒頭プレビュー)
+TX_RESULT_HEAD = 12 * 1024        # ツール結果の冒頭
+TX_RESULT_TAIL = 2 * 1024         # ツール結果の末尾 (エラーは末尾に出ることが多い)
+TX_CACHE_MAX = 4                  # 増分パーサのキャッシュ件数 (rid × phase)
 PROXY_BODY_MAX = 32 * 1024 * 1024  # プレビュー中継の応答上限
 SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", ".pi", ".pytest_cache"}
 PREVIEW_CANDIDATES = ("backend/server.py", "backend/app.py", "backend/main.py",
@@ -143,6 +153,9 @@ DEFAULT_AGENTS_MD = """\
 - データは workspace 内のファイルに永続化する
 - workspace の外にファイルを作らない・変更しない
 - 依存関係を増やさない。標準ライブラリと vanilla JS で完結させる
+- **プロセス停止は PID 指定 (`kill <pid>` / `kill %1`) かポート指定で行う**。`pkill -f` / `killall` など
+  名前パターンでの一括 kill は禁止。エージェント自身のコマンドライン (タスクプロンプトを含む) にも
+  マッチして自分自身を終了させてしまう (自滅 / exit 143)。サーバー起動時は PID を記録しておく
 
 ## 作業ルーティン (この順で進める)
 1. **読む**: この AGENTS.md・タスクプロンプト・関連スキルを読み、workspace を `ls` して
@@ -153,12 +166,12 @@ DEFAULT_AGENTS_MD = """\
    を都度守る。大きいファイルは一気に書かず、意味のある単位で書く。
 4. **書いた都度確認する**: 意味のある区切りで実際に動かして確かめる。未検証のコードを
    積み上げない。
-5. **完了前に自己検証する**: 空きポートでサーバーを起動し、正常系だけでなく異常系
+5. **完了前に自己検証する**: 空きポートでサーバーを起動し (**PID を記録**)、正常系だけでなく異常系
    (不正入力→400 / 不在→404 / version 不一致→409 / トラバーサル拒否 / 集計・ページングの
    正しさ) も叩いて期待どおりか確認する。サーバーログにエラーが無いか見る。
 6. **直して再検証する**: 失敗したら根本原因を直して 5 をやり直す。確認せず完了としない。
-7. **片付ける**: サーバーを必ず停止し、テストで作ったデータや一時ファイルを消して
-   workspace を綺麗にする (永続データにテストゴミを残さない)。
+7. **片付ける**: サーバーを必ず **PID 指定で停止**し (`pkill -f` 等の名前パターン kill は使わない)、
+   テストで作ったデータや一時ファイルを消して workspace を綺麗にする (永続データにテストゴミを残さない)。
 8. **報告する**: 何を作り、どう検証したかを簡潔に述べて終える。
 
 ## 品質
@@ -215,7 +228,10 @@ description: Python 標準ライブラリだけで JSON REST API と静的ファ
 - ディレクトリなら index.html を返す
 
 ## 動作確認
-- `PORT=<空きポート> python3 backend/server.py &` で起動し、curl か urllib で確認したら必ず kill
+- `PORT=<空きポート> python3 backend/server.py &` で起動し、`echo $! > /tmp/srv.pid` で PID を記録。
+  curl か urllib で確認したら必ず `kill $(cat /tmp/srv.pid)` で停止する。
+  **`pkill -f 'server.py'` / `killall` 等の名前パターン kill は禁止** — エージェント自身の
+  コマンドライン (プロンプトに server.py を含む) にもマッチして自滅する (exit 143)
 """,
     "vanilla-frontend": """\
 \
@@ -1028,17 +1044,22 @@ def pi_runtime_mounts(pi_cmd: str) -> list[Path]:
 
 def docker_argv(run_dir: Path, cwd: Path, *, ro_binds: list[Path] | None = None,
                 env: dict[str, str] | None = None, image: str, name: str,
-                pi_mounts: list[Path] | None = None) -> list[str]:
+                pi_mounts: list[Path] | None = None, auto_remove: bool = True) -> list[str]:
     """Docker サンドボックスの argv (この後ろに実行コマンドを続ける)。
 
     - run_dir だけ rw ボリューム。スキル / pi 実行環境は ro
     - --network host で 127.0.0.1 のモデルサーバー / プレビューポートへ届く
     - --user で launcher と同じ uid (生成ファイルの所有者を保つ)
     - --init でシグナル転送 + ゾンビ回収。--rm で終了時自動削除
-    - 名前は llmcb- 接頭辞で統一 (中断 / 起動時回復で docker rm -f するため)"""
-    argv = ["docker", "run", "--rm", "--init", "--name", name,
-            "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
-            "-v", f"{run_dir}:{run_dir}", "-w", str(cwd)]
+    - 名前は llmcb- 接頭辞で統一 (中断 / 起動時回復で docker rm -f するため)
+    - auto_remove=False: --rm を付けない (終了後に State.OOMKilled を inspect して
+      OOM 判定するため。呼び出し側が docker_rm で明示削除する)"""
+    argv = ["docker", "run"]
+    if auto_remove:
+        argv.append("--rm")
+    argv += ["--init", "--name", name,
+             "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
+             "-v", f"{run_dir}:{run_dir}", "-w", str(cwd)]
     for p in (ro_binds or []) + (pi_mounts or []):
         if p.exists():
             argv += ["-v", f"{p}:{p}:ro"]
@@ -1053,6 +1074,24 @@ def docker_rm(name: str) -> None:
     with contextlib.suppress(Exception):
         subprocess.run(["docker", "rm", "-f", name],
                        capture_output=True, timeout=30)
+
+
+def docker_oom_killed(name: str) -> bool | None:
+    """コンテナが OOM kill されたか (State.OOMKilled)。終了後・削除前に呼ぶ。
+    コンテナが無い / inspect 失敗は None (判定不能)。"""
+    try:
+        r = subprocess.run(["docker", "inspect", "--format", "{{.State.OOMKilled}}", name],
+                           capture_output=True, timeout=15)
+        if r.returncode != 0:
+            return None
+        out = r.stdout.decode("utf-8", "replace").strip().lower()
+        if out == "true":
+            return True
+        if out == "false":
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def docker_cleanup_stale() -> None:
@@ -1592,6 +1631,362 @@ def apply_saved_meta(cards: list[dict[str, Any]],
     return cards
 
 
+# ------------------------------------------------------------------ 出力タイムライン
+# pi の生 JSONL を「ハーネス GUI 形式」のタイムライン (items) に変換する増分パーサ。
+# Claude Code / Codex / DSH のセッション表示と同じく、ユーザー依頼 → アシスタントの
+# 思考・本文 → ツール呼び出し (引数 + 実行結果 + 成否) の順に並べ、実行中は
+# 生成途中の部分メッセージと実行中ツールを live として返す。
+# 旧来の messages (出力履歴) も同じパスで従来どおり組み立てる (後方互換)。
+
+
+def _tx_text(content: Any) -> str:
+    """message content (str / block 配列) からテキストだけを取り出す。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text", "")) for b in content
+                         if isinstance(b, dict) and b.get("type") == "text" and b.get("text"))
+    return ""
+
+
+def _tx_cap_result(text: str) -> tuple[str, int, int]:
+    """ツール結果を冒頭 + 末尾に丸める。戻り値 = (表示用, 全文字数, 全行数)。"""
+    size, lines = len(text), text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+    limit = TX_RESULT_HEAD + TX_RESULT_TAIL
+    if size <= limit:
+        return text, size, lines
+    mid = f"\n… ({size - limit:,} 文字 / {lines:,} 行中を省略) …\n"
+    return text[:TX_RESULT_HEAD] + mid + text[-TX_RESULT_TAIL:], size, lines
+
+
+def _tx_tool_size(t: dict[str, Any]) -> int:
+    args = t.get("args")
+    n = len(json.dumps(args, ensure_ascii=False).encode("utf-8")) if args is not None else 0
+    return n + len(str(t.get("result") or "").encode("utf-8"))
+
+
+def _tx_item_size(item: dict[str, Any]) -> int:
+    k = item.get("kind")
+    if k == "assistant":
+        return (len(item.get("text", "").encode("utf-8"))
+                + len(item.get("thinking", "").encode("utf-8"))
+                + sum(_tx_tool_size(t) for t in item.get("tools") or []))
+    if k == "tool":
+        return _tx_tool_size(item.get("tool") or {})
+    return len(str(item.get("text") or item.get("error") or "").encode("utf-8"))
+
+
+class _TxParser:
+    """pi JSONL の増分パーサ (1 つの rid × phase につき 1 インスタンス)。
+
+    ファイルは追記専用なので offset 以降だけ読んで前回の状態に継ぎ足す。
+    items は総量が TRANSCRIPT_MAX_BYTES を超えたら古いものから捨める
+    (ライブ閲覧では最新的活动が最重要)。messages は従来どおり先頭を残す。"""
+
+    def __init__(self) -> None:
+        self.offset = 0                 # ファイル読み取り済みバイト位置
+        self.pending = b""              # 行末が来ていない途中バイト (次回読み取りに足す)
+        self.ino: int | None = None     # ファイル取り違え検出
+        self.live = False               # True = pi ループが直接 feed 中 (REST はファイルを読まない)
+        self.items: list[dict[str, Any]] = []
+        self.item_bytes = 0
+        self.dropped = 0                # 予算超過で捨てた古い item 数
+        self.messages: list[dict[str, Any]] = []   # 旧形式 (後方互換)
+        self.total = 0
+        self.truncated = False
+        self.budget = TRANSCRIPT_MAX_BYTES
+        self.pending_msg: dict[str, Any] | None = None   # 生成途中のアシスタント応答
+        self.tools_by_id: dict[str, dict[str, Any]] = {}
+        self._stream_tool: dict[str, Any] | None = None  # 引数をストリーム中のツール
+
+    # ------------------------------------------------------------ 取り込み
+
+    def feed(self, line: bytes) -> None:
+        if not line.strip():
+            return
+        try:
+            ev = json.loads(line.decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            return
+        if isinstance(ev, dict):
+            self._event(ev)
+
+    def _new_partial(self) -> dict[str, Any]:
+        pm = {"thinking": "", "text": "", "tools": []}
+        self.pending_msg = pm
+        return pm
+
+    def _register(self, entry: dict[str, Any]) -> None:
+        if entry.get("id"):
+            self.tools_by_id[entry["id"]] = entry
+
+    def _append(self, item: dict[str, Any]) -> None:
+        item["_sz"] = _tx_item_size(item)
+        self.items.append(item)
+        self.item_bytes += item["_sz"]
+        self._trim()
+
+    def _trim(self) -> None:
+        while self.item_bytes > TRANSCRIPT_MAX_BYTES and len(self.items) > 1:
+            old = self.items.pop(0)
+            self.item_bytes -= old.get("_sz", 0)
+            self.dropped += 1
+            for t in old.get("tools") or ([old["tool"]] if old.get("kind") == "tool" else []):
+                self.tools_by_id.pop(t.get("id") or "", None)
+                t.pop("result", None)      # 表示から外れた結果はメモリも解放
+                t.pop("args", None)
+
+    def _touch(self, entry: dict[str, Any]) -> None:
+        """ツール更新で item のサイズが変わったら予算を再チェック。"""
+        item = entry.get("_item")
+        if item is not None:
+            new = _tx_item_size(item)
+            self.item_bytes += new - item.get("_sz", 0)
+            item["_sz"] = new
+            self._trim()
+
+    @staticmethod
+    def _brief(args: Any) -> str:
+        if not isinstance(args, dict):
+            return ""
+        for k in ("command", "file_path", "path", "pattern", "query", "url"):
+            v = args.get(k)
+            if isinstance(v, str) and v:
+                return v[:200]
+        return ""
+
+    def _cap_args(self, args: Any) -> Any:
+        if args is None:
+            return None
+        s = json.dumps(args, ensure_ascii=False)
+        if len(s.encode("utf-8")) <= TX_ARGS_MAX:
+            return args
+        return {"_truncated": True, "size": len(s), "preview": s[:2000]}
+
+    def _event(self, ev: dict[str, Any]) -> None:
+        t = ev.get("type")
+        if t == "message_start":
+            if (ev.get("message") or {}).get("role") == "assistant":
+                self._new_partial()
+        elif t == "message_update":
+            ae = ev.get("assistantMessageEvent") or {}
+            at = ae.get("type")
+            if at not in ("thinking_delta", "text_delta", "toolcall_start",
+                          "toolcall_delta", "toolcall_end"):
+                return
+            pm = self.pending_msg or self._new_partial()
+            if at in ("thinking_delta", "text_delta"):
+                key = "thinking" if at == "thinking_delta" else "text"
+                room = TX_TEXT_MAX - len(pm[key])
+                if room > 0:
+                    pm[key] += str(ae.get("delta") or "")[:room]
+            elif at == "toolcall_delta":
+                # 生成中の引数 JSON 断片を蓄積 (ライブ表示用)
+                entry = self._stream_tool
+                if entry is not None:
+                    cur = entry.get("args_raw") or ""
+                    room = TX_ARGS_MAX - len(cur)
+                    if room > 0:
+                        entry["args_raw"] = cur + str(ae.get("delta") or "")[:room]
+            elif at == "toolcall_start":
+                entry = {"id": str(ae.get("id") or ""), "name": str(ae.get("toolName") or ""),
+                         "args": None, "args_raw": "", "status": "streaming"}
+                pm["tools"].append(entry)
+                self._register(entry)
+                self._stream_tool = entry
+            elif at == "toolcall_end":
+                tc = ae.get("toolCall") or {}
+                cid = str(tc.get("id") or ae.get("id") or "")
+                entry = self.tools_by_id.get(cid)
+                if entry is None:
+                    entry = {"id": cid, "name": str(tc.get("name") or ""), "status": "queued"}
+                    pm["tools"].append(entry)
+                    self._register(entry)
+                entry["name"] = str(tc.get("name") or entry.get("name") or "")
+                entry["args"] = self._cap_args(tc.get("arguments"))
+                entry["brief"] = self._brief(tc.get("arguments"))
+                entry.pop("args_raw", None)      # 確定済み: 生断片は不要 (メモリ解放)
+                if entry.get("status") == "streaming":
+                    entry["status"] = "queued"
+                if self._stream_tool is entry:
+                    self._stream_tool = None
+        elif t == "message_end":
+            msg = ev.get("message") or {}
+            role = msg.get("role")
+            if role == "user":
+                self._append({"kind": "user", "text": _tx_text(msg.get("content"))[:TX_TEXT_MAX],
+                              "ts": msg.get("timestamp")})
+            elif role == "assistant":
+                self.pending_msg = None
+                self._stream_tool = None
+                self._assistant_end(msg)
+        elif t == "tool_execution_start":
+            cid = str(ev.get("toolCallId") or "")
+            entry = self.tools_by_id.get(cid)
+            if entry is None:
+                entry = {"id": cid, "name": str(ev.get("toolName") or ""), "status": "running"}
+                self._register(entry)
+                self._append({"kind": "tool", "tool": entry})
+                entry["_item"] = self.items[-1]
+            args = ev.get("args")
+            entry["name"] = str(ev.get("toolName") or entry.get("name") or "")
+            entry["args"] = self._cap_args(args)
+            entry["brief"] = self._brief(args) or entry.get("brief") or ""
+            entry["status"] = "running"
+            entry["started_at"] = time.time()
+            entry["_t0"] = time.monotonic()
+            self._touch(entry)
+        elif t == "tool_execution_update":
+            entry = self.tools_by_id.get(str(ev.get("toolCallId") or ""))
+            if entry is not None:
+                text = _tx_text((ev.get("partialResult") or {}).get("content"))
+                if text:
+                    entry["result"], entry["result_size"], entry["result_lines"] = _tx_cap_result(text)
+                    self._touch(entry)
+        elif t == "tool_execution_end":
+            cid = str(ev.get("toolCallId") or "")
+            entry = self.tools_by_id.get(cid)
+            if entry is None:
+                entry = {"id": cid, "name": str(ev.get("toolName") or "")}
+                self._register(entry)
+                self._append({"kind": "tool", "tool": entry})
+                entry["_item"] = self.items[-1]
+            res = ev.get("result") or {}
+            text = _tx_text(res.get("content") if isinstance(res, dict) else None)
+            entry["result"], entry["result_size"], entry["result_lines"] = _tx_cap_result(text)
+            entry["is_error"] = bool(ev.get("isError"))
+            entry["status"] = "error" if entry["is_error"] else "done"
+            t0 = entry.pop("_t0", None)
+            entry["secs"] = round(time.monotonic() - t0, 2) if t0 is not None else None
+            self._touch(entry)
+        elif t == "turn_end":
+            # 実時刻 (message / toolResult の timestamp) でツール所要を確定する。
+            # 過去履歴の一括解析でも実行中と同じ正確な秒数になる。
+            base_ts = (ev.get("message") or {}).get("timestamp")
+            for tr in ev.get("toolResults") or []:
+                if not isinstance(tr, dict):
+                    continue
+                entry = self.tools_by_id.get(str(tr.get("toolCallId") or ""))
+                if entry is None:
+                    continue
+                if base_ts:
+                    entry["started_at"] = base_ts / 1000.0
+                if tr.get("timestamp"):
+                    entry["ended_at"] = tr["timestamp"] / 1000.0
+                if entry.get("started_at") and entry.get("ended_at"):
+                    entry["secs"] = round(max(0.0, entry["ended_at"] - entry["started_at"]), 2)
+        elif t == "auto_retry_start":
+            self._append({"kind": "retry", "attempt": ev.get("attempt"),
+                          "error": str(ev.get("errorMessage") or "")[:500]})
+
+    def _assistant_end(self, msg: dict[str, Any]) -> None:
+        """確定アシスタント応答: items へタイムライン項目 + messages へ旧形式。"""
+        texts: list[str] = []
+        thinking: list[str] = []
+        tools: list[dict[str, Any]] = []
+        legacy_tools: list[dict[str, Any]] = []
+        content = msg.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                bt = b.get("type")
+                if bt == "text" and b.get("text"):
+                    texts.append(str(b["text"]))
+                elif bt == "thinking" and b.get("thinking"):
+                    thinking.append(str(b["thinking"]))
+                elif bt == "toolCall":
+                    cid = str(b.get("id") or "")
+                    entry = self.tools_by_id.get(cid)
+                    if entry is None:
+                        entry = {"id": cid, "name": str(b.get("name") or ""), "status": "queued"}
+                        self._register(entry)
+                    entry["name"] = str(b.get("name") or entry.get("name") or "")
+                    entry["args"] = self._cap_args(b.get("arguments"))
+                    entry["brief"] = self._brief(b.get("arguments")) or entry.get("brief") or ""
+                    if entry.get("status") == "streaming":
+                        entry["status"] = "queued"
+                    tools.append(entry)
+                    legacy_tools.append({"name": str(b.get("name") or ""),
+                                         "args": b.get("arguments")})
+        usage = msg.get("usage") or {}
+        item = {"kind": "assistant", "ts": msg.get("timestamp"),
+                "text": "\n".join(texts)[:TX_TEXT_MAX],
+                "thinking": "\n".join(thinking)[:TX_TEXT_MAX],
+                "tools": tools,
+                "tokens_in": int(usage.get("input") or 0),
+                "tokens_out": int(usage.get("output") or 0),
+                "stop_reason": str(msg.get("stopReason") or ""),
+                "error": str(msg.get("errorMessage") or "")}
+        self._append(item)
+        for entry in tools:
+            entry["_item"] = item
+        # ---- 旧形式 messages (既存 API / テストとの互換: 先頭を残す予算方式)
+        self.total += 1
+        m: dict[str, Any] = {
+            "i": self.total, "ts": msg.get("timestamp"),
+            "text": "\n".join(texts), "thinking": "\n".join(thinking),
+            "tools": legacy_tools,
+            "tokens_in": int(usage.get("input") or 0),
+            "tokens_out": int(usage.get("output") or 0),
+            "stop_reason": str(msg.get("stopReason") or ""),
+            "error": str(msg.get("errorMessage") or ""),
+        }
+        size = (len(m["text"].encode("utf-8")) + len(m["thinking"].encode("utf-8"))
+                + sum(len(json.dumps(t["args"], ensure_ascii=False).encode("utf-8"))
+                      for t in legacy_tools))
+        if size <= self.budget:
+            self.budget -= size
+            self.messages.append(m)
+        else:
+            self.truncated = True
+            if not self.messages:      # 先頭 1 件が巨大でも冒頭だけは見せる
+                m["text"] = m["text"].encode("utf-8")[:TRANSCRIPT_MAX_BYTES].decode("utf-8", "ignore")
+                m["thinking"] = ""
+                m["tools"] = []
+                m["clipped"] = True
+                self.messages.append(m)
+                self.budget = 0
+
+    # ------------------------------------------------------------ 出力
+
+    @staticmethod
+    def _clean_tool(t: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in t.items()
+                if not k.startswith("_")
+                and (k != "args_raw" or t.get("status") == "streaming")}
+
+    def _clean_item(self, it: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k, v in it.items():
+            if k.startswith("_"):
+                continue
+            if k == "tools":
+                out[k] = [self._clean_tool(t) for t in v]
+            elif k == "tool":
+                out[k] = self._clean_tool(v)
+            else:
+                out[k] = v
+        return out
+
+    def snapshot(self, phase: str) -> dict[str, Any]:
+        pm = self.pending_msg
+        partial = None
+        if pm is not None:
+            partial = {"thinking": pm["thinking"], "text": pm["text"],
+                       "tools": [self._clean_tool(t) for t in pm["tools"]]}
+        running = [t.get("name") or "?" for t in self.tools_by_id.values()
+                   if t.get("status") == "running"]
+        return {"phase": phase, "messages": self.messages, "total": self.total,
+                "truncated": self.truncated, "missing": False,
+                "items": [self._clean_item(it) for it in self.items],
+                "dropped": self.dropped,
+                "live": {"generating": pm is not None, "partial": partial,
+                         "running_tools": running}}
+
+
 # ------------------------------------------------------------------ マネージャー
 
 
@@ -1615,6 +2010,12 @@ class CodingManager:
         self._previews: dict[str, dict[str, Any]] = {}   # rid -> {proc, port, mode, ...}
         # 外部 API キーは履歴 (runs.json) に残さず実行中だけメモリで持つ
         self._ext_keys: dict[str, str] = {}
+        # 出力タイムラインの増分パーサキャッシュ ((rid, phase) -> _TxParser)。
+        # ライブ閲覧は 2.5 秒ごとに全文を読み直す代わりに追記分だけ消化する。
+        self._tx_cache: OrderedDict[tuple[str, str], _TxParser] = OrderedDict()
+        self._tx_lock = threading.Lock()
+        # SSE ライブ配信: rid -> {subs: asyncio.Queue の集合, delta 合流バッファ}
+        self._streams: dict[str, dict[str, Any]] = {}
 
     def attach_exclusive(self, lock: Any) -> None:
         """ベンチ / キャリブレーションと同じ実走排他ロックを共有する。"""
@@ -1759,6 +2160,7 @@ class CodingManager:
             lst[:] = [r for r in lst if r.get("id") != rid]
         self._dead.add(rid)
         self._last_save.pop(rid, None)
+        self._tx_evict(rid)
         self.store.mutate(_d)
         shutil.rmtree(self.run_dir(rid), ignore_errors=True)
 
@@ -1779,6 +2181,7 @@ class CodingManager:
                 self._last_save.pop(rid, None)
         self.store.mutate(_c)
         for rid in removed:
+            self._tx_evict(rid)
             if not self.preview_info(rid):
                 shutil.rmtree(self.run_dir(rid), ignore_errors=True)
         return len(removed)
@@ -1837,6 +2240,9 @@ class CodingManager:
             self.active_id = None
             self._cancel.discard(run["id"])
             self._tasks.pop(run["id"], None)
+            self._publish(run["id"], {"t": "status", "status": run["status"],
+                                      "error": run.get("error") or "",
+                                      "warning": run.get("warning") or ""})
             if not run.get("external"):
                 self.exclusive and self.exclusive.release()
             if run.get("external"):
@@ -1865,6 +2271,7 @@ class CodingManager:
             auth = {"Authorization": f"Bearer {key}"} if key else {}
             run["progress"]["phase"] = "waiting"
             self._save(run, force=True)
+            self._stream_phase(run, "waiting")
             await self._wait_ready_external(run, base, auth, int(params["ready_timeout"]))
             model = ext.get("model") or params.get("model") or await self._resolve_model(base, auth)
             if not model:
@@ -1890,6 +2297,7 @@ class CodingManager:
             run["port"] = port
             run["progress"]["phase"] = "waiting"
             self._save(run, force=True)
+            self._stream_phase(run, "waiting")
             await self._wait_ready(run, base, sess.get("health_path") or "/health",
                                    int(params["ready_timeout"]), sess["id"], auth)
             model = params.get("model") or await self._resolve_model(base, auth)
@@ -1922,10 +2330,12 @@ class CodingManager:
             run["progress"]["last_tool"] = ""
             run["progress"]["text"] = ""
             self._save(run, force=True)
+            self._stream_phase(run, phase)
             stats = await self._run_pi(run, phase, prompt, rd, ws, skill_dirs, params, t_start)
             run["phases"][phase] = stats
             self._save(run, force=True)
         run["progress"]["phase"] = "scanning"
+        self._stream_phase(run, "scanning")
         run["files"] = await asyncio.to_thread(scan_workspace, ws)
         # 結果の正直な注記: 実装ファイルが無い / ツール引数エラーが多い / 長さ上限打ち切り
         warns: list[str] = []
@@ -1957,6 +2367,7 @@ class CodingManager:
                                   "「起動済みでない場合は自動起動」を ON にしてください")
             run["progress"]["phase"] = "launching"
             self._save(run, force=True)
+            self._stream_phase(run, "launching")
             try:
                 live = await self.manager.start(profile, via=VIA_CODING)
                 run["auto_started"] = True
@@ -2172,7 +2583,14 @@ class CodingManager:
             inner += ["--extension", str(ext)]
         for d in skill_dirs:
             inner += ["--skill", str(d)]
-        inner += ["--", prompt]
+        # プロンプトは argv に直接載せず @file 経由で渡す。argv に本文があると、
+        # モデルが発する `pkill -f 'backend/server.py'` 等が pi 自身のコマンドライン
+        # (プロンプトを含む) にマッチして自滅する (exit 143 / SIGTERM) ため。
+        # ファイル名は backend / server 等のタスク語彙を避ける (広い pkill にもマッチしない)。
+        prompt_file = rd / "home" / "prompt.txt"
+        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+        prompt_file.write_text(prompt, encoding="utf-8")
+        inner += ["--", f"@{prompt_file}"]
         env = sandbox_env(rd / "home", rd / "pi-home", rd / "sessions")
         ro_binds = skill_dirs + [Path(params["agents_path"])]
         if use_ext:
@@ -2187,7 +2605,7 @@ class CodingManager:
             inner = [str(Path(pi_cmd).resolve()), *inner[1:]]
             argv = docker_argv(rd, ws, ro_binds=ro_binds, env=env,
                                image=effective_sandbox_image(self.pi.settings.load()), name=name,
-                               pi_mounts=pi_runtime_mounts(pi_cmd)) + inner
+                               pi_mounts=pi_runtime_mounts(pi_cmd), auto_remove=False) + inner
             return argv, dict(os.environ), name
         # bwrap (動くことは start() で確認済み)
         return sandbox_argv(rd, ws, ro_binds=ro_binds) + inner, env, ""
@@ -2211,6 +2629,8 @@ class CodingManager:
         run["phases"][phase] = stats
         timeout = float(params.get("phase_timeout", 1800))
         t0 = time.monotonic()
+        # OOM 判定用: docker は終了後 State.OOMKilled / それ以外は cgroup oom_kill 増分
+        oom0 = None if container else await asyncio.to_thread(oom.cgroup_oom_kills)
         proc = await asyncio.create_subprocess_exec(
             *argv, cwd=str(ws), env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -2230,6 +2650,7 @@ class CodingManager:
 
         err_task = asyncio.create_task(pump_err())
         deadline = t0 + timeout
+        oom_flag: bool | None = None
         try:
             assert proc.stdout is not None
             while True:
@@ -2242,6 +2663,10 @@ class CodingManager:
                 except asyncio.TimeoutError:
                     run["progress"]["elapsed"] = round(time.monotonic() - t_start, 1)
                     self._save(run)
+                    # 待機中も delta を吐き切り、カウンタを 1 秒間隔で配信する
+                    self._stream_flush(run["id"], phase)
+                    self._publish(run["id"], {"t": "progress", "phase": phase,
+                                              "progress": run["progress"]})
                     continue
                 if not line:
                     break
@@ -2252,9 +2677,12 @@ class CodingManager:
                 except json.JSONDecodeError:
                     continue
                 self._consume_event(run, phase, ev, digest_fh, stats)
+                self._stream_consume(run, phase, ev, line)
                 run["progress"]["elapsed"] = round(time.monotonic() - t_start, 1)
                 self._save(run)
             rc = await asyncio.wait_for(proc.wait(), timeout=30)
+            # docker は --rm 無しなので削除前に OOM フラグを取得できる
+            oom_flag = await asyncio.to_thread(docker_oom_killed, container) if container else None
         except (_Cancelled, CodingError):
             await self._kill_proc(proc, container)
             stats["status"] = "cancelled" if run["id"] in self._cancel else "failed"
@@ -2285,15 +2713,45 @@ class CodingManager:
             stats["decode_tps"] = round(stats["tokens_out"] / gs, 2) if gs > 0 else None
             for k in ("_turn_t0", "_msg_t0", "_msg_first"):
                 stats.pop(k, None)
+            # --rm 無しのため明示削除 (中断 / タイムアウトは _kill_proc が削除済み・二重は無害)
+            if container:
+                await asyncio.to_thread(docker_rm, container)
             self._save(run, force=True)
+            # ライブパーサを確定状態に (以降 REST はファイル追記分だけ読む)
+            with self._tx_lock:
+                p = self._tx_cache.get((run["id"], phase))
+                if p is not None:
+                    p.live = False
+            self._stream_flush(run["id"], phase)
+            self._publish(run["id"], {"t": "progress", "phase": phase,
+                                      "progress": run["progress"]})
         if rc != 0:
             err_tail = ""
             with contextlib.suppress(OSError):
                 err_tail = err_path.read_text("utf-8", "replace")[-600:]
             stats["status"] = "failed"
-            stats["error"] = f"pi exit {rc}"
-            raise CodingError(f"pi ({phase}) が exit {rc} で終了しました。"
-                              f"{' ' + err_tail.strip() if err_tail.strip() else ''}")
+            # SIGKILL (137 / -9) のとき OOM か外部 kill かを区別する
+            sigkill = rc in (137, -9)
+            if container:
+                is_oom = oom_flag is True       # docker State.OOMKilled (確定情報)
+            else:
+                cur = await asyncio.to_thread(oom.cgroup_oom_kills)
+                delta = None if (oom0 is None or cur is None) else cur - oom0
+                is_oom = bool(delta and delta > 0)
+            stats["oom_suspect"] = bool(sigkill and is_oom)
+            if sigkill and is_oom:
+                stats["error"] = f"pi exit {rc} (OOM)"
+                msg = (f"pi ({phase}) はメモリ不足 (OOM kill) で強制終了しました (exit {rc})。"
+                       "サンドボックス / モデルのメモリ使用量を見直してください")
+            elif sigkill:
+                stats["error"] = f"pi exit {rc} (SIGKILL)"
+                msg = (f"pi ({phase}) が外部から強制終了されました (exit {rc} / SIGKILL)。"
+                       "OOM (メモリ不足) ではありません。コンテナの強制削除 (docker rm -f 等) "
+                       "や中断操作が考えられます")
+            else:
+                stats["error"] = f"pi exit {rc}"
+                msg = f"pi ({phase}) が exit {rc} で終了しました。"
+            raise CodingError(f"{msg}{' ' + err_tail.strip() if err_tail.strip() else ''}")
         stats["status"] = "completed"
         return stats
 
@@ -2576,82 +3034,226 @@ class CodingManager:
                 "preview": tail(logs / "preview.log") if phase == "preview" else ""}
 
     def transcript(self, rid: str, phase: str) -> dict[str, Any]:
-        """モデル出力履歴: pi の生 JSONL からアシスタントの確定出力を取り出す。
+        """出力タイムライン: pi の生 JSONL をハーネス GUI 形式で返す。
 
-        message_end の content (text / thinking / toolCall) がモデルが実際に出力した
-        トークン内容。ツール呼び出しの引数 (write の本文など) も出力の一部なので含める。
-        本文の総量が TRANSCRIPT_MAX_BYTES を超えたら打ち切り (件数は最後まで数える)。
-        実行中のフェーズでもその時点までの出力を返す (ライブ閲覧)。"""
+        items = ユーザー依頼 / アシスタント (思考・本文・ツール呼び出し) /
+        ツール実行結果 / 再試行 の時系列。live = 生成途中の部分メッセージと
+        実行中ツール (実行中のフェーズでもその時点までを返すライブ閲覧)。
+        messages は旧来の出力履歴 (後方互換)。増分パーサをキャッシュし、
+        追記されたバイトだけ消化するのでライブポーリングでも軽い。"""
         if phase not in ("backend", "frontend"):
             raise CodingError("phase は backend / frontend です")
         p = self.run_dir(rid) / "logs" / f"{phase}.jsonl"
-        messages: list[dict[str, Any]] = []
-        total = 0
-        truncated = False
-        budget = TRANSCRIPT_MAX_BYTES
-        try:
-            fh = open(p, "rb")
-        except OSError:
-            return {"phase": phase, "messages": [], "total": 0,
-                    "truncated": False, "missing": True}
-        with fh:
-            for line in fh:
-                try:
-                    ev = json.loads(line.decode("utf-8", "replace"))
-                except json.JSONDecodeError:
-                    continue
-                if ev.get("type") != "message_end":
-                    continue
-                msg = ev.get("message") or {}
-                if msg.get("role") != "assistant":
-                    continue
-                total += 1
-                texts: list[str] = []
-                thinking: list[str] = []
-                tools: list[dict[str, Any]] = []
-                content = msg.get("content")
-                if isinstance(content, str):
-                    texts = [content]
-                elif isinstance(content, list):
-                    for b in content:
-                        if not isinstance(b, dict):
-                            continue
-                        bt = b.get("type")
-                        if bt == "text" and b.get("text"):
-                            texts.append(str(b["text"]))
-                        elif bt == "thinking" and b.get("thinking"):
-                            thinking.append(str(b["thinking"]))
-                        elif bt == "toolCall":
-                            tools.append({"name": str(b.get("name") or ""),
-                                          "args": b.get("arguments")})
-                usage = msg.get("usage") or {}
-                item: dict[str, Any] = {
-                    "i": total,
-                    "ts": msg.get("timestamp"),
-                    "text": "\n".join(texts),
-                    "thinking": "\n".join(thinking),
-                    "tools": tools,
-                    "tokens_in": int(usage.get("input") or 0),
-                    "tokens_out": int(usage.get("output") or 0),
-                    "stop_reason": str(msg.get("stopReason") or ""),
-                    "error": str(msg.get("errorMessage") or ""),
-                }
-                size = (len(item["text"].encode("utf-8"))
-                        + len(item["thinking"].encode("utf-8"))
-                        + sum(len(json.dumps(t["args"], ensure_ascii=False).encode("utf-8"))
-                              for t in tools))
-                if size <= budget:
-                    budget -= size
-                    messages.append(item)
-                else:
-                    truncated = True
-                    if not messages:      # 先頭 1 件が巨大でも冒頭だけは見せる
-                        item["text"] = item["text"].encode("utf-8")[:TRANSCRIPT_MAX_BYTES] \
-                            .decode("utf-8", "ignore")
-                        item["thinking"] = ""
-                        item["tools"] = []
-                        item["clipped"] = True
-                        messages.append(item)
-                        budget = 0
-        return {"phase": phase, "messages": messages, "total": total,
-                "truncated": truncated, "missing": False}
+        key = (rid, phase)
+        with self._tx_lock:
+            parser = self._tx_cache.get(key)
+            if parser is not None and parser.live:
+                # pi ループが feed 中: ファイルを読まずメモリ状態をそのまま返す
+                self._tx_cache.move_to_end(key)
+                return parser.snapshot(phase)
+            try:
+                st = p.stat()
+            except OSError:
+                self._tx_cache.pop(key, None)
+                return {"phase": phase, "messages": [], "total": 0,
+                        "truncated": False, "missing": True,
+                        "items": [], "dropped": 0, "live": None}
+            if parser is None or st.st_size < parser.offset \
+                    or (parser.ino is not None and st.st_ino != parser.ino):
+                parser = _TxParser()
+                parser.ino = st.st_ino
+                self._tx_cache[key] = parser
+            self._tx_cache.move_to_end(key)
+            while len(self._tx_cache) > TX_CACHE_MAX:
+                self._tx_cache.popitem(last=False)
+            if st.st_size > parser.offset:
+                with open(p, "rb") as fh:
+                    fh.seek(parser.offset)
+                    data = fh.read(st.st_size - parser.offset)
+                buf = parser.pending + data
+                lines = buf.split(b"\n")
+                parser.pending = lines.pop()      # 行末未着の途中バイトは次回へ
+                for ln in lines:
+                    parser.feed(ln)
+                # offset = 読み取り済みバイト位置 (pending は次回 data に足さない)
+                parser.offset = st.st_size
+            return parser.snapshot(phase)
+
+    def _tx_evict(self, rid: str) -> None:
+        with self._tx_lock:
+            for key in [k for k in self._tx_cache if k[0] == rid]:
+                self._tx_cache.pop(key, None)
+
+    # ------------------------------------------------------------ ライブ配信 (SSE)
+    # pi の JSONL イベントをリアルタイムにブラウザへ流す。トークン delta は
+    # 120ms に合流して送り、DOM 側は追記だけで描画する (.periodic な全面再描画なし)。
+
+    def _stream_state(self, rid: str) -> dict[str, Any]:
+        st = self._streams.get(rid)
+        if st is None:
+            st = {"subs": set(), "think": "", "text": "", "toolargs": {},
+                  "flush_t": 0.0, "prog_t": 0.0}
+            self._streams[rid] = st
+        return st
+
+    def stream_subscribe(self, rid: str) -> tuple[asyncio.Queue, dict[str, Any]]:
+        """SSE 購読登録 + スナップショットを同一ロックで取得 (取りこぼし無し)。"""
+        with self._tx_lock:
+            st = self._stream_state(rid)
+            q: asyncio.Queue = asyncio.Queue(maxsize=1024)
+            st["subs"].add(q)
+            run = self.get(rid)
+            phase = ((run or {}).get("progress") or {}).get("phase") or "backend"
+            snap = None
+            if phase in ("backend", "frontend"):
+                p = self._tx_cache.get((rid, phase))
+                snap = p.snapshot(phase) if p else None
+            hello = {"t": "hello", "phase": phase, "data": snap,
+                     "status": (run or {}).get("status") or "",
+                     "progress": (run or {}).get("progress") or {}}
+            return q, hello
+
+    def stream_unsubscribe(self, rid: str, q: asyncio.Queue) -> None:
+        st = self._streams.get(rid)
+        if st:
+            st["subs"].discard(q)
+            if not st["subs"]:
+                self._streams.pop(rid, None)
+
+    def _publish(self, rid: str, msg: dict[str, Any]) -> None:
+        st = self._streams.get(rid)
+        if not st or not st["subs"]:
+            return
+        for q in list(st["subs"]):
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                # 消費が詰まったらキューを捨てて再同期 (REST 取り直し) を要求
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                with contextlib.suppress(asyncio.QueueFull):
+                    q.put_nowait({"t": "resync"})
+
+    def _stream_flush(self, rid: str, phase: str) -> None:
+        st = self._streams.get(rid)
+        if not st:
+            return
+        if st["think"] or st["text"]:
+            msg: dict[str, Any] = {"t": "delta", "phase": phase}
+            if st["think"]:
+                msg["thinking"] = st["think"]
+            if st["text"]:
+                msg["text"] = st["text"]
+            st["think"] = st["text"] = ""
+            st["flush_t"] = time.monotonic()
+            self._publish(rid, msg)
+        if st["toolargs"]:
+            # 生成中のツール引数断片 (id -> 断片) を合流して配信
+            self._publish(rid, {"t": "tc_delta", "phase": phase, "tools": st["toolargs"]})
+            st["toolargs"] = {}
+            st["flush_t"] = time.monotonic()
+
+    def _stream_phase(self, run: dict[str, Any], phase: str) -> None:
+        """フェーズ切替を通知 (backend / frontend は開始時点のスナップショット付き)。"""
+        rid = run["id"]
+        data = None
+        if phase in ("backend", "frontend"):
+            with self._tx_lock:
+                p = _TxParser()
+                p.live = True
+                self._tx_cache[(rid, phase)] = p
+                self._tx_cache.move_to_end((rid, phase))
+                while len(self._tx_cache) > TX_CACHE_MAX:
+                    self._tx_cache.popitem(last=False)
+                data = p.snapshot(phase)
+        self._stream_flush(rid, phase)
+        self._publish(rid, {"t": "phase", "phase": phase, "data": data,
+                            "progress": run.get("progress") or {}})
+
+    def _stream_consume(self, run: dict[str, Any], phase: str,
+                        ev: dict[str, Any], line: bytes) -> None:
+        """pi ループから呼ばれる: ライブパーサへ feed + SSE 配信。"""
+        rid = run["id"]
+        with self._tx_lock:
+            parser = self._tx_cache.get((rid, phase))
+            if parser is None or not parser.live:
+                parser = _TxParser()
+                parser.live = True
+                self._tx_cache[(rid, phase)] = parser
+            parser.feed(line)
+            parser.offset += len(line)
+            t = ev.get("type")
+            if t == "message_update":
+                ae = ev.get("assistantMessageEvent") or {}
+                at = ae.get("type")
+                if at in ("thinking_delta", "text_delta", "toolcall_delta"):
+                    st = self._stream_state(rid)
+                    if at == "toolcall_delta":
+                        entry = parser._stream_tool
+                        if entry is not None:
+                            cid = entry.get("id") or ""
+                            cur = st["toolargs"].get(cid, "")
+                            room = TX_ARGS_MAX - len(cur)
+                            if room > 0:
+                                st["toolargs"][cid] = cur + str(ae.get("delta") or "")[:room]
+                    else:
+                        buf = "think" if at == "thinking_delta" else "text"
+                        room = TX_TEXT_MAX - len(st[buf])
+                        if room > 0:
+                            st[buf] += str(ae.get("delta") or "")[:room]
+                    if time.monotonic() - st["flush_t"] >= 0.12:
+                        self._stream_flush(rid, phase)
+                    return
+                if at not in ("toolcall_start", "toolcall_end"):
+                    return
+            # 離散イベントは delta を先に flush して順序を保つ
+            self._stream_flush(rid, phase)
+            st = self._streams.get(rid)
+            if not st or not st["subs"]:
+                return
+            msg: dict[str, Any] | None = None
+            if t == "message_start":
+                if (ev.get("message") or {}).get("role") == "assistant":
+                    msg = {"t": "msg_start", "phase": phase}
+            elif t == "message_end":
+                if (ev.get("message") or {}).get("role") in ("user", "assistant") and parser.items:
+                    msg = {"t": "msg_end", "phase": phase,
+                           "item": parser._clean_item(parser.items[-1])}
+            elif t == "tool_execution_start":
+                entry = parser.tools_by_id.get(str(ev.get("toolCallId") or ""))
+                if entry is not None:
+                    msg = {"t": "tool_start", "phase": phase, "tool": parser._clean_tool(entry)}
+            elif t == "tool_execution_update":
+                entry = parser.tools_by_id.get(str(ev.get("toolCallId") or ""))
+                if entry is not None and entry.get("result"):
+                    msg = {"t": "tool_partial", "phase": phase, "tool": parser._clean_tool(entry)}
+            elif t == "tool_execution_end":
+                entry = parser.tools_by_id.get(str(ev.get("toolCallId") or ""))
+                if entry is not None:
+                    msg = {"t": "tool_end", "phase": phase, "tool": parser._clean_tool(entry)}
+            elif t == "auto_retry_start":
+                if parser.items and parser.items[-1].get("kind") == "retry":
+                    msg = {"t": "retry", "phase": phase,
+                           "item": parser._clean_item(parser.items[-1])}
+            elif t == "message_update":
+                ae = ev.get("assistantMessageEvent") or {}
+                at = ae.get("type")
+                if at == "toolcall_start":
+                    msg = {"t": "tc_start", "phase": phase,
+                           "id": str(ae.get("id") or ""), "name": str(ae.get("toolName") or "")}
+                elif at == "toolcall_end":
+                    tc = ae.get("toolCall") or {}
+                    entry = parser.tools_by_id.get(str(tc.get("id") or ae.get("id") or ""))
+                    if entry is not None:
+                        msg = {"t": "tc_end", "phase": phase, "tool": parser._clean_tool(entry)}
+            if msg is not None:
+                self._publish(rid, msg)
+            # カウンタ (ターン / ツール / tokens / 経過) は 1 秒に 1 回だけ送る
+            now_m = time.monotonic()
+            if now_m - st["prog_t"] >= 1.0:
+                st["prog_t"] = now_m
+                self._publish(rid, {"t": "progress", "phase": phase,
+                                    "progress": run.get("progress") or {}})
