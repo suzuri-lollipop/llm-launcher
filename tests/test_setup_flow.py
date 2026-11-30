@@ -192,6 +192,21 @@ def test_cal_step_asks_single_or_multi_for_freetoken():
     assert "FreeToken は目安 3〜4 時間かかります (全部測りの 1 発)" in cal
 
 
+def test_cal_step_ernie_notes_no_speculative_decoding():
+    """ERNIE 5.5 は投機デコード非対応 (同梱 DSpark ヘッドは未 served・config 時に拒否)。
+    ⑤ の案内とダッシュボードの実行確認 / プレビューは single = none / lookup のみの
+    自動選定であることを正直に出す (MTP / DSpark を測るかのような表示にしない)。"""
+    cal = _block("async function renderCal()", '$("#ca-go").addEventListener')
+    assert "ftIsErnie((W.calPick || {}).values, (W.calPick || {}).name)" in cal
+    assert "ERNIE 5.5: 投機デコードは非対応です" in cal
+    sync = _block("function syncCalTime()", "function syncCalSel()")
+    assert "ERNIE 5.5 は投機デコード非対応 — none / lookup から自動選定" in sync
+    dash = (STATIC / "js" / "views" / "calibrate.js").read_text("utf-8")
+    assert "const ftIsErnie = (v, name) => {" in dash
+    assert "ERNIE 5.5 は投機デコード非対応 (同梱 DSpark ヘッドは未 served)" in dash
+    assert "single: none / lookup を実測 (auto 選定。ERNIE 5.5 は投機デコード非対応)" in dash
+
+
 def test_cal_start_sends_mode_only_for_freetoken():
     """⑤ の開始は FreeToken 系だけ mode を送る (auto / multi は API が
     FreeToken 系専用で検証するため、他バックエンドでは送らない)。"""

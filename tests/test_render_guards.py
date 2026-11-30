@@ -434,12 +434,73 @@ def test_coding_active_card_ticks_in_place():
     # 全体組み直しのホールドは骨格変更時だけ (null 分岐のクリアガードは別)
     assert b.index("cbActivePatch") < b.index("uiBusyIn(el)", b.index("cbActivePatch"))
     s = body("cbActiveStruct")
-    for f in ("run.id", "run.status", "S.coding.logOpen", "!!p.tool_errors", "!!p.text"):
+    for f in ("run.id", "run.status", "S.coding.logOpen", "!!p.tool_errors",
+              '["backend", "frontend"].includes(p.phase)'):
         assert f in s, f
     card = body("cbActiveCard")
     for hook in ('data-f="elapsed"', 'data-f="turns"', 'data-f="tools"', 'data-f="tokens"',
-                 'data-f="steps"', 'data-f="badge"', 'data-f="text"'):
+                 'data-f="steps"', 'data-f="badge"'):
         assert hook in card, hook
+
+
+def test_coding_live_session_is_harness_view():
+    """実行中カードは生ログではなくハーネス GUI 形式 (items タイムライン) を描く。
+    セッション枠はカード骨格と独立に更新され、スクロール / 開閉 / 操作中ガードは
+    setHtml + data-logkey の共通層に乗る。"""
+    assert "function cbSessionBody(" in SRC
+    assert "function cbToolCard(" in SRC
+    assert "function cbFetchLive(" in SRC
+    card = body("cbActiveCard")
+    assert 'id="cb-live-session"' in card
+    assert "cb-live-text" not in card          # 旧・末尾テキスト行は廃止
+    sess = body("cbRenderLiveSession")
+    assert 'data-logkey="cb-live-sess"' in sess
+    assert 'setHtml(itemsEl, html, "cb-live-items"' in sess
+    assert "cbSessionTimeline(" in sess
+    # 骨格 (items / partial / foot) は一度だけ。変わった容器だけ書き換える
+    assert 'data-live="items"' in sess and 'data-live="foot"' in sess
+    assert 'data-live="partial"' in sess
+    assert "footEl._html !== foot" in sess
+    # 確定タイムラインは部分メッセージを含まない (delta 毎の全面再描画防止)
+    assert "cbSessionTimeline(lv.data, ph, key, true, false)" in sess
+    # カードのキャッシュ一致 / in-place 更新路径でもセッションは進む
+    a = body("renderCodingActive")
+    assert a.count("cbRenderLiveSession(run)") >= 2
+    # 履歴パネルも同じレンダラを共用 (ログ風 <pre> の羅列ではない)
+    panel = body("cbTranscriptPanel")
+    assert "cbSessionBody(" in panel
+    assert "cb-sess flat" in panel
+
+
+def test_coding_live_stream_no_periodic_rebuild():
+    """トークンは SSE でリアルタイム配信。delta は部分メッセージ枠だけの追記描画で、
+    数秒ごとの全面リフレッシュを起こさない。SSE 不可時はポーリングに fallback。"""
+    assert "function cbLiveEvent(" in SRC
+    assert "function cbStreamEnsure(" in SRC
+    ev = body("cbLiveEvent")
+    assert 'new EventSource(' in body("cbStreamEnsure")
+    assert "/stream" in body("cbStreamEnsure")
+    # delta → 部分枠のみ (cbLivePartial) / 離散 → タイムライン再描画
+    assert "cbLivePartial()" in ev
+    assert 't === "delta"' in ev
+    partial = body("cbLivePartial")
+    assert 'setHtml(node, cbPartialBlock(' in partial
+    assert "setTimeout(" in partial            # スロットル (delta 毎の DOM 書き換え防止)
+    # hello (再接続) はスナップショットで全描画 = ドリフト回復
+    assert 't === "hello"' in ev and "cbRenderLiveSession(run)" in ev
+    poll = body("cbPoll")
+    assert "cbStreamEnsure()" in poll
+    assert "if (!S.coding.live.streamOk) await cbFetchLive();" in poll
+    # カウンタは data-f フックの in-place 更新 (カード全面再描画ではない)
+    assert "patchFields(el, cbActiveCard(run))" in body("cbLiveCounters")
+    # 生成中のツール引数も表示 (tc_delta を追記 / streaming 枠に生断片)
+    assert 't === "tc_delta"' in ev
+    assert "cb-tool-streamargs" in body("cbToolArgsHtml")
+    # 思考 / 生成中引数の末尾追従 (初出既定追従 + ユーザー scroll-up 保持)
+    assert "function cbPartialScrollSnap(" in SRC and "function cbPartialScrollBack(" in SRC
+    assert ".cb-tool-streamargs" in SRC and ".cb-s-thinkbody" in SRC
+    lp = body("cbLivePartial")
+    assert "cbPartialScrollSnap(node)" in lp and "cbPartialScrollBack(node)" in lp
 
 
 def test_bench_cal_ins_active_tick_while_held():
