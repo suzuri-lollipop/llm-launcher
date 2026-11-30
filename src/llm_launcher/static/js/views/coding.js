@@ -150,6 +150,8 @@ function cbInit() {
                modeA: "preview", modeB: "preview",
                filesA: null, filesB: null, codeA: null, codeB: null,
                logOpen: false, logPhase: "backend", logText: "",
+               live: {rid: "", phase: "backend", data: null, loading: false, error: "",
+                      es: null, streamOk: false},
                tx: {rid: "", phase: "backend", data: null, loading: false, error: ""},
                _act: "", _hist: "", _eval: "", _psigA: "", _psigB: "", _codeRev: 0, _fv: {},
                evals: [], evalBusy: false, evalOpen: "", extCards: [], judgeCards: [], judgeEfforts: [], _measured: {},
@@ -555,12 +557,20 @@ async function cbPoll(force) {
     }
   } catch { return; }
   bmBadge();   // 統合タブのバッジ (速度ベンチ / コーディングベンチ共通)
+  // 実行中カードのハーネス表示: SSE でリアルタイム配信 (delta は追記描画)。
+  // SSE が使えないときだけ 2.5 秒ポーリングにフォールバック。
+  if (S.coding.active && codingVisible() && S.coding.tab === "run") {
+    cbStreamEnsure();
+    if (!S.coding.live.streamOk) await cbFetchLive();
+  }
   try { if (codingVisible() || force) renderCoding(); }
   catch (e) { console.error("coding render error:", e); }
-  // 開いている出力履歴が実行中の実行なら自動更新 (ライブ閲覧)
-  const tx = S.coding.tx;
+  // 開いている出力履歴が実行中の実行なら自動更新 (ライブ閲覧)。
+  // SSE ミラーを共有できるなら取り直さない (二重取得防止)。
+  const tx = S.coding.tx, lv = S.coding.live;
   if (tx.rid && !tx.loading &&
-      S.coding.runs.some(r => r.id === tx.rid && ["queued", "running"].includes(r.status))) {
+      S.coding.runs.some(r => r.id === tx.rid && ["queued", "running"].includes(r.status)) &&
+      !(lv.streamOk && tx.rid === S.coding.active && tx.phase === lv.phase)) {
     cbFetchTranscript();
   }
 }
@@ -808,15 +818,33 @@ async function cbFetchTranscript() {
 }
 async function cbTxCopy() {
   const tx = S.coding.tx;
-  if (!tx.data || !tx.data.messages.length) return toast("コピーする出力がありません");
-  const txt = tx.data.messages.map(m => {
-    const parts = [];
-    if (m.thinking) parts.push("[thinking]\n" + m.thinking);
-    if (m.text) parts.push(m.text);
-    for (const t of m.tools || []) parts.push(`[tool] ${t.name} ${JSON.stringify(t.args ?? {})}`);
-    return `--- #${m.i} ---\n` + parts.join("\n\n");
-  }).join("\n\n");
-  try { await navigator.clipboard.writeText(txt); toast(`モデル出力をコピーしました (${txt.length.toLocaleString()} 文字)`); }
+  if (!tx.data || (!(tx.data.items || []).length && !tx.data.messages.length))
+    return toast("コピーする出力がありません");
+  const toolTxt = t => `[tool] ${t.name} ${JSON.stringify(t.args ?? {})}`
+    + (t.result ? `\n[result${t.is_error ? " ERROR" : ""}]\n${t.result}` : "");
+  let txt;
+  if ((tx.data.items || []).length) {
+    // 見えているタイムラインそのまま (ツール実行結果も含める)
+    txt = tx.data.items.map(it => {
+      if (it.kind === "user") return "--- タスク ---\n" + (it.text || "");
+      if (it.kind === "retry") return `[再試行 attempt ${it.attempt}] ${it.error || ""}`;
+      if (it.kind === "tool") return toolTxt(it.tool || {});
+      const parts = [];
+      if (it.thinking) parts.push("[thinking]\n" + it.thinking);
+      if (it.text) parts.push(it.text);
+      for (const t of it.tools || []) parts.push(toolTxt(t));
+      return "--- アシスタント ---\n" + parts.join("\n\n");
+    }).join("\n\n");
+  } else {
+    txt = tx.data.messages.map(m => {
+      const parts = [];
+      if (m.thinking) parts.push("[thinking]\n" + m.thinking);
+      if (m.text) parts.push(m.text);
+      for (const t of m.tools || []) parts.push(`[tool] ${t.name} ${JSON.stringify(t.args ?? {})}`);
+      return `--- #${m.i} ---\n` + parts.join("\n\n");
+    }).join("\n\n");
+  }
+  try { await navigator.clipboard.writeText(txt); toast(`実装セッションをコピーしました (${txt.length.toLocaleString()} 文字)`); }
   catch { toast("コピー権限がありません。手動選択でお願いします"); }
 }
 function cbTranscriptPanel(r) {
@@ -827,30 +855,20 @@ function cbTranscriptPanel(r) {
   if (tx.loading && !tx.data) body = `<div class="muted" style="padding:10px">読み込み中…</div>`;
   else if (tx.error) body = `<div class="muted" style="padding:10px;color:var(--err)">取得失敗: ${esc(tx.error)}</div>`;
   else if (!tx.data || tx.data.missing) body = `<div class="muted" style="padding:10px">このフェーズの出力記録はまだありません (実行前か、記録の無い古い実行です)。</div>`;
-  else if (!tx.data.messages.length) body = `<div class="muted" style="padding:10px">アシスタント出力はまだありません。</div>`;
+  else if (!(tx.data.items || []).length && !tx.data.messages.length)
+    body = `<div class="muted" style="padding:10px">アシスタント出力はまだありません。</div>`;
   else {
-    body = tx.data.messages.map(m => {
-      const ts = m.ts ? new Date(m.ts).toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "";
-      const think = m.thinking ? `<details class="adv" data-detailkey="tx:${r.id}:${tx.phase}:${m.i}:th">
-        <summary class="muted">思考 (${m.thinking.length.toLocaleString()} 文字)</summary>
-        <div class="inner"><pre class="cb-tx-think mono">${esc(m.thinking)}</pre></div></details>` : "";
-      const tools = (m.tools || []).map((t, j) => {
-        const args = JSON.stringify(t.args ?? {}, null, 2);
-        return `<details class="adv" data-detailkey="tx:${r.id}:${tx.phase}:${m.i}:t${j}">
-          <summary class="mono">${IC("wrench")} ${esc(t.name || "?")} <span class="muted">(引数 ${args.length.toLocaleString()} 文字)</span></summary>
-          <div class="inner"><pre class="cb-tx-args mono">${esc(args)}</pre></div></details>`;
-      }).join("");
-      const text = m.text ? `<pre class="cb-tx-text">${esc(m.text)}</pre>` : "";
-      const err = m.error ? `<div class="cb-warn">${IC("alert")} ${esc(m.error)}</div>` : "";
-      return `<div class="cb-tx-msg">
-        <div class="muted cb-tx-hd">#${m.i} · 出力 ${m.tokens_out || 0} tok / 入力 ${m.tokens_in || 0} tok${m.stop_reason ? ` · ${esc(m.stop_reason)}` : ""}${ts ? ` · ${ts}` : ""}${m.clipped ? " · 冒頭のみ" : ""}</div>
-        ${think}${text}${tools}${err}</div>`;
-    }).join("");
-    if (tx.data.truncated) body += `<div class="muted" style="padding:6px 10px">出力が大きいため ${tx.data.total} 件中先頭 ${tx.data.messages.length} 件のみ表示しています。</div>`;
+    // ハーネス GUI 形式 (実行中カードと共用)。実行中の実行はライブ footer 付き。
+    // SSE ミラーが使えるならそれを描く (REST 取り直しを待たない)
+    const lv = S.coding.live;
+    const data = (lv.streamOk && tx.rid === S.coding.active && tx.phase === lv.phase && lv.data)
+      ? lv.data : tx.data;
+    const isLive = ["queued", "running"].includes(r.status);
+    body = `<div class="cb-sess flat">${cbSessionBody(data, r, tx.phase, `tx:${r.id}:${tx.phase}`, isLive)}</div>`;
   }
   return `<div class="cb-tx">
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-      <b style="font-size:12.5px">${IC("article")} モデル出力履歴</b>
+      <b style="font-size:12.5px">${IC("article")} 実装セッション</b>
       <div class="bm-tabs cb-tx-tabs">${tabs}</div>
       <span class="grow"></span>
       <button class="ghost" onclick="cbTxCopy()" style="min-height:30px;padding:3px 9px;font-size:11.5px">${IC("clipboard")} コピー</button>
@@ -858,6 +876,407 @@ function cbTranscriptPanel(r) {
     </div>
     <div class="cb-tx-body" data-logkey="tx:${r.id}:${tx.phase}">${body}</div>
   </div>`;
+}
+/* ------------------------------------------------------------- ハーネス GUI 表示 */
+/* pi の出力タイムライン (transcript API の items / live) を Claude Code / Codex /
+   DSH のセッション画面と同じ形式で描く: タスク → アシスタントの思考 (折りたたみ) /
+   本文 → ツールカード (名前 + 要約 + 成否 + 引数 / 実行結果) → 生成中ライブ表示。
+   実行中カード (cbRenderLiveSession) と履歴の出力パネル (cbTranscriptPanel) で共用。 */
+function cbToolIcon(name) {
+  const map = {bash: "bolt", read: "file", write: "save", edit: "edit",
+               grep: "search", glob: "search", find: "search", ls: "file"};
+  return IC(map[name] || "wrench");
+}
+function cbToolBrief(t) {
+  if (t.brief) return t.brief;
+  const a = t.args;
+  if (!a || typeof a !== "object" || a._truncated) return "";
+  return String(a.command || a.file_path || a.path || a.pattern || "");
+}
+/* ツールカードの引数部: bash=コマンド / write=本文 / edit=差分風 / 他=JSON。
+   引数生成中 (streaming) は未確定の生 JSON 断片をそのまま見せる。 */
+function cbToolArgsHtml(t) {
+  if (t.status === "streaming" && t.args_raw)
+    return `<div class="cb-tool-lab">引数 <span class="muted">(生成中)</span></div>
+      <pre class="mono cb-tool-streamargs">${esc(t.args_raw)}</pre>`;
+  const a = t.args;
+  if (a == null) return "";
+  if (a._truncated)
+    return `<div class="cb-tool-lab">引数 <span class="muted">(大きいため冒頭のみ・全 ${(a.size || 0).toLocaleString()} 文字)</span></div>
+      <pre class="mono">${esc(a.preview || "")}</pre>`;
+  const path = a.file_path || a.path || "";
+  if (t.name === "bash" && a.command != null)
+    return `<div class="cb-tool-lab">コマンド</div><pre class="mono">${esc(a.command)}</pre>`;
+  if (t.name === "write" && a.content != null)
+    return `<div class="cb-tool-lab">書き込み <span class="mono">${esc(path)}</span> <span class="muted">(${String(a.content).split("\n").length} 行)</span></div>
+      <pre class="mono">${esc(a.content)}</pre>`;
+  if (t.name === "edit" && (a.old_string != null || a.new_string != null)) {
+    const diff = (s, p) => String(s).split("\n").map(l => p + " " + l).join("\n");
+    return `<div class="cb-tool-lab">編集 <span class="mono">${esc(path)}</span>${a.replace_all ? " <span class=\"muted\">(全置換)</span>" : ""}</div>`
+      + (a.old_string != null ? `<pre class="mono cb-tool-old">${esc(diff(a.old_string, "-"))}</pre>` : "")
+      + (a.new_string != null ? `<pre class="mono cb-tool-new">${esc(diff(a.new_string, "+"))}</pre>` : "");
+  }
+  return `<div class="cb-tool-lab">引数</div><pre class="mono">${esc(JSON.stringify(a, null, 2))}</pre>`;
+}
+function cbToolOutHtml(t) {
+  if (!t.result && ["queued", "streaming", "running"].includes(t.status))
+    return `<div class="cb-tool-run muted"><span class="spin"></span> ${
+      t.status === "running" ? "実行中…" : t.status === "streaming" ? "引数を生成中…" : "実行待ち…"}</div>`;
+  if (t.result == null || t.result === "")
+    return t.status === "done" ? `<div class="muted" style="font-size:11px">(出力なし)</div>` : "";
+  const cut = (t.result_size || 0) > t.result.length;
+  return `<div class="cb-tool-out ${t.is_error ? "err" : ""}">
+    <div class="cb-tool-lab">結果 <span class="muted">${(t.result_size || 0).toLocaleString()} 文字 / ${(t.result_lines || 0).toLocaleString()} 行${cut ? "・省略あり" : ""}</span></div>
+    <pre class="mono">${esc(t.result)}</pre></div>`;
+}
+/* ツール 1 件 = 折りたたみカード。閉じていても 1 行目 (peek) で結果がわかる */
+function cbToolCard(t, key) {
+  if (!t) return "";
+  const st = t.status || "done";
+  const icon = st === "running" || st === "streaming" ? `<span class="spin"></span>`
+    : st === "error" ? `<span class="cb-tool-x">✕</span>`
+    : st === "done" ? `<span class="cb-tool-ok">✓</span>` : `<span class="cb-tool-q">…</span>`;
+  let stlab;
+  if (st === "running") {
+    const el = t.started_at ? Math.max(0, Math.floor(Date.now() / 1000 - t.started_at)) : null;
+    stlab = `実行中${el != null ? ` ${el}s` : ""}`;
+  } else if (st === "streaming") stlab = "引数生成中";
+  else if (st === "queued") stlab = "待機";
+  else if (st === "error") stlab = "エラー";
+  else stlab = t.secs != null ? `${t.secs}s` : "完了";
+  const peek = String(t.result || "").split("\n").find(l => l.trim()) || "";
+  return `<details class="cb-tool ${st}" data-detailkey="${key}">
+    <summary>
+      <span class="cb-tool-ic">${cbToolIcon(t.name)}</span>
+      <b class="cb-tool-name mono">${esc(t.name || "?")}</b>
+      <span class="cb-tool-brief mono">${esc(cbToolBrief(t))}</span>
+      <span class="cb-tool-st">${icon} ${stlab}</span>
+      ${peek ? `<span class="cb-tool-peek mono">${esc(peek.slice(0, 160))}</span>` : ""}
+    </summary>
+    <div class="cb-tool-body">${cbToolArgsHtml(t)}${cbToolOutHtml(t)}</div>
+  </details>`;
+}
+function cbUserHtml(it, key) {
+  const text = it.text || "";
+  if (text.length <= 160)
+    return `<div class="cb-s-user"><div class="cb-s-who">${IC("send")} タスク</div>
+      <div class="cb-s-taskbody mono">${esc(text)}</div></div>`;
+  const first = text.split("\n")[0].slice(0, 100);
+  return `<div class="cb-s-user">
+    <div class="cb-s-who">${IC("send")} タスク <span class="cb-s-meta">${text.length.toLocaleString()} 文字</span></div>
+    <details class="cb-s-task" data-detailkey="${key}:task">
+      <summary><span class="mono ellip">${esc(first)}</span> <span class="muted">… 全文を見る</span></summary>
+      <pre class="cb-s-taskbody mono">${esc(text)}</pre>
+    </details></div>`;
+}
+function cbAssistantHtml(it, key, idx) {
+  const ts = it.ts ? new Date(it.ts).toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "";
+  const think = it.thinking ? `<details class="cb-s-think" data-detailkey="${key}:th${idx}">
+      <summary>${IC("sparkle")} 思考 <span class="muted">(${it.thinking.length.toLocaleString()} 文字)</span></summary>
+      <div class="cb-s-thinkbody">${esc(it.thinking)}</div></details>` : "";
+  const text = it.text ? `<div class="cb-s-text">${pgMd(it.text)}</div>` : "";
+  const tools = (it.tools || []).map((t, j) => cbToolCard(t, `${key}:t${idx}_${j}`)).join("");
+  const err = it.error ? `<div class="cb-s-err">${IC("alert")} ${esc(it.error)}</div>` : "";
+  return `<div class="cb-s-msg">
+    <div class="cb-s-who">${IC("sparkle")} アシスタント <span class="cb-s-meta">出力 ${(it.tokens_out || 0).toLocaleString()} tok${ts ? ` · ${ts}` : ""}</span></div>
+    ${think}${text}${tools}${err}</div>`;
+}
+/* 生成途中の部分メッセージ (ライブ)。delta 追記時はこの枠だけ差し替える。 */
+function cbPartialHtml(pm, key) {
+  const think = pm.thinking ? `<details class="cb-s-think" open data-detailkey="${key}:lth">
+      <summary>${IC("sparkle")} 思考中… <span class="muted">(${pm.thinking.length.toLocaleString()} 文字)</span></summary>
+      <div class="cb-s-thinkbody">${esc(pm.thinking.length > 4000 ? "…" + pm.thinking.slice(-4000) : pm.thinking)}</div></details>` : "";
+  let src = pm.text || "";
+  if ((src.match(/```/g) || []).length % 2) src += "\n```";   // 配信中の未閉フェンス対策
+  const text = src ? `<div class="cb-s-text cb-cursor">${pgMd(src)}</div>` : "";
+  const tools = (pm.tools || []).map((t, j) => cbToolCard(t, `${key}:lt${j}`)).join("");
+  return `<div class="cb-s-who">${IC("sparkle")} アシスタント <span class="cb-s-meta">生成中…</span></div>
+    ${think}${text}${tools}`;
+}
+/* 部分メッセージの枠 (ライブは専用容器に入れて delta 追記だけにする) */
+function cbPartialBlock(pm, key) {
+  return `<div class="cb-s-msg">${cbPartialHtml(pm, key)}</div>`;
+}
+/* タイムライン本体 (確定 items)。footer / 部分メッセージは容器を分離してあり、
+   ライブ側は「変わった容器だけ」書き換える (全面再描画 = 体感リフレッシュ防止)。
+   withPartial=false はライブ用 (部分メッセージは専用容器が描く)。 */
+function cbSessionTimeline(data, phase, key, live, withPartial = true) {
+  const items = data.items || [];
+  let html = "";
+  if (data.dropped)
+    html += `<div class="cb-s-note">${IC("info")} 出力が大きいため古い ${data.dropped} 件を省略し、最新側を表示しています。</div>`;
+  let ai = 0;
+  items.forEach((it, i) => {
+    if (it.kind === "user") html += cbUserHtml(it, key);
+    else if (it.kind === "assistant") html += cbAssistantHtml(it, key, ai++);
+    else if (it.kind === "tool") html += cbToolCard(it.tool, `${key}:x${i}`);
+    else if (it.kind === "retry")
+      html += `<div class="cb-s-retry">${IC("alert")} 再試行 (attempt ${esc(it.attempt)}): ${esc(it.error)}</div>`;
+  });
+  const lv = data.live || {};
+  if (withPartial && live && lv.generating && lv.partial)
+    html += cbPartialBlock(lv.partial, key);
+  if (!items.length && !(live && lv.generating))
+    html += `<div class="cb-s-empty muted">${live ? "まもなく出力が始まります…" : "アシスタント出力はまだありません。"}</div>`;
+  return html;
+}
+function cbSessionFoot(data, run) {
+  const lv = data.live || {};
+  const pm = lv.partial;
+  const p = (run && run.progress) || {};
+  const act = (lv.running_tools || []).length ? `${lv.running_tools.join(" / ")} を実行中`
+    : lv.generating ? (pm && pm.text ? "応答を生成中"
+        : pm && (pm.tools || []).length ? "ツール呼び出しを生成中" : "思考中")
+    : "次の応答を待機中";
+  return `<div class="cb-s-live"><span class="cb-s-pulse"></span> <span class="cb-s-act">${esc(act)}</span>
+    <span class="muted">経過 ${fmtUp(p.elapsed || 0)} ・ ターン ${p.turns || 0}</span></div>`;
+}
+/* 履歴パネル用 (枠ごと描画)。ライブカードは cbRenderLiveSession が分離描画。 */
+function cbSessionBody(data, run, phase, key, live) {
+  return cbSessionTimeline(data, phase, key, live) + (live && run ? cbSessionFoot(data, run) : "");
+}
+/* 実行中カードのセッション枠。骨格 (items / foot) は一度だけ作り、以降は
+   items = タイムライン変化時のみ setHtml / foot = 数値だけ in-place。
+   スクロール位置・details 開閉は logScrollSnap/Back で保持する。 */
+function cbRenderLiveSession(run) {
+  const el = $("#cb-live-session");
+  if (!el || !run) return;
+  const lv = S.coding.live;
+  const ph = ["backend", "frontend"].includes(run.progress.phase) ? run.progress.phase : lv.phase;
+  if (!el.firstElementChild || el._phase !== ph || el._rid !== run.id) {
+    el.innerHTML = `<div class="cb-sess" data-logkey="cb-live-sess"><div data-live="items"></div><div data-live="partial"></div><div data-live="foot"></div></div>`;
+    el._phase = ph; el._rid = run.id; el._forceBottom = true;
+  }
+  const itemsEl = el.querySelector('[data-live="items"]');
+  const partialEl = el.querySelector('[data-live="partial"]');
+  const footEl = el.querySelector('[data-live="foot"]');
+  const hasData = lv.rid === run.id && lv.phase === ph && lv.data;
+  const key = `live:${run.id}:${ph}`;
+  const html = hasData
+    ? cbSessionTimeline(lv.data, ph, key, true, false)
+    : `<div class="cb-s-empty muted">${lv.rid === run.id && lv.error ? "取得失敗: " + esc(lv.error)
+      : lv.loading ? "出力を読み込み中…" : "まもなく出力が始まります…"}</div>`;
+  const snap = logScrollSnap(el);
+  setHtml(itemsEl, html, "cb-live-items",
+    () => cbRenderLiveSession(S.coding.runs.find(r => r.id === run.id) || run));
+  // 部分メッセージは専用容器: delta 追記 (cbLivePartial) と同じ节点を共有
+  const phtml = (hasData && lv.data.live && lv.data.live.generating && lv.data.live.partial)
+    ? cbPartialBlock(lv.data.live.partial, key) : "";
+  cbPartialScrollSnap(partialEl);
+  setHtml(partialEl, phtml, "cb-live-partial", () => cbLivePartial());
+  cbPartialScrollBack(partialEl);
+  logScrollBack(el, snap);
+  const foot = hasData ? cbSessionFoot(lv.data, run) : "";
+  if (footEl._html !== foot) { footEl.innerHTML = foot; footEl._html = foot; }
+  if (el._forceBottom) {
+    const sc = el.querySelector(".cb-sess");
+    if (sc) sc.scrollTop = sc.scrollHeight;   // フェーズ切替 / 新実行は末尾から
+    el._forceBottom = false;
+  }
+}
+/* 末尾追従: 直前まで末尾にいたときだけ新着へスクロール (読み返し中は動かさない) */
+function cbLiveFollow() {
+  const sc = $("#cb-live-session .cb-sess");
+  if (sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120) sc.scrollTop = sc.scrollHeight;
+}
+/* 部分メッセージ内のスクロール枠 (思考 / 生成中引数) の末尾追従。
+   書き換わらないラッパー节点に状態を持たせる: 初出は既定で追従 / 末尾滞在中は追従 /
+   上へスクロールしたら位置保持。innerHTML 差し替えでスクロールが先頭に戻るのを防ぐ
+   (data-logkey の初出オーバーフロー非追従問題を避けるため専用処理)。 */
+const CB_PARTIAL_SCROLL = [["think", ".cb-s-thinkbody"], ["args", ".cb-tool-streamargs"]];
+function cbPartialScrollSnap(node) {
+  if (!node) return;
+  node._pscroll = node._pscroll || {};
+  for (const [key, sel] of CB_PARTIAL_SCROLL) {
+    const el = node.querySelector(sel);
+    if (!el) { node._pscroll[key] = undefined; continue; }   // 枠無し → 次回初出は追従
+    node._pscroll[key] = {stick: el.scrollHeight - el.scrollTop - el.clientHeight < 60,
+                          top: el.scrollTop};
+  }
+}
+function cbPartialScrollBack(node) {
+  if (!node || !node._pscroll) return;
+  for (const [key, sel] of CB_PARTIAL_SCROLL) {
+    const el = node.querySelector(sel);
+    if (!el) continue;
+    const s = node._pscroll[key];
+    el.scrollTop = (s && s.stick === false) ? (s.top || 0) : el.scrollHeight;
+  }
+}
+/* delta 追記: 部分メッセージ枠だけ 120ms スロットルで差し替え (全面再描画しない) */
+let _cbPartialTimer = 0;
+function cbLivePartial() {
+  if (_cbPartialTimer) return;
+  _cbPartialTimer = setTimeout(() => {
+    _cbPartialTimer = 0;
+    const run = S.coding.runs.find(r => r.id === S.coding.active);
+    const lv = S.coding.live;
+    if (!run || !lv.data || !lv.data.live || !lv.data.live.partial) return;
+    const node = $('#cb-live-session [data-live="partial"]');
+    if (!node) { cbRenderLiveSession(run); cbLiveFollow(); return; }
+    cbPartialScrollSnap(node);
+    const wrote = setHtml(node, cbPartialBlock(lv.data.live.partial, `live:${run.id}:${lv.phase}`),
+      "cb-live-partial", () => cbLivePartial());
+    if (wrote) { cbPartialScrollBack(node); cbLiveFollow(); }
+  }, 120);
+}
+/* カウンタ (ターン / ツール / tokens / 経過) は data-f フックで in-place 更新 */
+function cbLiveCounters(run) {
+  const el = $("#cb-active");
+  if (el && el.childElementCount) patchFields(el, cbActiveCard(run));
+}
+/* ツール状態をミラー (items / partial) へ反映。running_tools も増減する。 */
+function cbLiveTool(tool, t) {
+  const data = S.coding.live.data;
+  if (!data || !tool) return;
+  const live = data.live = data.live || {generating: false, partial: null, running_tools: []};
+  let entry = null;
+  if (live.partial) entry = (live.partial.tools || []).find(x => x.id === tool.id);
+  if (!entry) for (const it of data.items || []) {
+    if (it.kind === "assistant") entry = (it.tools || []).find(x => x.id === tool.id);
+    else if (it.kind === "tool" && it.tool && it.tool.id === tool.id) entry = it.tool;
+    if (entry) break;
+  }
+  if (!entry) {
+    if (t === "tool_start" || t === "tool_end") { data.items.push({kind: "tool", tool}); entry = tool; }
+    else return;
+  } else Object.assign(entry, tool);
+  const rt = live.running_tools || (live.running_tools = []);
+  const name = entry.name || tool.name || "?";
+  if (entry.status === "running") { if (!rt.includes(name)) rt.push(name); }
+  else { const i = rt.indexOf(name); if (i >= 0) rt.splice(i, 1); }
+}
+/* SSE イベント → ミラー更新 + 必要最小限の DOM 更新。
+   delta = 部分枠だけ / 離散イベント = タイムライン再描画 (スクロール・開閉は保持)。 */
+function cbLiveEvent(msg) {
+  const d = S.coding, lv = d.live;
+  const run = d.runs.find(r => r.id === d.active);
+  if (!run || lv.rid !== run.id) return;
+  const t = msg.t;
+  if (t === "hello") {
+    lv.streamOk = true; lv.loading = false; lv.error = "";
+    if (["backend", "frontend"].includes(msg.phase)) {
+      lv.phase = msg.phase;
+      lv.data = msg.data || {items: [], live: {generating: false, partial: null, running_tools: []}, dropped: 0};
+    }
+    if (msg.progress) Object.assign(run.progress, msg.progress);
+    cbRenderLiveSession(run); cbLiveFollow();
+    return;
+  }
+  if (t === "resync") { cbFetchLive().then(() => { cbRenderLiveSession(run); cbLiveFollow(); }); return; }
+  if (t === "status") {
+    run.status = msg.status;
+    if (msg.error) run.error = msg.error;
+    if (msg.warning) run.warning = msg.warning;
+    if (["completed", "failed", "cancelled", "lost"].includes(msg.status)) {
+      cbStreamClose(); d.active = null;
+    }
+    renderCoding();
+    return;
+  }
+  if (t === "phase") {
+    if (msg.progress) Object.assign(run.progress, msg.progress);
+    else run.progress.phase = msg.phase;
+    if (["backend", "frontend"].includes(msg.phase)) {
+      lv.phase = msg.phase;
+      lv.data = msg.data || {items: [], live: {generating: false, partial: null, running_tools: []}, dropped: 0};
+      lv.loading = false;
+      cbRenderLiveSession(run); cbLiveFollow();
+    } else { lv.data = null; renderCoding(); }
+    return;
+  }
+  if (t === "progress") {
+    Object.assign(run.progress, msg.progress || {});
+    cbLiveCounters(run); cbRenderLiveSession(run);
+    return;
+  }
+  if (!lv.data || (msg.phase && msg.phase !== lv.phase)) return;
+  const data = lv.data;
+  const live = data.live = data.live || {generating: false, partial: null, running_tools: []};
+  if (t === "delta") {
+    if (!live.partial) { live.generating = true; live.partial = {thinking: "", text: "", tools: []}; }
+    const pm = live.partial;
+    if (msg.thinking) pm.thinking = (pm.thinking + msg.thinking).slice(0, 49152);
+    if (msg.text) pm.text = (pm.text + msg.text).slice(0, 49152);
+    cbLivePartial();
+    return;
+  }
+  if (t === "tc_delta") {
+    // 生成中のツール引数断片を該当ツールへ追記
+    const pm = live.partial;
+    if (pm && msg.tools) for (const [id, frag] of Object.entries(msg.tools)) {
+      const entry = (pm.tools || []).find(x => x.id === id);
+      if (entry) entry.args_raw = ((entry.args_raw || "") + frag).slice(0, 32768);
+    }
+    cbLivePartial();
+    return;
+  }
+  if (t === "msg_start") {
+    live.generating = true;
+    live.partial = live.partial || {thinking: "", text: "", tools: []};
+  } else if (t === "tc_start") {
+    if (!live.partial) { live.generating = true; live.partial = {thinking: "", text: "", tools: []}; }
+    if (!live.partial.tools.some(x => x.id === msg.id))
+      live.partial.tools.push({id: msg.id, name: msg.name, args: null, status: "streaming"});
+  } else if (t === "tc_end" || t === "tool_start" || t === "tool_end" || t === "tool_partial") {
+    cbLiveTool(msg.tool, t);
+  } else if (t === "msg_end") {
+    data.items.push(msg.item);
+    live.generating = false; live.partial = null;
+  } else if (t === "retry") {
+    data.items.push(msg.item);
+  } else return;
+  cbRenderLiveSession(run); cbLiveFollow();
+}
+/* EventSource 管理: 実行中かつ実行タブ表示中だけ接続。SSE が使えない環境
+   (プロキシ切断等) では cbFetchLive の 2.5 秒ポーリングにフォールバックする。 */
+function cbStreamEnsure() {
+  const d = S.coding;
+  const run = d.runs.find(r => r.id === d.active);
+  const want = run && codingVisible() && d.tab === "run" && ["queued", "running"].includes(run.status);
+  if (!want) { cbStreamClose(); return; }
+  if (d.live.es && d.live.rid === run.id) return;
+  cbStreamClose();
+  d.live.rid = run.id; d.live.data = null; d.live.loading = true; d.live.error = "";
+  if (typeof EventSource === "undefined") return;
+  let es;
+  try { es = new EventSource(`/api/coding/runs/${encodeURIComponent(run.id)}/stream`); }
+  catch { return; }
+  d.live.es = es;
+  es.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } cbLiveEvent(m); };
+  es.onerror = () => {
+    // 自動再接続は EventSource に任せる。完全に閉じたらポーリングへ fallback
+    if (es.readyState === EventSource.CLOSED && d.live.es === es) {
+      d.live.es = null; d.live.streamOk = false;
+    }
+  };
+}
+function cbStreamClose() {
+  const d = S.coding;
+  if (d.live.es) { d.live.es.close(); d.live.es = null; }
+  d.live.streamOk = false;
+}
+/* フォールバック / resync 用: REST でタイムラインを取り直す */
+async function cbFetchLive() {
+  const d = S.coding;
+  const run = d.runs.find(r => r.id === d.active);
+  if (!run) {
+    if (d.live.rid) { d.live.rid = ""; d.live.data = null; d.live.loading = false; d.live.error = ""; }
+    return;
+  }
+  const ph = run.progress && run.progress.phase;
+  if (!["backend", "frontend"].includes(ph)) return;
+  if (d.live.rid !== run.id || d.live.phase !== ph) {
+    d.live.rid = run.id; d.live.phase = ph; d.live.data = null; d.live.error = "";
+  }
+  if (d.live.loading) return;
+  d.live.loading = true;
+  const rid = run.id;
+  try {
+    const r = await api(`/api/coding/runs/${rid}/transcript?phase=${ph}`);
+    if (d.live.rid === rid && d.live.phase === ph) { d.live.data = r; d.live.error = ""; }
+  } catch (e) { if (d.live.rid === rid && d.live.phase === ph) d.live.error = e.message; }
+  d.live.loading = false;
 }
 /* ------------------------------------------------------------- live card */
 async function cbToggleLog() {
@@ -888,6 +1307,8 @@ function renderCodingActive(run) {
     if (el.childElementCount) { el.innerHTML = ""; S.coding._act = ""; }
     return;
   }
+  // セッション枠はカード骨格と独立: キャッシュ一致 / in-place 更新でも毎ポーリング進める
+  cbRenderLiveSession(run);
   const html = cbActiveCard(run);
   // ライブ更新は実行中だけ。完了済みカードは内容が変わらない限り組み直さない
   if (html === S.coding._act && el.childElementCount) return;
@@ -895,18 +1316,20 @@ function renderCodingActive(run) {
      カード内でテキスト選択していてもライブ更新は止まらない (選択中のノードは
      書き換えないので選択も解除されない)。全体組み直しは骨格変更時だけ。 */
   if (el.childElementCount && cbActivePatch(el, run, html)) { S.coding._act = html; return; }
-  // 骨格変更 (実行切替 / ログ開閉 / 警告・ライブテキストの出現): 操作中なら後回し
+  // 骨格変更 (実行切替 / ログ開閉 / 警告の出現 / フェーズ枠の切替): 操作中なら後回し
   if (el.childElementCount && (uiScrolling() || uiBusyIn(el))) { deferRender("cb-act", () => renderCodingActive(run)); return; }
   S.coding._act = html;
   el._struct = cbActiveStruct(run);
   el.innerHTML = html;
+  cbRenderLiveSession(run);   // 骨格組み直しの後はセッション枠を埋め直す
 }
 /* 骨格シグネチャ: 要素の有無 / 固定文字列を変えるフィールドだけ。これが同じなら
    残りは数値のみ = data-f フックで in-place 書き換えできる。 */
 function cbActiveStruct(run) {
   const p = run.progress || {};
   return JSON.stringify([run.id, run.status, run.warning || "", S.coding.logOpen,
-    !!p.tool_errors, p.gen_avg != null, !!p.last_tool, !!p.text,
+    !!p.tool_errors, p.gen_avg != null, !!p.last_tool,
+    ["backend", "frontend"].includes(p.phase),
     run.model || "", run.profile_name, !!(run.params && run.params.sandbox === false)]);
 }
 function cbActivePatch(el, run, html) {
@@ -941,9 +1364,11 @@ function cbActiveCard(run) {
       ${p.last_tool ? `<span class="badge info" data-f="lasttool">${IC("wrench")} ${esc(p.last_tool)}</span>` : ""}
     </div>
     ${run.warning ? `<div class="cb-warn">${IC("alert")} ${esc(run.warning)}</div>` : ""}
-    ${p.text ? `<div class="cb-live-text muted" data-f="text">${esc(p.text)}</div>` : ""}
+    ${["backend", "frontend"].includes(p.phase)
+      ? `<div id="cb-live-session"></div>`
+      : `<div class="cb-sess-wait muted">${IC("hourglass")} ${esc(CB_PHASES[p.phase] || p.phase || "待機")}…</div>`}
     <div class="row" style="margin-top:8px">
-      <button class="ghost" onclick="cbToggleLog()" style="min-height:32px;padding:4px 10px">${IC("article")} ${S.coding.logOpen ? "ログを隠す" : "pi ログを見る"}</button>
+      <button class="ghost" onclick="cbToggleLog()" style="min-height:32px;padding:4px 10px">${IC("article")} ${S.coding.logOpen ? "pi ログを隠す" : "pi ログを見る"}</button>
       <span class="muted" style="font-size:11px">${esc(run.profile_name)} / ${esc(run.model || "(モデル解決中)")} / ${run.params && run.params.sandbox === false ? "サンドボックス OFF" : "サンドボックス内"}</span>
     </div>
     ${S.coding.logOpen ? `<pre class="cb-log mono">${esc(S.coding.logText || "(まだログがありません)")}</pre>` : ""}

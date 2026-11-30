@@ -82,6 +82,11 @@ def test_parse_real_fork_doc():
     # Inkling-2-Mini (NVFP4 + 公式 DSpark drafter 同梱 / mainline GGUF)
     assert "thinkingmachines/Inkling-2-Mini" in repos
     assert "unsloth/Inkling-2-Mini-GGUF" in repos
+    # ERNIE-5.5-Flash-Preview (本家 MXFP4 experts / -FP8 兄弟は同一行の 2 件目リンク)
+    assert "baidu/ERNIE-5.5-Flash-Preview" in repos
+    assert "baidu/ERNIE-5.5-Flash-Preview-FP8" in repos
+    assert {m["name"] for m in out
+            if m["repo_id"].startswith("baidu/ERNIE")} == {"ERNIE-5.5-Flash-Preview"}
     # Image input 表の Family 行は混ざらない (その表に HF リンクはない)
     assert len(out) >= 10
 

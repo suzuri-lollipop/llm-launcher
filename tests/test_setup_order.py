@@ -201,6 +201,17 @@ def test_wizard_inkling_asks_gpu_mode_and_kernel():
     assert 'curs.kern = (p.env || {}).FREETOKEN_GGML_BACKEND === "vulkan" ? "vulkan" : "cuda";' in WIZARD_JS
 
 
+def test_wizard_ernie_hides_kv_and_tp_questions():
+    """ERNIE 5.5 の ③: KV は bf16 固定 (pool が量子化形式を持たず --kv-cache-dtype は
+    起動時に拒否)・TP=1 専用 (MXFP4 エキスパートは offload 専用) なので、KV 形式と
+    GPU 分割の質問自体を出さない。ctx には全履歴 DSA slab の予算注意を足す。"""
+    assert "if (W.ftModel.ernie) {" in WIZARD_JS
+    assert "delete cfg.kv; delete cfg.tp;" in WIZARD_JS
+    assert "約8.4KB/token" in WIZARD_JS
+    # 家系判定は ftModelInfo (docs/models.md 表 / repo 名) — inkling と同じ導線
+    assert "ernie: /ernie/i.test(src)" in WIZARD_JS
+
+
 # ---------------------------------------------------------------- ダウンロード択の取得済みガード
 
 def test_wizard_download_list_greys_downloaded_models():

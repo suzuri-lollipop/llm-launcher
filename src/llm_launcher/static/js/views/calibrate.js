@@ -45,6 +45,12 @@ const ftIsInkling = (v, name) => {
   return String(v.speculative_algorithm || "") === "dspark"
     || /inkling/i.test(`${v.model_path || ""} ${v.config || ""} ${v.served_model_name || ""} ${name || ""}`);
 };
+/* ERNIE-5.5 判定 (表示の出し分け用): モデル参照に ernie を含む。投機デコード自体が
+   非対応 (同梱 DSpark ヘッドは未 served)。実判定はサーバー側 (_ft_phase_a_spec) */
+const ftIsErnie = (v, name) => {
+  v = v || {};
+  return /ernie/i.test(`${v.model_path || ""} ${v.config || ""} ${v.served_model_name || ""} ${name || ""}`);
+};
 function calInit() {
   if (S.cal) return;                        // 何度呼ばれても状態を失わない (jobs / logs)
   let d = {};
@@ -120,7 +126,9 @@ async function calRun(pid, restart, opts) {
                `${b?.name || p.backend}: この PC 向け調整を実行します (${t}, PC はその間占有されます)。\n` +
                (p.backend === "strata" ? "設定は backup + smoke test 付きで適用されます。\n" : "") +
                (isMulti ? "none / mixed / piped / piped+short-first の 4 腕をプロファイルの全並列数 (decode / 短時間差到着の 2 プローブ) で実測し、合算 tok/s が最も高い腕を選びます (stall は悪化ガード)。勝者の並行ノブ一式 (不要なら明示的 0) を起動構成へ書き戻します。\n"
-                        : isFt ? (ftIsInkling(p.values, p.name)
+                        : isFt ? (ftIsErnie(p.values, p.name)
+                            ? "ERNIE 5.5 は投機デコード非対応 (同梱 DSpark ヘッドは未 served) — none / lookup の自動選定 + 内部ノブの A/B まで全部実測し、勝者の env を起動構成へ自動記載します (投機フラグは立てません)。\n"
+                            : ftIsInkling(p.values, p.name)
                             ? "none / DSpark (Inkling-2-Mini 公式 drafter、TP1 専用) の自動選定 + 内部ノブの A/B まで全部実測し、勝者の --speculative-algorithm と env を起動構成へ自動記載します。\n"
                             : "none / mtp(+chain) / lookup の自動選定 + 内部ノブの A/B まで全部実測し、勝者の --speculative と env を起動構成へ自動記載します。\n") : "") +
                "続行しますか?";
@@ -253,7 +261,9 @@ function calPreview(p) {
     return "maya.sh --calibrate --no-start --config <maya-<model>.json>  (起動せず実測 → config へ書き戻し)";
   if (p.backend === "strata" || p.backend === "strata-fork")
     return "strata.py engine calibrate --profile <保存profile> --measure --exclusive --out <report.json> → --review-result → --apply-result";
-  return (ftIsInkling(p.values, p.name)
+  return (ftIsErnie(p.values, p.name)
+       ? "single: none / lookup を実測 (auto 選定。ERNIE 5.5 は投機デコード非対応) → 勝者の env を書き戻し / "
+       : ftIsInkling(p.values, p.name)
        ? "single: DSpark (Inkling-2-Mini 公式 drafter) / none を実測 (auto 選定) → 勝者の --speculative-algorithm と env を書き戻し / "
        : "single: MTP / lookup を実測 (auto 選定) → 勝者の --speculative と env を書き戻し / ")
        + "multi: none・mixed・piped・piped+short-first を全並列数の 2 プローブで実測 → "

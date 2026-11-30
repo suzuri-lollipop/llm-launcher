@@ -2101,6 +2101,19 @@ def test_phase_a_spec_reads_launch_json_and_checkpoint(tmp_path):
     # それ以外 (config 無し / 他アーキ) は mtp
     prof3 = {"id": "p3", "backend": "freetoken-fork", "values": {}}
     assert mgr._ft_phase_a_spec(prof3) == "mtp"
+    # ERNIE 5.5 (ernie5_5_moe): 投機デコード自体が config 時に拒否されるので none
+    # (= フェーズ A スキップ)。誤って mtp を立てたプロファイルでも測らない
+    em = tmp_path / "ernie-model"
+    em.mkdir()
+    (em / "config.json").write_text(json.dumps({"model_type": "ernie5_5_moe",
+                                                "max_position_embeddings": 1048576}))
+    prof4 = {"id": "p4", "backend": "freetoken-fork", "values": {"model_path": str(em)}}
+    assert mgr._ft_phase_a_spec(prof4) == "none"
+    cfg2 = tmp_path / "launch-ernie.json"
+    cfg2.write_text(json.dumps({"argv": ["--model-path", str(em),
+                                         "--speculative-algorithm", "mtp"]}))
+    prof5 = {"id": "p5", "backend": "freetoken-fork", "values": {"config": str(cfg2)}}
+    assert mgr._ft_phase_a_spec(prof5) == "none"
 
 
 def test_sweep_mtp_measures_chain_with_copy_probe(tmp_path):
@@ -2437,6 +2450,37 @@ def test_auto_inkling_detected_from_checkpoint_config(tmp_path):
     assert calls["sweep"] == [(False, "dspark")]
     # none が勝った構成では dspark を立てない (off のまま)
     assert job["report"]["settings"]["--speculative-algorithm"] == "off"
+    saved = json.loads((tmp_path / "profiles.json").read_text())[0]
+    assert saved["values"]["speculative_algorithm"] == ""
+
+
+def test_auto_ernie_skips_spec_sweep(tmp_path):
+    # ERNIE 5.5: 投機デコードは config 時に拒否される (同梱 DSpark ヘッドは未 served)。
+    # フェーズ A (mtp sweep) は起動失敗を待たずにスキップし、決勝は none / lookup の比較。
+    # 勝者が none なら投機フラグは立てない (プロファイルの誤った mtp 指定も剥がす)
+    mp = tmp_path / "ernie-model"
+    mp.mkdir()
+    (mp / "config.json").write_text(json.dumps({"model_type": "ernie5_5_moe"}))
+    prof = _auto_prof(values={"max_running_requests": "4", "model_path": str(mp),
+                              "speculative_algorithm": "mtp"})
+    tour = {"final-none": (70.0, 95.0), "final-lookup": (66.0, 86.0),
+            "final-lookup-mb": (66.0, 90.0)}
+    mgr, calls = _auto_setup(tmp_path, prof, tour)
+
+    async def go():
+        j = await mgr.start(prof, "freetoken", cal_mode="auto")
+        while mgr.jobs[j["id"]]["status"] in ("queued", "running"):
+            await asyncio.sleep(0.02)
+        return mgr.jobs[j["id"]]
+    job = asyncio.run(go())
+    assert job["status"] == "done", job.get("error")
+    assert calls["sweep"] == []                     # フェーズ A は走らせない
+    assert any("投機デコード非対応" in ln for ln in job["logs"])
+    assert [c[0] for c in calls["final"] if c[0].startswith("final-")] == [
+        "final-none", "final-lookup", "final-lookup-mb"]
+    detail = json.loads(next((tmp_path / "data" / "calibrations")
+                             .glob("calibration-cal_*.json")).read_text())
+    assert detail["spec_sweep_mode"] == "none"
     saved = json.loads((tmp_path / "profiles.json").read_text())[0]
     assert saved["values"]["speculative_algorithm"] == ""
 

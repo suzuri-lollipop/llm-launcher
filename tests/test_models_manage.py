@@ -189,6 +189,37 @@ def test_inventory_catalog_downloaded_from_docs_table(tmp_path):
     assert "freetoken-fork" in m["backends"]
 
 
+def test_inventory_ernie_siblings_and_flashindexer_subfolder(tmp_path):
+    """ERNIE-5.5-Flash-Preview: known-good 表の 1 行に本家と -FP8 兄弟が並ぶ。
+    Freetoken-data へダウンロードした本家は棚卸し + 対応モデル表の取得済みになり、
+    未取得の -FP8 は別の DL 対象として残る。checkpoint 同梱の flashindexer/
+    サブフォルダ (FlashIndexer ゲート) はモデル単位を分割しない。"""
+    root = tmp_path
+    docs = root / "module" / "fork" / "freetoken" / "docs"
+    docs.mkdir(parents=True)
+    (docs / "models.md").write_text(
+        "| Model | HF checkpoints |\n|---|---|\n"
+        "| ERNIE-5.5-Flash-Preview | [baidu/ERNIE-5.5-Flash-Preview]"
+        "(https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview) "
+        "([-FP8](https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview-FP8)) |\n", "utf-8")
+    d = _data_model(root, "baidu--ERNIE-5.5-Flash-Preview",
+                    {"model.safetensors": 2 << 20, "config.json": 512})
+    (d / "flashindexer").mkdir()
+    (d / "flashindexer" / "gates.safetensors").write_bytes(b"x" * (2 << 20))
+    inv = mm.build_inventory(root, [], [])
+    ents = [m for m in inv["models"] if m["repo_id"].startswith("baidu/ERNIE")]
+    assert len(ents) == 1                       # flashindexer/ は別モデルにならない
+    ent = ents[0]
+    assert ent["repo_id"] == "baidu/ERNIE-5.5-Flash-Preview"
+    assert ent["source"] == "data" and ent["owner"] == "freetoken-fork"
+    assert ent["has_weights"] and "freetoken-fork" in ent["backends"]
+    ft = next(b for b in inv["backends"] if b["id"] == "freetoken-fork")
+    rows = {s["repo_id"]: s for s in ft["supported"]}
+    assert rows["baidu/ERNIE-5.5-Flash-Preview"]["downloaded"] is True
+    assert rows["baidu/ERNIE-5.5-Flash-Preview"]["entry_id"] == ent["id"]
+    assert rows["baidu/ERNIE-5.5-Flash-Preview-FP8"]["downloaded"] is False
+
+
 # ------------------------------------------------------------------ 削除ガード
 
 
