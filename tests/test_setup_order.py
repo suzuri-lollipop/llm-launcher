@@ -212,6 +212,19 @@ def test_wizard_ernie_hides_kv_and_tp_questions():
     assert "ernie: /ernie/i.test(src)" in WIZARD_JS
 
 
+def test_wizard_qwen4_family_shows_ple_with_table_size():
+    """Qwen4 家系 (Qwen3.8-Flash-Next = qwen4_exp / Qwen4-35B-A3B = qwen4_moe) は
+    PLE 搭載なので ③ に PLE 配置の質問を出す。テーブルサイズは model.pleGiB で
+    出し分ける (Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB) — 推奨の why に出る。"""
+    # 家系判定は ftModelInfo (docs/models.md 表 / repo 名) — qwen4 / qwen3.8-flash を拾う
+    assert "const qwen4 = /qwen4|qwen3\\.8-flash/i.test(src);" in WIZARD_JS
+    assert "/qwen4-35b/i.test(src) ? 19 : (qwen4 ? 48 : 0)" in WIZARD_JS
+    # PLE 推奨は model.pleGiB の目安を使う (約48GiB 固定ではない)
+    assert "const pleNote = model && model.pleGiB ? `約${model.pleGiB}GiB` : \"約48GiB\";" in WIZARD_JS
+    # PLE 非搭載と判明しているモデルには PLE 配置を聞かない (既存の出し分けは維持)
+    assert "if (W.ftModel.known && !W.ftModel.ple) delete cfg.ple;" in WIZARD_JS
+
+
 # ---------------------------------------------------------------- ダウンロード択の取得済みガード
 
 def test_wizard_download_list_greys_downloaded_models():

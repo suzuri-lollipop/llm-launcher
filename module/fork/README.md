@@ -92,6 +92,22 @@ KV 形式 / GPU 分割の質問を出さず、エキスパート配置は offloa
 `--hf-overrides '{"enable_flashindexer": true}'` で有効化できます (ゲートは
 checkpoint の `flashindexer/` サブフォルダに同梱。既定は全ヘッドでスコア)。
 
+**Qwen4-35B-A3B** (`model_type qwen4_moe`): fork の `docs/models.md` known-good 表に
+`Qwen/Qwen4-35B-A3B` (本家) / `RadixArk/Qwen4-35B-A3B-NVFP4` (NVFP4 experts) /
+`unsloth/Qwen4-35B-A3B-GGUF` が並び、セットアップ ② の対応モデル一覧から選べます。
+Qwen3.8-Flash-Next と同じデコーダ (40 層 = 30 GatedDeltaNet + 10 QSA・hidden 2048・
+256 NVFP4 experts top-8・layer 2 に 19 GiB の PLE n-gram テーブル) なので、PLE 配置
+(`--ple-backend` disk / pinned)、MTP ドラフト (`--speculative-algorithm mtp`、checkpoint
+同梱の `mtp.*` 層)、sharded dense / NVFP4 expert banks がそのまま使え、`--tp-size 2+` と
+`--kv-cache-dtype fp8`/`int8` も無変更で適用されます。24 GB カードではエキスパートに
+`--moe-strategy offload` + `--moe-cache-auto` が必要 (この組み合わせで画像・ツール呼び・
+長コンテキストが KV 予算の範囲で動きます)。**コンテキスト上限は checkpoint の 1,048,576**
+(Flash-Next の 262144 と違い trained が 1M なので、1人あたり 1M まで YaRN 不要 —
+それを超える選択でだけランチャーが YaRN を足します)。GGUF は 2 ファイル (part 1 = 重み /
+part 2 = PLE テーブル) で、part 1 を `--model` に渡し part 2 を隣に置きます (画像は repo の
+`mmproj-*.gguf`、`mtp-*.gguf` sidecar は llama.cpp の nextn block なのでこのリーダーは
+取らない — GGUF ターゲットの drafter は Strata 形式 pack のみ)。
+
 **GGUF は量子化を選んでダウンロード** (ウィザード ②): GGUF リポジトリは
 safetensors 配布と違い全量子化が 1 repo に入る (数十〜百 GB 級) ので、repo を
 選ぶと HF のファイル一覧から量子化を選択する欄が出ます (サイズ・分割ファイル
