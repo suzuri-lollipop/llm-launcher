@@ -1239,17 +1239,19 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
         })
 
     # 置き場とディスク空き。source はモデル一覧の置き場フィルタ (UI の
-    # 「すべての置き場」チップ) と突き合わせるためのキー (2026-12-06 報告:
-    # 「データフォルダ」一般是称でなく Freetoken-data 等の実在名を出す)。
+    # 「すべての置き場」チップ) と突き合わせるためのキー。label は実在の
+    # フォルダ名 (Freetoken-data 等) を出す — 一般是称の「データフォルダ」は
+    # 置き場を特定できない (2026-12-06 報告)。data は <data>/<backend>-data/models
+    # なので実体は 1 つ上の <backend>-data フォルダ。
     dirs: list[dict[str, Any]] = [{"path": cache["cache_dir"], "label": "HF キャッシュ",
                                    "source": "cache", "exists": bool(cache["exists"])}]
     for bid, mr in data_roots:
-        dirs.append({"path": str(mr), "label": f"{BACKENDS[bid]['name']} データフォルダ",
+        dirs.append({"path": str(mr), "label": mr.parent.name,
                      "source": "data", "exists": mr.is_dir()})
     if sdd is not None:
-        dirs.append({"path": str(sdd), "label": "Strata データフォルダ",
+        dirs.append({"path": str(sdd), "label": sdd.name,
                      "source": "strata-data", "exists": sdd.is_dir()})
-    dirs.append({"path": str(mdd), "label": "Maya データフォルダ",
+    dirs.append({"path": str(mdd), "label": mdd.name,
                  "source": "maya-data", "exists": mdd.is_dir()})
     disks: list[dict[str, Any]] = []
     seen_dev: set[int] = set()
