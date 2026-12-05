@@ -28,8 +28,12 @@ VIEWS.models = `
           <select id="mm-dl-cat" onchange="mmDlPick()"></select>
         </div>
         <div class="fitem"><label class="f" for="mm-dl-repo">repo id (直接入力も可)</label>
-          <input type="text" id="mm-dl-repo" class="mono" placeholder="org/model-name" oninput="mmDlSync()">
+          <input type="text" id="mm-dl-repo" class="mono" placeholder="org/model-name" oninput="mmDlRepoInput()">
         </div>
+        <div class="fitem hidden" id="mm-dl-gguf-wrap"><label class="f" for="mm-dl-gguf">GGUF 量子化 (取得ファイル)</label>
+          <select id="mm-dl-gguf"></select></div>
+        <label class="switch hidden" id="mm-dl-gguf-mmproj-row" style="margin-top:2px"><input type="checkbox" id="mm-dl-gguf-mmproj" checked><span class="track"></span><span class="lab" style="font-size:12.5px">mmproj (画像入力) も取得</span></label>
+        <p class="hint hidden" id="mm-dl-gguf-note" style="font-size:12px;margin:4px 0 0"></p>
         <div class="row" style="gap:10px;flex-wrap:wrap">
           <div class="fitem grow" style="min-width:140px"><label class="f" for="mm-dl-rev">revision (省略可)</label>
             <input type="text" id="mm-dl-rev" class="mono" placeholder="main"></div>
@@ -142,6 +146,17 @@ function mmCard(m) {
   const note = m.note ? `<div class="muted" style="font-size:11.5px;margin-top:5px">${esc(m.note)}</div>` : "";
   const affected = (m.affected_configs || []).length
     ? `<div class="muted" style="font-size:11.5px;margin-top:3px">参照している設定 JSON: ${esc(m.affected_configs.join(", "))}</div>` : "";
+  /* GGUF repo は 1 repo に全量子化が入るため、量子化単位で削除できる。
+     1 量子化しか無い (repo 全体 = エントリ削除と同じ) ときは出さない。 */
+  const gg = (m.gguf || []).filter(g => !/^(dspark|mtp)-/i.test(String(g.name).split("/").pop()));
+  const quantDel = gg.length > 1 && !m.running ? `<details class="adv" data-detailkey="mm-q-${esc(m.id)}" style="margin-top:8px">
+      <summary style="font-size:12px">量子化単位で削除 (${gg.length})</summary>
+      <div class="inner" style="margin-top:6px">${gg.map(g => `<div class="row" style="gap:8px;padding:4px 0;border-top:1px solid var(--line)">
+          <span class="grow ellip mono" style="font-size:12px" title="${esc(g.name)}">${esc(g.name)}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""}</span>
+          <span class="mono muted" style="font-size:11.5px;flex:none">${fmtSize(g.size)}</span>
+          <button class="ghost danger" style="min-height:28px;font-size:11.5px" onclick="mmDeleteFile('${esc(m.id)}','${esc(g.name)}')">${IC("trash")} この量子化を削除</button>
+        </div>`).join("")}</div>
+    </details>` : "";
   return `<div class="card">
     <div class="row">
       <span class="badge ${scls}">${esc(slabel)}</span>
@@ -151,7 +166,7 @@ function mmCard(m) {
     </div>
     <div class="muted mono ellip" style="font-size:11.5px;margin-top:4px" title="${esc(m.path)}">${esc(shortPath(m.path))}</div>
     <div class="row" style="gap:6px;margin-top:7px;flex-wrap:wrap">${fmt} ${chips} ${used}</div>
-    ${affected}${note}
+    ${affected}${note}${quantDel}
     <div class="row" style="margin-top:9px">
       <button class="ghost" style="min-height:32px;font-size:12px" onclick="mmCopyPath('${esc(m.id)}')">${IC("clipboard")} パスをコピー</button>
       <span class="grow"></span>
@@ -243,7 +258,10 @@ function renderModels() {
     // 選択して読んでいる / 操作中は一覧の組み直しを後回し (sig は進めない = 取りこぼさない)
     if (uiBusyIn(listEl) && listEl.childElementCount) { deferRender("mm-list", renderModels); return; }
     S.mm._sig = sig;
+    // 量子化削除 details の開閉をポーリング再描画でも保つ (data-detailkey)
+    const _ls = logScrollSnap(listEl);
     listEl.innerHTML = html;
+    logScrollBack(listEl, _ls);
   }
   // 対応モデル表
   const cat = mmCatalogHtml();
@@ -284,6 +302,13 @@ function mmDlSync() {
   }
   $("#mm-dl-cat-wrap").style.display = supported.length && !wizard ? "" : "none";
   ["#mm-dl-repo", "#mm-dl-rev", "#mm-dl-patterns", "#mm-dl-kbps"].forEach(s => { const el = $(s); if (el) el.disabled = wizard; });
+  // GGUF 量子化選択: GGUF をファイルで読むバックエンドかつウィザードで無いときだけ
+  const ggufPick = !wizard && mmGgufBackend(bid);
+  if (!ggufPick) {
+    mmGgufHide();
+  } else if ($("#mm-dl-repo").value.trim()) {
+    mmFetchRepoFiles($("#mm-dl-repo").value.trim());
+  }
   $("#mm-dl-start").style.display = wizard ? "none" : "";
   const wiz = $("#mm-dl-wizard");
   wiz.classList.toggle("hidden", !wizard);
@@ -305,6 +330,8 @@ function mmDlPick() {
   const supported = (backend && backend.supported) || (ins && ins.supported_models) || [];
   const ent = supported.find(s => s.repo_id === repo);
   $("#mm-dl-patterns").value = ent && ent.include && ent.include.length ? ent.include.join(", ") : "";
+  // GGUF repo は量子化選択へ (repo 一覧取得は mmDlSync 側の debounce が拾う)
+  if (mmGgufBackend($("#mm-dl-backend").value)) mmDlRepoInput();
   mmDlNote();
 }
 function mmDlNote() {
@@ -335,9 +362,21 @@ async function mmDlStart() {
   if (typeof calBusy === "function" && calBusy()) return toast("キャリブレーション実行中は開始できません (同時に 1 件)");
   const bid = $("#mm-dl-backend").value;
   const {ins} = mmDlSpec(bid);
+  let pats = ($("#mm-dl-patterns").value || "").split(",").map(s => s.trim()).filter(Boolean);
+  /* GGUF repo は選択した量子化 (+ mmproj) だけ取得する。repo 全体 (全量子化入り)
+     を落とさないための allow_patterns — セットアップウィザードと同じ経路。 */
+  if (mmRepoFiles && mmRepoFiles.repo_id === repo && (mmRepoFiles.groups || []).length) {
+    const g = mmRepoFiles.groups[parseInt($("#mm-dl-gguf").value, 10) || 0];
+    if (g) {
+      pats = [...g.paths];
+      const mmbox = $("#mm-dl-gguf-mmproj");
+      if (mmbox && mmbox.checked && (mmRepoFiles.mmproj || []).length)
+        pats.push(mmRepoFiles.mmproj[0].path);   // 優先順 (BF16 > F32 > F16) の先頭 1 つ
+    }
+  }
   const body = {repo_id: repo, revision: ($("#mm-dl-rev").value || "").trim(),
                 backend: ins && ins.model_data ? bid : "",
-                allow_patterns: ($("#mm-dl-patterns").value || "").split(",").map(s => s.trim()).filter(Boolean),
+                allow_patterns: pats,
                 max_kbps: parseInt($("#mm-dl-kbps").value || "0", 10) || 0};
   try {
     await api("/api/installs/download", {method: "POST", body});
@@ -345,6 +384,64 @@ async function mmDlStart() {
     insPoll(true);
   } catch (e) { toast("開始失敗: " + e.message); }
   renderModels();
+}
+
+/* ---------------- GGUF 量子化の選択 (DL 前) --------------------------------
+   GGUF repo は全量子化が 1 repo に入る (safetensors 配布と違う) ので、repo を
+   選んだら HF のファイル一覧 (/api/hf-repo-files) から量子化を選ばせ、選択した
+   グループのパスだけ allow_patterns で落とす。レイアウト (ルート / サブフォルダ /
+   .gguf_file / 分割) の分類はサーバー側 (セットアップウィザードと同じ源)。 */
+let mmRepoFiles = null;                 // 直近 fetch の {repo_id, groups, mmproj}
+let mmRepoTok = 0;                      // 入力連打の古い応答を捨てるトークン
+let mmRepoTimer = null;
+
+function mmGgufHide() {
+  mmRepoFiles = null;
+  const f = $("#mm-dl-gguf-wrap"), r = $("#mm-dl-gguf-mmproj-row"), n = $("#mm-dl-gguf-note");
+  if (f) f.classList.add("hidden");
+  if (r) r.classList.add("hidden");
+  if (n) n.classList.add("hidden");
+}
+
+/* バックエンドが GGUF をファイルで読む形 (FreeToken 系 / llama.cpp) は量子化選択を
+   出す。strata / maya はウィザード側が担うのでここでは出さない。 */
+const mmGgufBackend = bid => ["freetoken", "freetoken-fork", "llamacpp"].includes(bid);
+
+async function mmFetchRepoFiles(repo) {
+  const tok = ++mmRepoTok;
+  mmGgufHide();
+  const note = $("#mm-dl-gguf-note");
+  if (!repo) return;
+  note.textContent = "HF のファイル一覧を取得中…";
+  note.classList.remove("hidden");
+  try {
+    const d = await api(`/api/hf-repo-files?repo_id=${encodeURIComponent(repo)}`);
+    if (tok !== mmRepoTok) return;                  // 入力連打の古い応答は捨てる
+    if (d.ok && (d.groups || []).length) {
+      mmRepoFiles = d;
+      $("#mm-dl-gguf").innerHTML = d.groups.map((g, i) =>
+        `<option value="${i}">${esc(g.name)} — ${fmtSize(g.size)}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""}</option>`).join("");
+      $("#mm-dl-gguf-wrap").classList.remove("hidden");
+      const hasMm = !!(d.mmproj || []).length;
+      $("#mm-dl-gguf-mmproj-row").classList.toggle("hidden", !hasMm);
+      if (hasMm)
+        $("#mm-dl-gguf-mmproj-row .lab").textContent = `mmproj も取得 (${d.mmproj[0].path} — 画像入力)`;
+      note.textContent = "GGUF リポジトリ: 選択した量子化だけ取得します (repo 全体は全量子化入りで巨大)。";
+    } else if (d.ok) {
+      note.classList.add("hidden");                 // GGUF でない repo = 従来どおり全体
+    } else {
+      note.textContent = `ファイル一覧を取得できませんでした (${d.error || "不明"}) — repo 全体を取得します。`;
+    }
+  } catch (e) {
+    if (tok !== mmRepoTok) return;
+    note.textContent = `ファイル一覧を取得できませんでした (${e.message}) — repo 全体を取得します。`;
+  }
+}
+
+/* repo 入力 (oninput / 対応モデル選択) からの追従。Debounce して連打を捨てる。 */
+function mmDlRepoInput() {
+  clearTimeout(mmRepoTimer);
+  mmRepoTimer = setTimeout(() => mmFetchRepoFiles(($("#mm-dl-repo").value || "").trim()), 350);
 }
 
 /* ---------------- 削除 / パスコピー ---------------- */
@@ -375,6 +472,31 @@ async function mmDelete(id) {
   if (!confirm(lines.join("\n"))) return;
   try {
     const r = await api("/api/models", {method: "DELETE", body: {id, force}});
+    toast(`削除しました (${mmGB(r.freed_bytes)} 解放)`);
+    S.hf = null;                    // 編集画面の HF ピッカーも再スキャンさせる
+    mmRefresh(true);
+  } catch (e) {
+    if (e.status === 409) toast("削除できません: " + e.message, 8000);
+    else toast("削除失敗: " + e.message);
+    mmRefresh(true);
+  }
+}
+
+/* GGUF 量子化単位の削除 (mmCard の「量子化単位で削除」から)。エントリ全体は
+   残し、選択した量子化のファイルだけ消す。GGUF repo は全量子化が 1 repo に入る
+   ため、repo 単位エントリでも容量を部分的に解放できる。 */
+async function mmDeleteFile(id, file) {
+  const m = mmModels().find(x => x.id === id);
+  if (!m) return toast("エントリが見つかりません。再スキャンしてください");
+  if (m.running) return toast("稼働中のサーバーが参照しています。停止してから削除してください");
+  const g = (m.gguf || []).find(x => x.name === file);
+  const lines = [`「${file}」(量子化) を削除しますか?`, `場所: ${m.path}`,
+    `サイズ: ${g ? fmtSize(g.size) : "-"}`];
+  const force = (m.used_by || []).length > 0;
+  if (force) lines.push(`⚠ 次のプロファイルが参照しています: ${m.used_by.map(u => u.name || u.id).join(", ")} — 参照している量子化を消すと起動できなくなります`);
+  if (!confirm(lines.join("\n"))) return;
+  try {
+    const r = await api("/api/models", {method: "DELETE", body: {id, force, file}});
     toast(`削除しました (${mmGB(r.freed_bytes)} 解放)`);
     S.hf = null;                    // 編集画面の HF ピッカーも再スキャンさせる
     mmRefresh(true);

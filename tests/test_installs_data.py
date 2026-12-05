@@ -79,7 +79,8 @@ def test_scan_data_models_records(tmp_path: Path):
     out = {x["repo_id"]: x for x in scan_data_models(tmp_path)}
     mini = out["org/Mini"]
     assert mini["snapshot"] == str(m) and mini["source"] == "data"
-    assert mini["has_weights"] and mini["gguf"] == [{"name": "f16.gguf", "size": 3 << 20, "parts": 1}]
+    assert mini["has_weights"] and mini["gguf"] == [
+        {"name": "f16.gguf", "size": 3 << 20, "parts": 1, "paths": ["f16.gguf"]}]
     assert not out["org/Empty"]["has_weights"]
 
 
@@ -169,8 +170,9 @@ def test_scan_groups_split_gguf(tmp_path: Path):
         {"name": "M-Q8-00001-of-00002.gguf", "size": 5},
         {"name": "M-Q4.gguf", "size": 4},
     ])
-    assert g == [{"name": "M-Q4.gguf", "size": 4, "parts": 1},
-                 {"name": "M-Q8-00001-of-00002.gguf", "size": 10, "parts": 2}]
+    assert g == [{"name": "M-Q4.gguf", "size": 4, "parts": 1, "paths": ["M-Q4.gguf"]},
+                 {"name": "M-Q8-00001-of-00002.gguf", "size": 10, "parts": 2,
+                  "paths": ["M-Q8-00001-of-00002.gguf", "M-Q8-00002-of-00002.gguf"]}]
 
 
 def test_api_hf_repo_files_classifies(tmp_path, monkeypatch):

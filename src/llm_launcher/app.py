@@ -361,6 +361,9 @@ class ModelDeleteBody(BaseModel):
     id: str = Field(min_length=1, max_length=1024)
     # プロファイルが参照していても削除する (UI は参照一覧を見せて確認後に送る)
     force: bool = False
+    # GGUF 量子化 (エントリの gguf 一覧の name / 実ファイル)。空 = エントリ全体。
+    # GGUF repo は全量子化が 1 repo に入るため量子化単位の削除に使う
+    file: str = ""
 
 
 class PlaygroundChatBody(BaseModel):
@@ -2508,7 +2511,7 @@ def create_app(root: Path) -> FastAPI:
     async def models_delete(body: ModelDeleteBody) -> dict[str, Any]:
         try:
             out = await asyncio.to_thread(
-                delete_entry, root, body.id, force=body.force,
+                delete_entry, root, body.id, force=body.force, file=body.file,
                 profiles=profiles_store.load(), sessions=list(manager.sessions.values()),
                 busy_dirs=_models_busy_dirs())
         except ModelError as e:

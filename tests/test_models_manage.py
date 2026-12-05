@@ -312,6 +312,121 @@ def test_delete_never_touches_storage_roots(tmp_path):
         assert r != tmp_path.resolve()      # root 自体は許可ルートに含まれない
 
 
+# ------------------------------------------------- GGUF 量子化単位の削除
+
+
+def test_delete_single_quant_keeps_other_quants(tmp_path):
+    """GGUF repo は全量子化が 1 repo に入るため、量子化単位で消せる。
+    選択した量子化だけ消え、他量子化とエントリ自体は残る。"""
+    root = tmp_path
+    snap = _hf_repo(root / "hub", "org/Mini", {"M-Q4.gguf": 4 << 20, "M-Q8.gguf": 8 << 20})
+    ent = next(m for m in mm.build_inventory(root, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    out = mm.delete_entry(root, ent["id"], force=False, profiles=[], sessions=[],
+                          file="M-Q4.gguf")
+    assert out["ok"] and out["freed_bytes"] >= 4 << 20
+    assert not (snap / "M-Q4.gguf").exists()
+    assert (snap / "M-Q8.gguf").exists()
+    # エントリは残り、gguf 一覧からも消えている
+    inv = mm.build_inventory(root, [], [])
+    ent2 = next(m for m in inv["models"] if m["repo_id"] == "org/Mini")
+    assert [g["name"] for g in ent2["gguf"]] == ["M-Q8.gguf"]
+
+
+def test_delete_single_quant_removes_split_siblings(tmp_path):
+    """分割 GGUF は選択ファイルの兄弟 (全パーツ) をまとめて消す。"""
+    root = tmp_path
+    snap = _hf_repo(root / "hub", "org/Mini", {
+        "Q4-00001-of-00002.gguf": 2 << 20, "Q4-00002-of-00002.gguf": 3 << 20,
+        "Q8.gguf": 8 << 20})
+    ent = next(m for m in mm.build_inventory(root, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    out = mm.delete_entry(root, ent["id"], force=False, profiles=[], sessions=[],
+                          file="Q4-00001-of-00002.gguf")
+    assert out["ok"] and out["freed_bytes"] >= 5 << 20
+    assert not (snap / "Q4-00001-of-00002.gguf").exists()
+    assert not (snap / "Q4-00002-of-00002.gguf").exists()   # 兄弟も消える
+    assert (snap / "Q8.gguf").exists()
+
+
+def test_delete_single_quant_unknown_file_is_404(tmp_path):
+    root = tmp_path
+    snap = _hf_repo(root / "hub", "org/Mini", {"M-Q4.gguf": 4 << 20})
+    ent = next(m for m in mm.build_inventory(root, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    with pytest.raises(mm.ModelError) as e:
+        mm.delete_entry(root, ent["id"], force=False, profiles=[], sessions=[],
+                        file="NOPE.gguf")
+    assert e.value.status == 404
+    with pytest.raises(mm.ModelError) as e:
+        mm.delete_entry(root, ent["id"], force=False, profiles=[], sessions=[], file="  ")
+    assert e.value.status == 400
+    assert (snap / "M-Q4.gguf").exists()
+
+
+def test_delete_single_quant_hf_cache_prunes_blob(tmp_path):
+    """HF キャッシュ (snapshots = blobs への symlink) の量子化削除では
+    孤立した blob も掃除して実際に容量を解放する。残り snapshot の blob は残す。"""
+    root = tmp_path
+    repo = root / "hub" / "models--org--Mini"
+    (repo / "blobs").mkdir(parents=True)
+    (repo / "snapshots" / "abc123").mkdir(parents=True)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("abc123")
+    b4 = repo / "blobs" / "aaaabbbb"
+    b8 = repo / "blobs" / "ccccdddd"
+    b4.write_bytes(b"x" * (4 << 20))
+    b8.write_bytes(b"x" * (8 << 20))
+    snap = repo / "snapshots" / "abc123"
+    (snap / "M-Q4.gguf").symlink_to(b4)
+    (snap / "M-Q8.gguf").symlink_to(b8)
+    ent = next(m for m in mm.build_inventory(root, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    out = mm.delete_entry(root, ent["id"], force=False, profiles=[], sessions=[],
+                          file="M-Q4.gguf")
+    assert out["ok"] and out["freed_bytes"] >= 4 << 20
+    assert not b4.exists()                                   # 孤立 blob は消える
+    assert (snap / "M-Q8.gguf").exists() and b8.exists()     # 残り量子化は無傷
+    assert not (snap / "M-Q4.gguf").exists()                 # symlink も外れる
+
+
+def test_delete_single_quant_unsloth_gguf_file_alias(tmp_path, monkeypatch):
+    """unsloth 形式 (.gguf_file 実体 + .gguf symlink) は両方まとめて消す。"""
+    monkeypatch.setenv("FREETOKEN_DATA_DIR", str(tmp_path / "data" / "Freetoken-data"))
+    root = tmp_path
+    d = root / "data" / "Freetoken-data" / "models" / "org--GGUF"
+    d.mkdir(parents=True)
+    (d / "M-Q6.gguf_file").write_bytes(b"x" * (6 << 20))
+    (d / "M-Q4.gguf").write_bytes(b"x" * (4 << 20))
+    ent = next(m for m in mm.build_inventory(root, [], [])["models"]
+               if m["repo_id"] == "org/GGUF")
+    out = mm.delete_entry(root, ent["id"], force=False, profiles=[], sessions=[],
+                          file="M-Q6.gguf")     # 一覧は .gguf 形 (symlink 準備済み)
+    assert out["ok"]
+    assert not (d / "M-Q6.gguf_file").exists()
+    assert not (d / "M-Q6.gguf").exists()      # symlink も消える
+    assert (d / "M-Q4.gguf").exists()
+
+
+def test_delete_single_quant_guards_apply(tmp_path):
+    """量子化削除でも稼働中 409 / 参照あり force ガードは効く。"""
+    root = tmp_path
+    snap = _hf_repo(root / "hub", "org/Mini", {"M-Q4.gguf": 4 << 20, "M-Q8.gguf": 8 << 20})
+    ent = next(m for m in mm.build_inventory(root, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    prof = {"id": "p1", "name": "P", "backend": "vllm", "values": {"model": str(snap)}}
+    with pytest.raises(mm.ModelError) as e:
+        mm.delete_entry(root, ent["id"], force=False, profiles=[prof], sessions=[],
+                        file="M-Q4.gguf")
+    assert e.value.status == 409 and "force" in e.value.message
+    sess = {"id": "s1", "profile_id": "p1", "status": "running", "argv": []}
+    with pytest.raises(mm.ModelError) as e:
+        mm.delete_entry(root, ent["id"], force=True, profiles=[prof], sessions=[sess],
+                        file="M-Q4.gguf")
+    assert e.value.status == 409
+    assert (snap / "M-Q4.gguf").exists()
+
+
 # ------------------------------------------------------------------ API / 権限
 
 
@@ -337,6 +452,33 @@ def test_api_models_inventory_and_delete(tmp_path):
         assert not any(x["repo_id"] == "org/Mini" for x in inv["models"])
         st, r = await c.request("DELETE", "/api/models", {"id": m["id"]})
         assert st == 404
+    asyncio.run(go())
+
+
+def test_api_models_delete_single_quant(tmp_path):
+    """DELETE /api/models に file を渡すと GGUF 量子化単位で削除できる。"""
+    app = make_app(tmp_path)
+    snap = _hf_repo(tmp_path / "hub", "org/Mini",
+                    {"M-Q4.gguf": 4 << 20, "M-Q8.gguf": 8 << 20})
+    c = Client(app)
+
+    async def go() -> None:
+        st, inv = await c.get("/api/models")
+        m = next(x for x in inv["models"] if x["repo_id"] == "org/Mini")
+        assert [g["name"] for g in m["gguf"]] == ["M-Q4.gguf", "M-Q8.gguf"]
+        # 未知の file は 404
+        st, r = await c.request("DELETE", "/api/models",
+                                {"id": m["id"], "file": "NOPE.gguf"})
+        assert st == 404
+        # 量子化単位で削除 → Q4 だけ消える
+        st, r = await c.request("DELETE", "/api/models",
+                                {"id": m["id"], "file": "M-Q4.gguf"})
+        assert st == 200 and r["ok"] and r["freed_bytes"] >= 4 << 20
+        assert not (snap / "M-Q4.gguf").exists()
+        assert (snap / "M-Q8.gguf").exists()
+        st, inv = await c.get("/api/models")
+        m2 = next(x for x in inv["models"] if x["repo_id"] == "org/Mini")
+        assert [g["name"] for g in m2["gguf"]] == ["M-Q8.gguf"]
     asyncio.run(go())
 
 
@@ -383,6 +525,10 @@ def test_api_models_requires_install_cap(tmp_path, auth_on, fast_kdf):
 def test_rbac_maps_models_to_install():
     assert rbac.required_cap("GET", "/api/models") == "install"
     assert rbac.required_cap("DELETE", "/api/models") == "install"
+    # モデル管理の DL フォームが GGUF 量子化選択に使うファイル一覧 API も
+    # 同じ install 権限 (プロファイル編集ウィザードでも profiles.edit を持つ
+    # ロールは通る)
+    assert rbac.required_cap("GET", "/api/hf-repo-files") == "install"
 
 
 # ------------------------------------------------------------------ UI 配線
@@ -414,6 +560,24 @@ def test_frontend_models_escapes_and_confirms():
     assert "const force = (m.used_by || []).length > 0;" in src
     assert 'body: {id, force}' in src
     assert "if (m.running) return toast(" in src
+
+
+def test_frontend_models_gguf_quant_picker():
+    """DL フォームに GGUF 量子化選択 (ファイル一覧 fetch → 量子化 → allow_patterns)。
+    削除側も量子化単位 (mmDeleteFile → body に file)。"""
+    import llm_launcher
+
+    js = (Path(llm_launcher.__file__).parent / "static" / "js" / "views" / "models.js").read_text("utf-8")
+    # DL 前の量子化選択: repo 入力でファイル一覧を引き、選択パスだけ allow_patterns
+    assert 'id="mm-dl-gguf"' in js
+    assert "mmFetchRepoFiles" in js
+    assert 'api(`/api/hf-repo-files?repo_id=${encodeURIComponent(repo)}`)' in js
+    assert "mmRepoFiles.groups[parseInt" in js
+    assert "pats = [...g.paths];" in js
+    # 削除側: 量子化単位 (file) とエントリ全体の 2 経路
+    assert "async function mmDeleteFile(id, file)" in js
+    assert "body: {id, force, file}" in js
+    assert "量子化単位で削除" in js
 
 
 def test_download_form_catalog_greys_downloaded():
