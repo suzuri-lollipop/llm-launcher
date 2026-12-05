@@ -684,7 +684,7 @@ def test_frontend_models_gguf_quant_picker():
 
 
 def test_download_form_catalog_greys_downloaded():
-    """モデル管理のダウンロードフォーム「対応モデルから選択」も取得済みは選択不可
+    """モデル管理のダウンロードフォームのモデル選択も取得済みは選択不可
     (GGUF をファイルで読むバックエンド = freetoken 系 / llama.cpp は例外 —
     test_download_form_gguf_repo_stays_selectable 参照)。"""
     import llm_launcher
@@ -717,17 +717,20 @@ def test_download_form_gguf_repo_stays_selectable():
 
 
 def test_download_form_catalog_label_distinguishes_quantizations():
-    """1 つの家系名 (name) に量子化違いの別 repo が並ぶため、dropdown のラベルは
-    repo_id を先頭に出して区別できるようにする (2026-12-05 報告: freetoken-fork で
-    「Qwen4-35B-A3B」が 3 件、「Qwen3.6 / Qwen3.5 MoE」が 5 件と同表示)。"""
+    """1 つの家系名 (name) に量子化違いの別 repo が並ぶため、dropdown は
+    バックエンド → モデル名 → 量子化の 3 階層 (家系を optgroup、量子化ラベルを
+    option に添える) にする (2026-12-06 報告: 47 件の平坦な一覧が gちゃごちゃ)。"""
     import llm_launcher
 
     js = (Path(llm_launcher.__file__).parent / "static" / "js" / "views" / "models.js").read_text("utf-8")
-    # repo_id を先頭、家系名 (name が repo_id と違うときだけ) を後ろに添える
-    assert "const label = s.name && s.name !== s.repo_id" in js
-    assert "`${s.repo_id} — ${s.name}`" in js
-    # label が option の中身として使われている
-    assert "${esc(label)}" in js
+    # モデル名 (家系) → 量子化の 2 階層セレクト + repo id 直接入力
+    assert "function mmDlGroupModels(supported)" in js
+    assert "const mmDlFamily = s =>" in js
+    assert "const mmDlQuantLabel = s =>" in js
+    assert 'id="mm-dl-model"' in js
+    assert 'id="mm-dl-quant"' in js
+    assert "function mmDlModelPick()" in js
+    assert "function mmDlQuantPick()" in js
 
 
 def test_frontend_models_bank_sidecar_merged():

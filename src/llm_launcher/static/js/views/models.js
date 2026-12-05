@@ -24,13 +24,17 @@ VIEWS.models = `
           <select id="mm-dl-backend" onchange="mmDlSync()"></select>
           <div class="muted" id="mm-dl-dest" style="font-size:11.5px;margin-top:3px"></div>
         </div>
-        <div class="fitem" id="mm-dl-cat-wrap"><label class="f" for="mm-dl-cat">対応モデルから選択</label>
-          <select id="mm-dl-cat" onchange="mmDlPick()"></select>
+        <div class="fitem" id="mm-dl-model-wrap"><label class="f" for="mm-dl-model">モデル名から選択</label>
+          <select id="mm-dl-model" onchange="mmDlModelPick()"></select>
+        </div>
+        <div class="fitem hidden" id="mm-dl-quant-wrap"><label class="f" for="mm-dl-quant">量子化種別</label>
+          <select id="mm-dl-quant" onchange="mmDlQuantPick()"></select>
+          <div class="muted" id="mm-dl-quant-note" style="font-size:11.5px;margin-top:3px"></div>
         </div>
         <div class="fitem"><label class="f" for="mm-dl-repo">repo id (直接入力も可)</label>
           <input type="text" id="mm-dl-repo" class="mono" placeholder="org/model-name" oninput="mmDlRepoInput()">
         </div>
-        <div class="fitem hidden" id="mm-dl-gguf-wrap"><label class="f" for="mm-dl-gguf">GGUF 量子化 (取得ファイル)</label>
+        <div class="fitem hidden" id="mm-dl-gguf-wrap"><label class="f" for="mm-dl-gguf">GGUF 取得ファイル</label>
           <select id="mm-dl-gguf"></select></div>
         <label class="switch hidden" id="mm-dl-gguf-mmproj-row" style="margin-top:2px"><input type="checkbox" id="mm-dl-gguf-mmproj" checked><span class="track"></span><span class="lab" style="font-size:12.5px">mmproj (画像入力) も取得</span></label>
         <p class="hint hidden" id="mm-dl-gguf-note" style="font-size:12px;margin:4px 0 0"></p>
@@ -85,7 +89,7 @@ const MM_SRC = {
 function mmInit() {
   if (S.mm) return;
   S.mm = {data: null, loading: false, ts: 0, q: "", backend: "all", source: "all",
-          sort: "mtime", parent: mmLoadParent(), dlOpen: false, dlBackend: "", _sig: "", _catSig: "", _actSig: ""};
+          sort: "mtime", parent: mmLoadParent(), dlOpen: false, dlBackend: "", _sig: "", _catSig: "", _actSig: "", _dlFams: []};
   // details の手動開閉を状態へ反映 (renderModels が開閉を強制しないように)
   const d = $("#mm-dl");
   if (d && !d._mmWired) {
@@ -627,42 +631,69 @@ const mmDlSpec = bid => {
   const ins = (S.ins && S.ins.installable || []).find(e => e.id === bid);
   return {backend: b || null, ins: ins || null};
 };
+/* モデル名 (家系) を repo_id から復元する。unsloth/Qwen4-35B-A3B-GGUF /
+   RadixArk/Qwen4-35B-A3B-NVFP4 → Qwen4-35B-A3B。docs 表の name が家系名
+   (「Qwen4-35B-A3B」「Qwen3.6 / Qwen3.5 MoE」) なので、それと突き合わせる。
+   大文字小文字を正規化して Gemma-4-26B-A4B / gemma-4-26B-A4B を同じ家系にする。 */
+const mmDlFamily = s => {
+  let r = String((s && s.repo_id) || "").trim();
+  if (r.includes("/")) r = r.split("/").pop();
+  let prev;
+  do { prev = r; r = r.replace(MM_FAMILY_SUFFIX_RE, ""); } while (r && r !== prev);
+  return (r || String((s && s.name) || "")).toLowerCase();
+};
+/* 量子化種別のラベル: repo_id のサフィックス (GGUF / NVFP4 / FP8 等)。
+   家系名と違うときだけ出す (同一なら「本体」)。 */
+const mmDlQuantLabel = s => {
+  const r = String((s && s.repo_id) || "").trim();
+  const base = r.includes("/") ? r.split("/").pop() : r;
+  const m = base.match(MM_QUANT_RE);
+  const q = m ? m[1].toUpperCase() : "";
+  return q && q.toLowerCase() !== mmDlFamily(s) ? q : "";
+};
+/* バックエンドの対応モデルを「モデル名 (家系) → 量子化」へ階層化する。
+   1 階層の平坦な一覧 (47 件) は gちゃごちゃなので、家系ごとにまとめて
+   量子化違いをサブ選択にする (2026-12-06 報告)。家系キーは docs 表の
+   name 列 (用户在める「Qwen4-35B-A3B」等の表示名) を優先し、name が
+   repo_id と同じ (表が repo_id しか出さない) ときだけ repo_id 由来に
+   フォールバックする。 */
+function mmDlGroupModels(supported) {
+  const fams = [];
+  const byFam = {};
+  for (const s of supported) {
+    const name = String((s && s.name) || "").trim();
+    const repo = String((s && s.repo_id) || "").trim();
+    const fam = (name && name !== repo) ? "n:" + name.toLowerCase() : "r:" + mmDlFamily(s);
+    if (!byFam[fam]) {
+      byFam[fam] = {fam, name: name || repo, items: []};
+      fams.push(byFam[fam]);
+    }
+    byFam[fam].items.push(s);
+  }
+  return fams;
+}
 function mmDlSync() {
   const bid = $("#mm-dl-backend").value;
   S.mm.dlBackend = bid;
   const {backend, ins} = mmDlSpec(bid);
   const wizard = !!(backend && backend.wizard);
   const supported = (backend && backend.supported) || (ins && ins.supported_models) || [];
-  const cat = $("#mm-dl-cat");
+  const modelSel = $("#mm-dl-model");
   const sig = bid + "|" + supported.map(s => s.repo_id).join(",");
-  if (cat.dataset.sig !== sig) {
-    cat.dataset.sig = sig;
-    /* 1 つの家系名 (name) に量子化違い (base / FP8 / NVFP4 / GGUF など) の別 repo が
-       並ぶため、name だけだと区別できない (2026-12-05 報告: FreeToken (fork) で
-       「Qwen4-35B-A3B」が 3 件、「Qwen3.6 / Qwen3.5 MoE」が 5 件と同表示)。
-       見分けやすい repo_id を先頭に、家系名を後ろに添える (セットアップ ② と同じ形)。 */
-    cat.innerHTML = `<option value="">対応モデルから選択 (${supported.length})</option>`
-      + supported.map(s => {
-          const label = s.name && s.name !== s.repo_id
-            ? `${s.repo_id} — ${s.name}` : s.repo_id;
-          /* GGUF repo (freetoken 系 / llama.cpp) は「取得済み」でも選べる —
-             1 repo に全量子化が入り、別量子化の追加 DL / 途中再開に必要。 */
-          const sel = mmGgufSelectable(bid, s);
-          const tail = s.downloaded
-            ? (sel ? " (取得済み — 追加の量子化 / 再開も可)" : " (取得済み — 再利用は棚卸しから)")
-            : "";
-          return `<option value="${esc(s.repo_id)}"${sel ? "" : " disabled"}>${esc(label)}${esc(tail)}</option>`;
-        }).join("");
+  if (modelSel.dataset.sig !== sig) {
+    modelSel.dataset.sig = sig;
+    /* バックエンド → モデル名 → 量子化の 3 階層。モデル名 (家系) を 1 階層目に、
+       量子化違い (repo_id) を 2 階層目 (mmDlQuantPick) に分ける。 */
+    const fams = mmDlGroupModels(supported);
+    modelSel.innerHTML = `<option value="">モデル名から選択 (${fams.length})</option>`
+      + fams.map((f, i) => `<option value="${i}">${esc(f.name)}</option>`).join("");
+    S.mm._dlFams = fams;
   }
-  $("#mm-dl-cat-wrap").style.display = supported.length && !wizard ? "" : "none";
+  const fams = S.mm._dlFams || [];
+  $("#mm-dl-model-wrap").style.display = supported.length && !wizard ? "" : "none";
   ["#mm-dl-repo", "#mm-dl-rev", "#mm-dl-patterns", "#mm-dl-kbps"].forEach(s => { const el = $(s); if (el) el.disabled = wizard; });
-  // GGUF 量子化選択: GGUF をファイルで読むバックエンドかつウィザードで無いときだけ
-  const ggufPick = !wizard && mmGgufBackend(bid);
-  if (!ggufPick) {
-    mmGgufHide();
-  } else if ($("#mm-dl-repo").value.trim()) {
-    mmFetchRepoFiles($("#mm-dl-repo").value.trim());
-  }
+  // 量子化階層はモデル名を選ぶまで隠す
+  mmDlQuantHide();
   $("#mm-dl-start").style.display = wizard ? "none" : "";
   const wiz = $("#mm-dl-wizard");
   wiz.classList.toggle("hidden", !wizard);
@@ -676,17 +707,56 @@ function mmDlSync() {
       : `保存先: HF キャッシュ (${(S.ins && S.ins.cacheDir) || "既定"})`);
   mmDlNote();
 }
-function mmDlPick() {
-  const repo = $("#mm-dl-cat").value;
-  if (!repo) return;
-  $("#mm-dl-repo").value = repo;
-  const {backend, ins} = mmDlSpec($("#mm-dl-backend").value);
+/* モデル名 (家系) 選択 → 量子化種別 (repo_id) の一覧を出す。 */
+function mmDlModelPick() {
+  const bid = $("#mm-dl-backend").value;
+  const {backend, ins} = mmDlSpec(bid);
+  const wizard = !!(backend && backend.wizard);
+  const fams = S.mm._dlFams || [];
+  const idx = parseInt($("#mm-dl-model").value, 10);
+  const fam = fams[idx];
+  if (!fam || wizard) { mmDlQuantHide(); return; }
+  const qsel = $("#mm-dl-quant");
+  qsel.innerHTML = `<option value="">量子化種別を選択 (${fam.items.length})</option>`
+    + fam.items.map((s, i) => {
+        const q = mmDlQuantLabel(s);
+        const label = q ? `${s.repo_id} — ${q}` : s.repo_id;
+        /* GGUF repo (freetoken 系 / llama.cpp) は「取得済み」でも選べる —
+           1 repo に全量子化が入り、別量子化の追加 DL / 途中再開に必要。 */
+        const sel = mmGgufSelectable(bid, s);
+        const tail = s.downloaded
+          ? (sel ? " (取得済み — 追加の量子化 / 再開も可)" : " (取得済み — 再利用は棚卸しから)")
+          : "";
+        return `<option value="${i}"${sel ? "" : " disabled"}>${esc(label)}${esc(tail)}</option>`;
+      }).join("");
+  $("#mm-dl-quant-wrap").classList.remove("hidden");
+  $("#mm-dl-quant-note").textContent = "";
+  mmDlQuantPick();
+}
+/* 量子化種別 (repo_id) 選択 → repo id へ反映し、GGUF は取得ファイル選択へ。 */
+function mmDlQuantPick() {
+  const bid = $("#mm-dl-backend").value;
+  const fams = S.mm._dlFams || [];
+  const fam = fams[parseInt($("#mm-dl-model").value, 10)];
+  if (!fam) return;
+  const qi = parseInt($("#mm-dl-quant").value, 10);
+  const s = fam.items[qi];
+  if (!s) return;
+  $("#mm-dl-repo").value = s.repo_id;
+  const {backend, ins} = mmDlSpec(bid);
   const supported = (backend && backend.supported) || (ins && ins.supported_models) || [];
-  const ent = supported.find(s => s.repo_id === repo);
+  const ent = supported.find(x => x.repo_id === s.repo_id);
   $("#mm-dl-patterns").value = ent && ent.include && ent.include.length ? ent.include.join(", ") : "";
-  // GGUF repo は量子化選択へ (repo 一覧取得は mmDlSync 側の debounce が拾う)
-  if (mmGgufBackend($("#mm-dl-backend").value)) mmDlRepoInput();
+  // GGUF repo は取得ファイル (量子化) 選択へ (repo 一覧取得は debounce が拾う)
+  if (mmGgufBackend(bid)) mmDlRepoInput();
+  else mmGgufHide();
   mmDlNote();
+}
+function mmDlQuantHide() {
+  const w = $("#mm-dl-quant-wrap");
+  if (w) w.classList.add("hidden");
+  const n = $("#mm-dl-quant-note");
+  if (n) n.textContent = "";
 }
 function mmDlNote() {
   const lock = (S.ins && S.ins.active) || (typeof calBusy === "function" && calBusy());
@@ -703,8 +773,15 @@ function mmDlFor(bid, repo) {
   if ([...sel.options].some(o => o.value === bid)) sel.value = bid;
   mmDlSync();
   if (repo) {
-    $("#mm-dl-cat").value = repo;
-    mmDlPick();
+    const fams = S.mm._dlFams || [];
+    const fi = fams.findIndex(f => f.items.some(s => s.repo_id === repo));
+    if (fi >= 0) {
+      $("#mm-dl-model").value = String(fi);
+      mmDlModelPick();
+      const fam = fams[fi];
+      const qi = fam.items.findIndex(s => s.repo_id === repo);
+      if (qi >= 0) { $("#mm-dl-quant").value = String(qi); mmDlQuantPick(); }
+    }
   }
   $("#mm-dl").scrollIntoView({behavior: "smooth", block: "start"});
 }
