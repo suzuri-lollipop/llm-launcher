@@ -259,6 +259,11 @@ function mmEntryRow(m) {
     `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
         <span class="muted" style="font-size:11px;flex:none">名前</span>
         <span class="grow ellip mono" style="font-size:11.5px" title="${esc(m.name)}">${esc(m.name)}</span></div>`,
+    /* LoRA / デルタパックはベースモデルの一部分だけを変える重み (dtype は BF16)。
+       元モデル (source_model) と形式を詳細へ併記する (2026-12-06 報告)。 */
+    m.delta ? `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+        <span class="muted" style="font-size:11px;flex:none">デルタ</span>
+        <span class="grow ellip mono" style="font-size:11.5px" title="${esc(m.delta.format || "")}">${esc(m.delta.source_model || m.delta.format || "")}</span></div>` : "",
   ].filter(Boolean).join("");
   const detail = `<details class="adv" data-detailkey="mm-d-${esc(m.id)}" style="margin-top:6px">
       <summary style="font-size:11.5px">詳細 (作者 / repo id / 名前)</summary>
