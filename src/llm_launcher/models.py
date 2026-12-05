@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -331,6 +332,60 @@ def _weights_in(d: Path, max_files: int = 400) -> tuple[bool, list[dict[str, Any
     return has_weights, gguf, basalt, dir_weights
 
 
+def _safetensors_metadata(p: Path) -> dict[str, str]:
+    """safetensors の JSON ヘッダから __metadata__ を読む (無ければ {})。
+    先頭の 8 バイト = ヘッダ長 (LE u64) の後に JSON が続く形式だけを読む
+    (重み実体は読まない)。壊れた / 読めないファイルは空 dict。"""
+    try:
+        with open(p, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            if n <= 0 or n > (1 << 24):
+                return {}
+            hdr = json.loads(f.read(n))
+    except (OSError, ValueError, struct.error):
+        return {}
+    if not isinstance(hdr, dict):
+        return {}
+    md = hdr.get("__metadata__")
+    return md if isinstance(md, dict) else {}
+
+
+# LoRA / デルタの目印 (safetensors __metadata__ のキー)。r_lora / r_mix が
+# 在れば LoRA 系デルタ、format が *_loop_* なら Strata の dual-coda loop 系。
+_DELTA_META_KEYS = ("r_lora", "r_mix", "lora_alpha", "format")
+
+
+def _detect_delta(d: Path) -> dict[str, Any] | None:
+    """モデルディレクトリが LoRA / デルタパックかを safetensors メタデータで判定する。
+
+    Qwen4-35B-A3B-Loop (0.1 GB) のように、ベースモデルの一部分だけを変える
+    デルタ (metadata: format=strata_dual_coda_loop_v1 / r_lora / r_mix) が
+    「BF16」などの量子化形式ラベルを付けて表示されていた (2026-12-06 報告)。
+    判定できるのは safetensors の __metadata__ だけなので、重み 1 ファイルの
+    ヘッダを読む (実体は読まない)。LoRA の目印が 1 つでも在れば delta dict、
+    無ければ None (通常モデル)。"""
+    try:
+        files = sorted(f for f in d.iterdir()
+                       if f.is_file() and f.suffix.lower() == ".safetensors")
+    except OSError:
+        return None
+    if not files:
+        return None
+    md: dict[str, str] = {}
+    for f in files[:2]:                    # 先頭 2 ファイルのメタデータだけ見る
+        md.update(_safetensors_metadata(f))
+    if not md:
+        return None
+    if any(k in md for k in ("r_lora", "r_mix", "lora_alpha")):
+        kind = "lora"
+    elif "loop" in str(md.get("format", "")).lower():
+        kind = "loop"
+    else:
+        return None
+    return {"kind": kind, "format": str(md.get("format") or ""),
+            "source_model": str(md.get("source_model") or "")}
+
+
 # Maya のモデル置き場で「モデルではない」構成要素ディレクトリ (drafter / vision エンコーダ)。
 # これらは pack の付属物で、単独のモデルとして棚卸しに出さない (純正 maya.py の置き場規約)。
 _MAYA_COMPONENT_DIRS = {"dspark", "vision", "mmproj"}
@@ -568,11 +623,15 @@ def scan_data_models(models_root: Path, max_files: int = 400) -> list[dict[str, 
             mtime = d.stat().st_mtime
         except OSError:
             continue
-        out.append({"repo_id": d.name.replace("--", "/", 1), "snapshot": str(d),
-                    "revision": "", "has_weights": has_weights,
-                    "gguf": group_gguf_splits(gguf), "dir_weights": dir_weights,
-                    "basalt": basalt, "source": "data", "mtime": mtime,
-                    "size_bytes": dir_size(d), "banks": []})
+        rec = {"repo_id": d.name.replace("--", "/", 1), "snapshot": str(d),
+               "revision": "", "has_weights": has_weights,
+               "gguf": group_gguf_splits(gguf), "dir_weights": dir_weights,
+               "basalt": basalt, "source": "data", "mtime": mtime,
+               "size_bytes": dir_size(d), "banks": []}
+        delta = _detect_delta(d)
+        if delta:
+            rec["delta"] = delta
+        out.append(rec)
     # sidecar を元モデルの「bank 付き」エントリへ合流させる。元が在らない sidecar
     # (手前のモデルを消した後 etc) は単独エントリとして残す — bank だけ残って
     # 容量が見えなくなるより、消せる形で見せる方が安全。
@@ -669,7 +728,7 @@ def _hf_repo_entry(d: Path, max_files: int = 400) -> dict[str, Any] | None:
         chosen = preferred or snaps[0]
         has_weights, gguf, basalt, dir_weights = next(t[1:] for t in evaluated if t[0] == chosen)
     revision = next((k for k, v in refs.items() if chosen.name.startswith(v)), None) or chosen.name[:10] or "main"
-    return {
+    rec = {
         "repo_id": repo_id,
         "snapshot": str(chosen),
         "revision": revision,
@@ -681,6 +740,10 @@ def _hf_repo_entry(d: Path, max_files: int = 400) -> dict[str, Any] | None:
         "mtime": snap_mtime(chosen),
         "banks": [],
     }
+    delta = _detect_delta(chosen)
+    if delta:
+        rec["delta"] = delta
+    return rec
 
 
 def scan_hf_cache(base: Path | None = None, max_files: int = 400) -> dict[str, Any]:
@@ -1056,6 +1119,7 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
             "has_weights": bool(m.get("has_weights")),
             "gguf": m.get("gguf") or [], "basalt": m.get("basalt") or [],
             "formats": _fmt_list(m),
+            "delta": m.get("delta") or None,
             "banks": banks,
             "backends": _repo_backends(m, catalogs),
             "used_by": ub, "running": running(ub, [snap, *bank_paths]),

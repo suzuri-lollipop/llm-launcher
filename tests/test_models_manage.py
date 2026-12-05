@@ -194,6 +194,31 @@ def test_inventory_used_by_scoped_to_referenced_quant(tmp_path):
     assert m2["running"] is True
 
 
+def test_inventory_detects_lora_delta(tmp_path):
+    """LoRA / デルタパックは量子化形式 (BF16) でなくデルタとして表示する (2026-12-06 報告)。
+
+    Qwen4-35B-A3B-Loop (0.1 GB) のようにベースモデルの一部分だけを変えるデルタは
+    safetensors の __metadata__ (r_lora / r_mix / *_loop_*) で判定し、エントリの
+    delta として出す。UI はこれを「LoRA デルタ」/「Loop デルタ」として表示する。"""
+    root = tmp_path
+    d = _data_model(root, "org--Mini-Loop", {"w.safetensors": 2 << 20})
+    # 実物と同じ形の safetensors ヘッダ (8 バイト LE u64 + JSON) を書く
+    import struct
+    hdr = json.dumps({"__metadata__": {"format": "strata_dual_coda_loop_v1",
+                                       "r_lora": "128", "r_mix": "56",
+                                       "source_model": "org/Mini"}}).encode()
+    (d / "w.safetensors").write_bytes(struct.pack("<Q", len(hdr)) + hdr + b"\x00" * 16)
+    inv = mm.build_inventory(root, [], [])
+    m = next(x for x in inv["models"] if x["repo_id"] == "org/Mini-Loop")
+    assert m["delta"] == {"kind": "lora", "format": "strata_dual_coda_loop_v1",
+                          "source_model": "org/Mini"}
+    # 通常の重みのみ (メタデータ無し) は delta None
+    d2 = _data_model(root, "org--Plain", {"w.safetensors": 2 << 20})
+    inv2 = mm.build_inventory(root, [], [])
+    m2 = next(x for x in inv2["models"] if x["repo_id"] == "org/Plain")
+    assert m2["delta"] is None
+
+
 def test_inventory_used_by_via_launch_json_and_config(tmp_path):
     root = tmp_path
     data = _data_model(root, "org--Data", {"model.safetensors": 2 << 20})
@@ -775,6 +800,10 @@ def test_frontend_models_nested_hierarchy():
     # 量子化タイトルは量子化形式 (GGUF でなく UD-Q4_K_XL / NVFP4 / BF16 等)
     assert "const mmQuantFormat = e =>" in js
     assert "const mmQuantLabel = e => mmQuantFormat(e);" in js
+    # LoRA / デルタパックは量子化形式 (BF16) でなくデルタとして表示 (2026-12-06 報告)
+    assert "e.delta" in js
+    assert "LoRA デルタ" in js
+    assert "Loop デルタ" in js
     # 1 repo に全量子化が入る GGUF エントリは量子化形式ごとに分割
     assert "function mmSplitQuants(models)" in js
     assert "const MM_QUANT_SPLIT_RE =" in js

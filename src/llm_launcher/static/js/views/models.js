@@ -163,6 +163,14 @@ const MM_QUANT_ORDER = ["ud-q4_k_xl", "ud-q4_k_m", "ud-q8_k_xl", "ud-iq4_xs", "u
 const mmQuantFormat = e => {
   /* 分割済み仮想エントリは _quant をそのまま使う */
   if (e._quant) return e._quant;
+  /* 0) LoRA / デルタパック (Qwen4-35B-A3B-Loop 等): 量子化形式ではなく
+     ベースモデルの一部分だけを変えるデルタ (2026-12-06 報告: BF16 ラベルが
+     誤解を招いた)。safetensors メタデータ (r_lora / r_mix / *_loop_*) を
+     サーバー側が e.delta として付けている。 */
+  if (e.delta) {
+    const k = String(e.delta.kind || "").toLowerCase();
+    return k === "loop" ? "Loop デルタ" : "LoRA デルタ";
+  }
   /* 1) Strata pack 名から (一番具体的な量子化: qwen4-35b-a3b-ud-q4_k_xl → UD-Q4_K_XL) */
   for (const p of (e.strata_packs || [])) {
     const m = String(p.name || "").match(MM_QUANT_RE);
