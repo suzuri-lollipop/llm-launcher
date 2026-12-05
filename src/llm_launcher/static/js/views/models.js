@@ -571,8 +571,14 @@ function renderModels() {
     `<button class="fchip ${S.mm.backend === f.id ? "on" : ""}" onclick="S.mm.backend='${f.id}';renderModels()">${esc(f.name)} <span class="muted" style="color:inherit">${f.n}</span></button>`).join(""),
     "mm-filters", renderModels);
   const srcs = [...new Set(ms.map(m => m.source))];
+  /* 置き場ラベルはサーバーの dirs (source キー付き) から引く — 「データフォルダ」
+     一般是称でなく Freetoken-data 等の実在の置き場名を出す (2026-12-06 報告)。 */
+  const dirLabel = s => {
+    const d = ((S.mm.data && S.mm.data.dirs) || []).find(x => x.source === s);
+    return d ? d.label : (MM_SRC[s] || ["", s])[1];
+  };
   const schips = [{id: "all", name: "すべての置き場"},
-    ...srcs.map(s => ({id: s, name: (MM_SRC[s] || ["", s])[1]}))];
+    ...srcs.map(s => ({id: s, name: dirLabel(s)}))];
   patchChips($("#mm-sources"), schips, S.mm.source, schips.map(f =>
     `<button class="fchip ${S.mm.source === f.id ? "on" : ""}" onclick="S.mm.source='${esc(f.id)}';renderModels()">${esc(f.name)}</button>`).join(""),
     "mm-sources", renderModels);

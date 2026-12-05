@@ -1238,15 +1238,19 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
             "supported": entries, "note": note,
         })
 
-    # 置き場とディスク空き
+    # 置き場とディスク空き。source はモデル一覧の置き場フィルタ (UI の
+    # 「すべての置き場」チップ) と突き合わせるためのキー (2026-12-06 報告:
+    # 「データフォルダ」一般是称でなく Freetoken-data 等の実在名を出す)。
     dirs: list[dict[str, Any]] = [{"path": cache["cache_dir"], "label": "HF キャッシュ",
-                                   "exists": bool(cache["exists"])}]
+                                   "source": "cache", "exists": bool(cache["exists"])}]
     for bid, mr in data_roots:
         dirs.append({"path": str(mr), "label": f"{BACKENDS[bid]['name']} データフォルダ",
-                     "exists": mr.is_dir()})
+                     "source": "data", "exists": mr.is_dir()})
     if sdd is not None:
-        dirs.append({"path": str(sdd), "label": "Strata データフォルダ", "exists": sdd.is_dir()})
-    dirs.append({"path": str(mdd), "label": "Maya データフォルダ", "exists": mdd.is_dir()})
+        dirs.append({"path": str(sdd), "label": "Strata データフォルダ",
+                     "source": "strata-data", "exists": sdd.is_dir()})
+    dirs.append({"path": str(mdd), "label": "Maya データフォルダ",
+                 "source": "maya-data", "exists": mdd.is_dir()})
     disks: list[dict[str, Any]] = []
     seen_dev: set[int] = set()
     for d in dirs:

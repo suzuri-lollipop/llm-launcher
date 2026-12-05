@@ -811,6 +811,11 @@ def test_frontend_models_nested_hierarchy():
     # (2026-12-06 報告: repo 全体の used_by をそのまま使うと全量子化に出る)
     assert "g.used_by" in js
     assert "_quantParts: gs" in js
+    # 置き場フィルタのチップはサーバーの dirs (source キー付き) から実在の
+    # 置き場名 (Freetoken-data 等) を出す (2026-12-06 報告: 「データフォルダ」
+    # 一般是称でなく実在名)
+    assert "const dirLabel = s =>" in js
+    assert "x.source === s" in js
 
 
 def test_inventory_merges_ftw_bank_sidecar(tmp_path):
