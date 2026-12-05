@@ -56,6 +56,11 @@ VIEWS.models = `
 
     <div class="row" style="margin:12px 0 10px;gap:8px">
       <input type="text" id="mm-q" class="grow" style="min-width:140px" placeholder="モデル名 / repo id / パスで絞り込み" oninput="S.mm.q=this.value;renderModels()">
+      <select id="mm-parent" style="width:auto" title="どれを大枠 (親) にするか" onchange="S.mm.parent=this.value;mmSaveParent();renderModels()">
+        <option value="family">親: モデル名</option>
+        <option value="backend">親: バックエンド</option>
+        <option value="quant">親: 量子化</option>
+      </select>
       <select id="mm-sort" style="width:auto" onchange="S.mm.sort=this.value;renderModels()">
         <option value="mtime">新しい順</option>
         <option value="size">サイズ順</option>
@@ -80,7 +85,7 @@ const MM_SRC = {
 function mmInit() {
   if (S.mm) return;
   S.mm = {data: null, loading: false, ts: 0, q: "", backend: "all", source: "all",
-          sort: "mtime", dlOpen: false, dlBackend: "", _sig: "", _catSig: "", _actSig: ""};
+          sort: "mtime", parent: mmLoadParent(), dlOpen: false, dlBackend: "", _sig: "", _catSig: "", _actSig: ""};
   // details の手動開閉を状態へ反映 (renderModels が開閉を強制しないように)
   const d = $("#mm-dl");
   if (d && !d._mmWired) {
@@ -111,6 +116,85 @@ const mmName = bid => (mmBackends().find(b => b.id === bid) || {}).name
   || (backendById(bid) || {}).name || bid;
 const mmGB = b => b == null ? "-" : (b / 2**30 >= 10 ? Math.round(b / 2**30) + " GB" : (b / 2**30).toFixed(1) + " GB");
 
+/* モデル名を「家系」に正規化する: org 部と量子化 / 形式サフィックスを剥がして
+   小文字化する。unsloth/Qwen4-35B-A3B-GGUF / RadixArk/Qwen4-35B-A3B-NVFP4 /
+   qwen4-35b-a3b-ud-q4_k_xl はすべて qwen4-35b-a3b になる。
+   (2026-12-05 報告: 同じモデルが置き場 / 形式ごとに別カードへ分かれていた) */
+const MM_FAMILY_SUFFIX_RE = /-(?:gguf|nvfp4|fp8|bf16|mtp|loop|instruct|it|basalt|ud-(?:q|iq)\d+[a-z0-9_]*|(?:q|iq)\d+[a-z0-9_]*)$/i;
+const mmBaseName = e => {
+  let s = String((e && (e.repo_id || e.name)) || "").trim();
+  if (s.includes("/")) s = s.split("/").pop();
+  let prev;
+  do { prev = s; s = s.replace(MM_FAMILY_SUFFIX_RE, ""); } while (s && s !== prev);
+  return s || String((e && e.name) || "");
+};
+const mmFamilyKey = e => mmBaseName(e).toLowerCase();
+
+/* 3 階層の並び (家系 → バックエンド → 量子化) のキー生成。
+   家系 = モデル名 (qwen4-35b-a3b)。バックエンド = そのモデルを読めるエンジン
+   (FreeToken (fork) / Strata / vLLM 等 — 置き場 / フォルダ名ではなくタグ)。
+   量子化 = UD-Q4_K_XL / NVFP4 / BF16 等。
+   「親にするレベル」でどのキーを大枠にするかを選ぶ (S.mm.parent)。
+   2026-12-05 報告: 「データフォルダ」いう置き場名は正しくなく、対応バックエンドの
+   タグに置き換える。 */
+/* エントリの「主バックエンド」タグ: owner (所有バックエンド) があればそれ、無ければ
+   対応バックエンドから優先順で 1 つ選ぶ (置き場名ではなくタグを使う)。
+   優先: freetoken-fork > strata > strata-fork > freetoken > llamacpp > vllm >
+   sglang > maya > basalt (所有者が無い HF キャッシュ等は先頭の互換エンジンに
+   寄せる — 全部並べると分裂するため代表 1 つ)。Strata-data は純正 strata を先。 */
+const MM_BACKEND_PREF = ["freetoken-fork", "strata", "strata-fork", "freetoken",
+  "llamacpp", "vllm", "sglang", "maya", "basalt"];
+const mmPrimaryBackend = e => {
+  const owner = String(e.owner || "").trim();
+  if (owner) return owner;
+  const bs = e.backends || [];
+  for (const id of MM_BACKEND_PREF) if (bs.includes(id)) return id;
+  return bs[0] || "";
+};
+const mmBackendKey = e => mmPrimaryBackend(e) || "その他";
+const mmBackendLabel = e => mmName(mmPrimaryBackend(e)) || mmBackendKey(e);
+/* 量子化形式の判定 (2026-12-05 報告: 「本体」は不正確。GGUF も量子化形式があるの
+   で GGUF ではなく量子化形式で分ける。量子化がないモデルは BF16 / FP16)。
+   優先: Strata pack 名 (qwen4-35b-a3b-ud-q4_k_xl → UD-Q4_K_XL) > GGUF ファイル名
+   (UD-Q4_K_M 等) > 名前 suffix (NVFP4 等) > 素の重み (BF16 / FP16 等)。 */
+const MM_QUANT_RE = /\b((?:ud-)?(?:q|iq)\d+[a-z0-9_]*|nvfp4|fp8|fp16|bf16|f16|q[2-8](?:_k_[a-z0-9]+)?)\b/i;
+const MM_QUANT_ORDER = ["ud-q4_k_xl", "ud-q4_k_m", "ud-q8_k_xl", "ud-iq4_xs", "ud-iq3_xxs",
+  "nvfp4", "fp8", "bf16", "fp16", "f16"];
+const mmQuantFormat = e => {
+  /* 分割済み仮想エントリは _quant をそのまま使う */
+  if (e._quant) return e._quant;
+  /* 1) Strata pack 名から (一番具体的な量子化: qwen4-35b-a3b-ud-q4_k_xl → UD-Q4_K_XL) */
+  for (const p of (e.strata_packs || [])) {
+    const m = String(p.name || "").match(MM_QUANT_RE);
+    if (m) return m[1].toUpperCase();
+  }
+  /* 2) GGUF ファイル名から (unsloth repo: UD-Q4_K_M/Qwen4-...-UD-Q4_K_M-...gguf) */
+  for (const g of (e.gguf || [])) {
+    const m = String(g.name || "").match(MM_QUANT_RE);
+    if (m) return m[1].toUpperCase();
+  }
+  /* 3) エントリ名の suffix (RadixArk--Qwen4-35B-A3B-NVFP4 → NVFP4) */
+  let s = String(e.name || "").trim();
+  if (s.includes("/")) s = s.split("/").pop();
+  const m = s.match(MM_QUANT_RE);
+  if (m) return m[1].toUpperCase();
+  /* 4) 素の重み (config / shard の dtype): BF16 / FP16。未判定でも「本体」より正確。 */
+  const fmt = (e.formats || []).join(" ");
+  if (/bf16/i.test(fmt)) return "BF16";
+  if (/fp16|f16/i.test(fmt)) return "FP16";
+  return "BF16";   // 既定: 量子化なしの素の重みは BF16 (Qwen4 / Flash-Next 等は BF16)
+};
+/* 後方互換: 量子化のグループ化キー (表示は mmQuantFormat)。 */
+const mmQuantKey = e => mmQuantFormat(e);
+/* 表示用の量子化ラベル: 量子化形式 (UD-Q4_K_XL / NVFP4 / BF16 等)。 */
+const mmQuantLabel = e => mmQuantFormat(e);
+/* 作者 / org: repo_id の org 部 (unsloth / RadixArk 等)。タイトルには出さず、
+   枠内の詳細 (details) に回す (2026-12-05 報告: 作者はタイトル不要)。 */
+const mmAuthor = e => {
+  const r = String(e.repo_id || "");
+  return r.includes("/") ? r.split("/")[0] : "";
+};
+
 function mmFiltered() {
   const q = (S.mm.q || "").toLowerCase().trim();
   let out = mmModels().filter(m => {
@@ -130,22 +214,78 @@ function mmFiltered() {
 function mmSummaryHtml() {
   const d = S.mm.data;
   if (!d) return S.mm.loading ? "モデルをスキャン中…" : "";
-  const total = (d.models || []).reduce((s, m) => s + (m.size_bytes || 0), 0);
+  const ms = d.models || [];
+  const total = ms.reduce((s, m) => s + (m.size_bytes || 0), 0);
   const disks = (d.disks || []).map(x => `空き ${mmGB(x.free)}`).join(" / ");
-  return `${(d.models || []).length} 件のモデル (計 ${mmGB(total)})`
+  return `${mmGroups(ms).length} モデル / ${ms.length} 配置 (計 ${mmGB(total)})`
     + (disks ? ` · ディスク ${disks}` : "")
     + ` · 置き場: ${(d.dirs || []).filter(x => x.exists).map(x => x.label).join(" / ")}`;
 }
 
-function mmCard(m) {
-  const [scls, slabel] = MM_SRC[m.source] || ["", m.source];
-  const fmt = (m.formats || []).map(f => `<span class="badge">${esc(f)}</span>`).join(" ");
-  const chips = (m.backends || []).map(b => `<span class="chip ${esc(b)}">${esc(mmName(b))}</span>`).join(" ");
+/* ---------------- 家系グループ ----------------
+   同じモデルが置き場 (Freetoken-data / Strata-data / Maya-data / HF キャッシュ) や
+   形式 (GGUF / safetensors / Strata pack) ごとに別カードへ分かれていたため、
+   モデル名 (家系) を 1 つの大枠とし、その中に配置 (variant) を並べる (2026-12-05 報告)。
+   削除 / パスコピー / 量子化削除は従来どおり配置 (エントリ) 単位。 */
+
+/* 配置 1 件 (叶子エントリ) の行。カード全体は mmGroupCard が包む。
+   タイトルには量子化名 (家系名を剥がした物) だけ出し、作者 / org は枠内の詳細
+   (details) に回す — 「モデル名は宣言しているので不要」(2026-12-05 報告)。 */
+function mmEntryRow(m) {
+  /* タグは置き場 (フォルダ) 名ではなく主バックエンド (2026-12-05 報告)。 */
+  const primary = mmPrimaryBackend(m);
   const used = (m.used_by || []).map(u =>
     `<span class="badge warn" title="このモデルを参照しているプロファイル">${esc(u.name || u.id)}</span>`).join(" ");
   const note = m.note ? `<div class="muted" style="font-size:11.5px;margin-top:5px">${esc(m.note)}</div>` : "";
   const affected = (m.affected_configs || []).length
     ? `<div class="muted" style="font-size:11.5px;margin-top:3px">参照している設定 JSON: ${esc(m.affected_configs.join(", "))}</div>` : "";
+  /* 作者 / org とフル repo id はタイトルではなく枠内の詳細へ (展開で確認できる)。 */
+  const author = mmAuthor(m);
+  const detailRows = [
+    author ? `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+        <span class="muted" style="font-size:11px;flex:none">作者 / org</span>
+        <span class="grow ellip mono" style="font-size:11.5px">${esc(author)}</span></div>` : "",
+    m.repo_id ? `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+        <span class="muted" style="font-size:11px;flex:none">repo id</span>
+        <span class="grow ellip mono" style="font-size:11.5px" title="${esc(m.repo_id)}">${esc(m.repo_id)}</span></div>` : "",
+    `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+        <span class="muted" style="font-size:11px;flex:none">名前</span>
+        <span class="grow ellip mono" style="font-size:11.5px" title="${esc(m.name)}">${esc(m.name)}</span></div>`,
+  ].filter(Boolean).join("");
+  const detail = `<details class="adv" data-detailkey="mm-d-${esc(m.id)}" style="margin-top:6px">
+      <summary style="font-size:11.5px">詳細 (作者 / repo id / 名前)</summary>
+      <div class="inner" style="margin-top:4px">${detailRows}</div>
+    </details>`;
+  /* FreeToken (fork) のエキスパート bank sidecar (<model>-ftw-banks*) は元モデルの
+     派生物なので、独立した「モデル」ではなくこのエントリの併記として出す。
+     削除はエントリ全体 (bank も一緒に消える) を確認ダイアログで明示する。 */
+  const banks = (m.banks || []).map(b => {
+    const tp = (b.tp && b.tp.length === 2) ? ` (TP ${b.tp[1]}・rank ${b.tp[0]})` : "";
+    return `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+        <span class="grow ellip mono" style="font-size:11.5px" title="${esc(b.path)}">bank: ${esc(b.name)}${esc(tp)}</span>
+        <span class="mono muted" style="font-size:11px;flex:none">${mmGB(b.size_bytes)}</span>
+      </div>`;
+  }).join("");
+  const bankNote = banks ? `<div class="muted" style="font-size:11.5px;margin-top:5px">エキスパート bank (FTW) ${banks.length} 本 — モデルと一緒に削除されます</div>${banks}` : "";
+  /* Qwen4-35B-A3B の家系エントリ: 量子化によらず共通のファイル (PLE テーブル /
+     mmproj / expert-profile / mtp-rt) と、量子化ごとの Strata pack を併記する。
+     どちらも家系フォルダ / 削除対象に属するので、家系の削除と一緒に消える。 */
+  const sharedNote = (m.shared || []).length
+    ? `<div class="muted" style="font-size:11.5px;margin-top:5px">全量子化共通のファイル ${m.shared.length} 件 — モデルと一緒に削除されます</div>`
+      + (m.shared || []).map(s => `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+          <span class="badge">${esc(s.kind === "ple" ? "PLE" : "共通")}</span>
+          <span class="grow ellip mono" style="font-size:11.5px" title="${esc(s.path)}">${esc(s.name)}</span>
+          <span class="mono muted" style="font-size:11px;flex:none">${mmGB(s.size_bytes)}</span>
+        </div>`).join("")
+    : "";
+  const packsNote = (m.strata_packs || []).length
+    ? `<div class="muted" style="font-size:11.5px;margin-top:5px">Strata pack ${m.strata_packs.length} 個 — モデルと一緒に削除されます</div>`
+      + (m.strata_packs || []).map(p => `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
+          <span class="badge">pack</span>
+          <span class="grow ellip mono" style="font-size:11.5px" title="${esc(p.path)}">${esc(p.name)}</span>
+          <span class="mono muted" style="font-size:11px;flex:none">${mmGB(p.size_bytes)}</span>
+        </div>`).join("")
+    : "";
   /* GGUF repo は 1 repo に全量子化が入るため、量子化単位で削除できる。
      1 量子化しか無い (repo 全体 = エントリ削除と同じ) ときは出さない。 */
   const gg = (m.gguf || []).filter(g => !/^(dspark|mtp)-/i.test(String(g.name).split("/").pop()));
@@ -157,16 +297,24 @@ function mmCard(m) {
           <button class="ghost danger" style="min-height:28px;font-size:11.5px" onclick="mmDeleteFile('${esc(m.id)}','${esc(g.name)}')">${IC("trash")} この量子化を削除</button>
         </div>`).join("")}</div>
     </details>` : "";
-  return `<div class="card">
+  const qLabel = mmQuantLabel(m);
+  /* 対応モデル表 (catalog) に掲載されているバックエンドのタグ。掲載が無い
+     エントリ (vLLM / SGLang / llama.cpp 等 catalog を持たないバックエンドや、
+     どの known-good 表にも載っていない repo) は空タグではなく「未掲載」を
+     明示する — 「読める形式」≠「モデル対応」の区別を UI でも示す。 */
+  const beChip = primary
+    ? `<span class="chip ${esc(primary)}">${esc(mmName(primary))}</span>`
+    : `<span class="chip" style="background:var(--bg2);color:var(--sub);border:1px solid var(--line)">対応表未掲載</span>`;
+  return `<div class="card" style="margin-top:10px">
     <div class="row">
-      <span class="badge ${scls}">${esc(slabel)}</span>
-      <b class="grow ellip" style="font-size:15px" title="${esc(m.name)}">${esc(m.name)}</b>
+      ${beChip}
+      <b class="grow ellip" style="font-size:14px" title="${esc(m.name)}">${esc(qLabel)}</b>
       ${m.running ? `<span class="badge ok"><span class="dot"></span>稼働中</span>` : ""}
       <span class="mono" style="font-size:13px;flex:none">${mmGB(m.size_bytes)}</span>
     </div>
     <div class="muted mono ellip" style="font-size:11.5px;margin-top:4px" title="${esc(m.path)}">${esc(shortPath(m.path))}</div>
-    <div class="row" style="gap:6px;margin-top:7px;flex-wrap:wrap">${fmt} ${chips} ${used}</div>
-    ${affected}${note}${quantDel}
+    ${used ? `<div class="row" style="gap:6px;margin-top:7px;flex-wrap:wrap">${used}</div>` : ""}
+    ${affected}${note}${bankNote}${sharedNote}${packsNote}${quantDel}${detail}
     <div class="row" style="margin-top:9px">
       <button class="ghost" style="min-height:32px;font-size:12px" onclick="mmCopyPath('${esc(m.id)}')">${IC("clipboard")} パスをコピー</button>
       <span class="grow"></span>
@@ -175,16 +323,183 @@ function mmCard(m) {
   </div>`;
 }
 
+/* 大枠カード (親レベル)。ヘッダに親レベルのラベル / 合計容量 / 配置数、中に
+   次のレベルごとの小カード (mmSubCard) を並べる。叶子は mmEntryRow。
+   親レベル (S.mm.parent) で家系 / バックエンド / 量子化のどれ到大枠にするか変える。 */
+function mmGroupCard(entries) {
+  const label = mmParentLabel(entries[0]);
+  const total = entries.reduce((s, m) => s + (m.size_bytes || 0), 0);
+  const running = entries.some(m => m.running);
+  /* ヘッダのタグ: 置き場 (フォルダ) 名ではなく、この家系エントリが対応する
+     バックエンドのタグ (主バックエンドの重複を除く) を並べる (2026-12-05 報告)。 */
+  const beTags = [...new Set(entries.map(mmPrimaryBackend).filter(Boolean))];
+  const beBadges = beTags.map(id =>
+    `<span class="chip ${esc(id)}">${esc(mmName(id))}</span>`).join(" ");
+  /* 子レベルのラベル (家系の下はバックエンド、バックエンドの下は量子化)。 */
+  const childLevel = (S.mm && S.mm.parent) === "family" ? "backend"
+    : (S.mm && S.mm.parent) === "backend" ? "quant" : null;
+  const body = childLevel ? mmSubCards(entries, childLevel) : entries.map(mmEntryRow).join("");
+  return `<div class="card">
+    <div class="row">
+      <b class="grow ellip" style="font-size:16px" title="${esc(label)}">${esc(label)}</b>
+      ${running ? `<span class="badge ok"><span class="dot"></span>稼働中</span>` : ""}
+      <span class="muted" style="font-size:12px;flex:none">${entries.length} 配置</span>
+      <span class="mono" style="font-size:13px;flex:none">${mmGB(total)}</span>
+    </div>
+    <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">${beBadges}</div>
+    ${body}
+  </div>`;
+}
+
+/* 大枠カードの中に「次のレベル」ごとの小カードを並べる。
+   childLevel = "backend" (家系の下) / "quant" (バックエンドの下)。
+   レベルが同じエントリを 1 つの小カードにまとめ、その中に叶子 (mmEntryRow) を
+   並べる。childLevel が null のとき (量子化が親) は叶子を直接並べる。 */
+function mmSubCards(entries, childLevel) {
+  const keyOf = childLevel === "backend" ? mmBackendKey : mmQuantKey;
+  const labelOf = childLevel === "backend" ? mmBackendLabel : mmQuantLabel;
+  const order = [];
+  const byKey = {};
+  for (const m of mmSplitQuants(entries)) {
+    const k = keyOf(m) || "(その他)";
+    if (!byKey[k]) { byKey[k] = []; order.push(k); }
+    byKey[k].push(m);
+  }
+  /* バックエンド的小カードは見出しを廃止する (2026-12-05 報告: 各エントリ行に
+     バックエンドのタグ chip が付くので、見出しの「FreeToken (fork) / Strata」は
+     重複)。行をバックエンド順に並べるだけで十分。量子化レベルは見出しを残す。 */
+  if (childLevel === "backend") {
+    return order.map(k => byKey[k].map(mmEntryRow).join("")).join("");
+  }
+  return order.map(k => {
+    const sub = byKey[k];
+    const total = sub.reduce((s, m) => s + (m.size_bytes || 0), 0);
+    const running = sub.some(m => m.running);
+    return `<div class="card" style="margin-top:10px;background:var(--card2,rgba(255,255,255,.03))">
+      <div class="row">
+        <b class="grow ellip" style="font-size:14px" title="${esc(k)}">${esc(labelOf(sub[0]) || k)}</b>
+        ${running ? `<span class="badge ok"><span class="dot"></span>稼働中</span>` : ""}
+        <span class="muted" style="font-size:11.5px;flex:none">${sub.length} 件</span>
+        <span class="mono" style="font-size:12px;flex:none">${mmGB(total)}</span>
+      </div>
+      ${sub.map(mmEntryRow).join("")}
+    </div>`;
+  }).join("");
+}
+
+/* 家系ごとにグループ化 (並び順は mmFiltered の並びを維持)。
+   後方互換: 1 家系 = 1 配列 (mmGroups は従来どおり家系単位)。 */
+function mmGroups(models) {
+  const order = [];
+  const byKey = {};
+  for (const m of models || []) {
+    const k = mmFamilyKey(m);
+    if (!byKey[k]) { byKey[k] = []; order.push(k); }
+    byKey[k].push(m);
+  }
+  return order.map(k => byKey[k]);
+}
+
+/* 親レベル (大枠) の選択肢。S.mm.parent でどれを大枠にするか選ぶ。
+   既定は家系 (モデル名)。バックエンド / 量子化を親にすると、同じバックエンド /
+   量子化名之下に別モデルをまとめられる (2026-12-05 報告: 並びの親を変えたい)。 */
+const MM_PARENT_LEVELS = [
+  {id: "family", name: "モデル名 (家系)"},
+  {id: "backend", name: "バックエンド (置き場)"},
+  {id: "quant", name: "量子化"},
+];
+const MM_PARENT_KEY = "llm-launcher:mm-parent";
+const mmLoadParent = () => {
+  try {
+    const v = localStorage.getItem(MM_PARENT_KEY);
+    return MM_PARENT_LEVELS.some(l => l.id === v) ? v : "family";
+  } catch { return "family"; }
+};
+const mmSaveParent = () => {
+  try { localStorage.setItem(MM_PARENT_KEY, (S.mm && S.mm.parent) || "family"); } catch { /* 無視 */ }
+};
+const mmParentKey = e => {
+  const lv = (S.mm && S.mm.parent) || "family";
+  return lv === "backend" ? mmBackendKey(e)
+    : lv === "quant" ? mmQuantKey(e) || mmFamilyKey(e)
+    : mmFamilyKey(e);
+};
+const mmParentLabel = e => {
+  const lv = (S.mm && S.mm.parent) || "family";
+  return lv === "backend" ? mmBackendKey(e)
+    : lv === "quant" ? mmQuantLabel(e)
+    : mmBaseName(e);
+};
+
+/* 親レベルごとにグループ化 (並び順は mmFiltered の並びを維持)。
+   mmGroups の汎用版 — 大枠のキーを mmParentKey で選ぶ。 */
+function mmTree(models) {
+  const order = [];
+  const byKey = {};
+  for (const m of mmSplitQuants(models || [])) {
+    const k = mmParentKey(m);
+    if (!byKey[k]) { byKey[k] = []; order.push(k); }
+    byKey[k].push(m);
+  }
+  return order.map(k => byKey[k]);
+}
+
+/* 1 repo に全量子化が入る GGUF エントリ (unsloth/Qwen4-35B-A3B-GGUF 等) を
+   量子化形式ごとの仮想エントリに分割する (2026-12-05 報告: GGUF も量子化形式で
+   分ける)。各量子化の gguf サブセットだけを持ち、_quant で形式を保持。分割が
+   要らないエントリ (量子化 1 つ / 非 GGUF) はそのまま通す。削除は元エントリ
+   (mmDeleteFile は id + ファイル名) なので、仮想エントリは _srcId で元を指す。 */
+const MM_QUANT_SPLIT_RE = /\b((?:ud-)?(?:q|iq)\d+[a-z0-9_]*|nvfp4|fp8|fp16|bf16|f16)\b/i;
+function mmSplitQuants(models) {
+  const out = [];
+  for (const m of models) {
+    const gg = m.gguf || [];
+    /* 量子化ごとにグループ化 (gguf ファイル名 → 量子化形式) */
+    const byQ = {};
+    let any = false;
+    for (const g of gg) {
+      const mt = String(g.name || "").match(MM_QUANT_SPLIT_RE);
+      const q = mt ? mt[1].toUpperCase() : "";
+      if (!q) continue;
+      any = true;
+      (byQ[q] = byQ[q] || []).push(g);
+    }
+    if (!any || Object.keys(byQ).length <= 1) { out.push(m); continue; }
+    /* サーバー側が各 GGUF グループに g.used_by を付记済みか (付记が無い古い
+       レスポンスでは repo 全体の used_by にフォールバックする)。 */
+    const annotated = gg.some(g => Array.isArray(g.used_by));
+    for (const [q, gs] of Object.entries(byQ)) {
+      /* 参照プロファイルは「この量子化を参照しているもの」だけ使う (2026-12-06 報告)。
+         repo 全体の used_by をそのまま使うと全量子化のカードに参照プロファイルが
+         出てしまう。付记が無い場合だけ repo 全体に落とす。 */
+      const used = [...new Set(gs.flatMap(g => (g.used_by || []).map(u => u.id)))];
+      out.push(Object.assign({}, m, {
+        _quant: q, _quantParts: gs, _srcId: m.id,
+        gguf: gs,
+        used_by: annotated
+          ? m.used_by.filter(u => used.includes(u.id))
+          : m.used_by,
+        size_bytes: gs.reduce((s, g) => s + (g.size || 0), 0),
+      }));
+    }
+  }
+  return out;
+}
+
 function mmCatalogHtml() {
   return mmBackends().map(b => {
     const n = b.supported.length, dl = b.supported.filter(s => s.downloaded).length;
-    const rows = b.supported.map(s => `<div class="row" style="gap:8px;padding:7px 0;border-top:1px solid var(--line);flex-wrap:wrap">
+    const rows = b.supported.map(s => {
+        /* GGUF repo (freetoken 系 / llama.cpp) は「取得済み」でも DL ボタンを残す —
+           1 repo に全量子化が入り、別量子化の追加 / 途中再開に必要。 */
+        const canDl = !b.wizard && mmGgufSelectable(b.id, s);
+        return `<div class="row" style="gap:8px;padding:7px 0;border-top:1px solid var(--line);flex-wrap:wrap">
         <span class="grow ellip" style="min-width:160px;font-size:13px">${esc(s.name || s.repo_id)}</span>
         <span class="muted mono ellip" style="font-size:11.5px;max-width:340px" title="${esc(s.repo_id)}">${esc(s.repo_id)}</span>
-        ${s.downloaded
-          ? `<span class="badge ok">取得済み</span>`
-          : (b.wizard ? "" : `<button class="ghost" style="min-height:30px;font-size:12px" onclick="mmDlFor('${esc(b.id)}','${esc(s.repo_id)}')">${IC("download")} DL</button>`)}
-      </div>`).join("");
+        ${s.downloaded ? `<span class="badge ok">取得済み</span>` : ""}
+        ${canDl ? `<button class="ghost" style="min-height:30px;font-size:12px" onclick="mmDlFor('${esc(b.id)}','${esc(s.repo_id)}')">${IC("download")} ${s.downloaded ? "追加 DL" : "DL"}</button>` : ""}
+      </div>`;
+      }).join("");
     const wizardBtn = b.wizard
       ? `<button class="ghost" style="min-height:32px;font-size:12px" onclick="setupTab('${esc(b.id)}')">${IC("box")} セットアップウィザードを開く</button>` : "";
     const body = b.wizard
@@ -233,9 +548,11 @@ function renderModels() {
     logScrollBack(el, _ls);
   }
   // フィルタ (バックエンド / 置き場): 顔ぶれが変わらなければ選択クラスだけ in-place
+  // 数えは家系 (大枠) 単位 — 同じモデルの配置が何枚あっても 1 model として数える
   const ms = mmModels();
-  const cnt = bid => ms.filter(m => (m.backends || []).includes(bid)).length;
-  const fchips = [{id: "all", name: "すべて", n: ms.length},
+  const famCnt = pred => mmGroups(ms.filter(pred)).length;
+  const cnt = bid => famCnt(m => (m.backends || []).includes(bid));
+  const fchips = [{id: "all", name: "すべて", n: famCnt(() => true)},
     ...mmBackends().map(b => ({id: b.id, name: b.name, n: cnt(b.id)}))];
   patchChips($("#mm-filters"), fchips, S.mm.backend, fchips.map(f =>
     `<button class="fchip ${S.mm.backend === f.id ? "on" : ""}" onclick="S.mm.backend='${f.id}';renderModels()">${esc(f.name)} <span class="muted" style="color:inherit">${f.n}</span></button>`).join(""),
@@ -246,13 +563,17 @@ function renderModels() {
   patchChips($("#mm-sources"), schips, S.mm.source, schips.map(f =>
     `<button class="fchip ${S.mm.source === f.id ? "on" : ""}" onclick="S.mm.source='${esc(f.id)}';renderModels()">${esc(f.name)}</button>`).join(""),
     "mm-sources", renderModels);
-  // 一覧 (中身が変わらなければ組み直さない)
+  // 一覧 (中身が変わらなければ組み直さない): 親レベル (S.mm.parent) ごとに 1 カード、
+  // 中に次のレベルごとの小カード → 叶子 (mmEntryRow) を並べる
   const list = mmFiltered();
+  const groups = mmTree(list);
+  const parentSel = $("#mm-parent");
+  if (parentSel && parentSel.value !== (S.mm.parent || "family")) parentSel.value = S.mm.parent || "family";
   const html = !S.mm.data ? `<div class="empty">${S.mm.loading ? "スキャン中…" : "モデル一覧を取得できませんでした"}</div>`
-    : (!list.length ? `<div class="empty">${ms.length ? "条件に合うモデルがありません。" :
+    : (!groups.length ? `<div class="empty">${ms.length ? "条件に合うモデルがありません。" :
         "モデルがまだありません。<br><br>「モデルをダウンロード」から取得するか、セットアップウィザードでバックエンドごとのモデル設定を実行してください。"}</div>`
-      : list.map(mmCard).join(""));
-  const sig = html.length + ":" + list.map(m => m.id + m.size_bytes + m.running + (m.used_by || []).length).join("|");
+      : groups.map(mmGroupCard).join(""));
+  const sig = (S.mm.parent || "family") + ":" + html.length + ":" + groups.map(g => g.map(m => m.id + m.size_bytes + m.running + (m.used_by || []).length).join(",")).join("|");
   const listEl = $("#mm-list");
   if (sig !== S.mm._sig) {
     // 選択して読んでいる / 操作中は一覧の組み直しを後回し (sig は進めない = 取りこぼさない)
@@ -297,8 +618,22 @@ function mmDlSync() {
   const sig = bid + "|" + supported.map(s => s.repo_id).join(",");
   if (cat.dataset.sig !== sig) {
     cat.dataset.sig = sig;
+    /* 1 つの家系名 (name) に量子化違い (base / FP8 / NVFP4 / GGUF など) の別 repo が
+       並ぶため、name だけだと区別できない (2026-12-05 報告: FreeToken (fork) で
+       「Qwen4-35B-A3B」が 3 件、「Qwen3.6 / Qwen3.5 MoE」が 5 件と同表示)。
+       見分けやすい repo_id を先頭に、家系名を後ろに添える (セットアップ ② と同じ形)。 */
     cat.innerHTML = `<option value="">対応モデルから選択 (${supported.length})</option>`
-      + supported.map(s => `<option value="${esc(s.repo_id)}"${s.downloaded ? " disabled" : ""}>${esc(s.name || s.repo_id)}${s.downloaded ? " (取得済み — 再利用は棚卸しから)" : ""}</option>`).join("");
+      + supported.map(s => {
+          const label = s.name && s.name !== s.repo_id
+            ? `${s.repo_id} — ${s.name}` : s.repo_id;
+          /* GGUF repo (freetoken 系 / llama.cpp) は「取得済み」でも選べる —
+             1 repo に全量子化が入り、別量子化の追加 DL / 途中再開に必要。 */
+          const sel = mmGgufSelectable(bid, s);
+          const tail = s.downloaded
+            ? (sel ? " (取得済み — 追加の量子化 / 再開も可)" : " (取得済み — 再利用は棚卸しから)")
+            : "";
+          return `<option value="${esc(s.repo_id)}"${sel ? "" : " disabled"}>${esc(label)}${esc(tail)}</option>`;
+        }).join("");
   }
   $("#mm-dl-cat-wrap").style.display = supported.length && !wizard ? "" : "none";
   ["#mm-dl-repo", "#mm-dl-rev", "#mm-dl-patterns", "#mm-dl-kbps"].forEach(s => { const el = $(s); if (el) el.disabled = wizard; });
@@ -407,6 +742,20 @@ function mmGgufHide() {
    出す。strata / maya はウィザード側が担うのでここでは出さない。 */
 const mmGgufBackend = bid => ["freetoken", "freetoken-fork", "llamacpp"].includes(bid);
 
+/* GGUF repo は 1 repo に全量子化が入るため「取得済み」でも再選択できる (別量子化を
+   後から落とす / 途中DLの再開)。選択不可にしない — 一部量子化しか未取得でも repo
+   全体が「取得済み」扱いになり、他の量子化を選べなくなる (2026-12-05 報告)。
+   判定は repo 単位: GGUF をファイルで読むバックエンド (freetoken 系 / llama.cpp) の
+   うち、取得済みエントリに GGUF が 1 つでもある repo (= GGUF 配布) だけ対象。
+   safetensors のみの NVFP4 等は従来どおり取得済み = 選択不可。 */
+const mmGgufRepo = (bid, s) => {
+  if (!mmGgufBackend(bid) || !s || !s.downloaded) return false;
+  const ent = s.entry_id ? mmModels().find(m => m.id === s.entry_id) : null;
+  return !!(ent && (ent.gguf || []).length);
+};
+/* 選択可 = GGUF repo (取得済みでも再選択可) または未取得。取得済みの非 GGUF のみ不可。 */
+const mmGgufSelectable = (bid, s) => mmGgufRepo(bid, s) || !(s && s.downloaded);
+
 async function mmFetchRepoFiles(repo) {
   const tok = ++mmRepoTok;
   mmGgufHide();
@@ -466,6 +815,14 @@ async function mmDelete(id) {
   if (!m) return toast("エントリが見つかりません。再スキャンしてください");
   if (m.running) return toast("稼働中のサーバーが参照しています。停止してから削除してください");
   const lines = [`「${m.name}」を削除しますか?`, `場所: ${m.path}`, `サイズ: ${mmGB(m.size_bytes)}`];
+  if ((m.gguf || []).length > 1)
+    lines.push(`この repo には ${m.gguf.length} 量子化が入っています — 削除すると全量子化 (${m.gguf.map(g => mmQuantFormat({gguf: [g]})).join(", ")}) が一緒に消えます`);
+  if ((m.banks || []).length)
+    lines.push(`エキスパート bank (FTW) ${m.banks.length} 本 (${m.banks.map(b => b.name).join(", ")}) も一緒に削除されます — 起動時に repack し直します`);
+  if ((m.shared || []).length)
+    lines.push(`全量子化共通のファイル ${m.shared.length} 件 (${m.shared.map(s => s.name).join(", ")}) も一緒に削除されます — 再セットアップで作り直します`);
+  if ((m.strata_packs || []).length)
+    lines.push(`Strata pack ${m.strata_packs.length} 個 (${m.strata_packs.map(p => p.name).join(", ")}) も一緒に削除されます — 再セットアップで作り直します`);
   if ((m.affected_configs || []).length) lines.push(`この重みを参照している設定 JSON: ${m.affected_configs.join(", ")} (起動できなくなります)`);
   const force = (m.used_by || []).length > 0;
   if (force) lines.push(`⚠ 次のプロファイルが参照しています: ${m.used_by.map(u => u.name || u.id).join(", ")} — 削除すると起動できなくなります`);

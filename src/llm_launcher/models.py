@@ -42,7 +42,28 @@ from . import strata_setup
 # .strata は Strata ネイティブの重み (0.2.19+ の Hy4-Flash / Inkling-2-Mini: build /
 # Engram / Vision shard)。Strata-data/models 直下の家系フォルダをモデル単位にする。
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".gguf", ".strata")
+# FreeToken (fork) エンジンがエキスパート bank を repack して checkpoint の隣へ
+# 置く sidecar (<model>-ftw-banks / -ftw-banks-tp{size}r{rank}。freetoken engine.py
+# の _disk_banks_dir)。実体は .ftw + freetoken_weight.json で、モデルの派生物なので
+# 独立した「モデル」として並べない (2026-12-05 報告: 32-64 GB の bank が 57 GB の
+# モデルとして一覧に混入していた)。元モデルの bank として 1 本に合流させ、容量と
+# 削除は元エントリから解決する。
+_BANK_SUFFIXES = (".ftw",)
+_BANK_INDEX = "freetoken_weight.json"
+_BANK_DIR_RE = re.compile(r"-ftw-banks(-tp\d+r\d+)?$")
+_BANK_TP_SUFFIX_RE = re.compile(r"-tp\d+r\d+$")
+_BANK_SOURCE_KEY = "source_model_path"   # freetoken_weight.json が覚える元 checkpoint
+_BANK_TP_KEY = "tp"                      # [rank, size] (TP>1 は rank 毎の別スライス)
 _WEIGHT_MIN = 1 << 20
+# FreeToken (fork) のモデル置き場に在る「モデルではない」フォルダ (huggingface_hub
+# 2.x の内部)。
+#   .locks  … download ロック (<models>/.locks/<repo>/<sha>.lock)
+#   blobs   … 共有 blob ストア (<models>/blobs/<2桁>/<sha>[.lock|.refs])
+#   CACHEDIR.TAG … キャッシュの目印ファイル
+# これらは 1 つのモデルとして扱わない (2026-12-05 報告: モデル管理に .locks と
+# blobs が「データフォルダ」のモデルとして並んでいた)。
+_HF_INTERNAL_NAMES = frozenset({".locks", "blobs"})
+_CACHEDIR_TAG = "CACHEDIR.TAG"
 # サイズ計算の_walk_上限 (巨大なデータフォルダで API が固まらないための保険)
 _SIZE_MAX_FILES = 20000
 # GGUF の分割ファイル (llama.cpp 形式: name-00001-of-0000N.gguf)。1 量子化 = 1 グループ
@@ -202,7 +223,8 @@ def dir_size(path: Path, max_files: int = _SIZE_MAX_FILES, *, local_only: bool =
 
 def _dir_weights(d: Path, max_files: int = 400) -> tuple[bool, list[dict[str, Any]]]:
     """ディレクトリ直下の重みファイル (汎用重みの有無 + GGUF 一覧)。
-    棚卸しの「モデル単位」判定と has_weights の実計算に使う。"""
+    棚卸しの「モデル単位」判定と has_weights の実計算に使う。
+    FreeToken (fork) の bank sidecar (.ftw) も重みとして数える。"""
     has_weights = False
     gguf: list[dict[str, Any]] = []
     try:
@@ -211,8 +233,9 @@ def _dir_weights(d: Path, max_files: int = 400) -> tuple[bool, list[dict[str, An
                 continue
             size = f.stat().st_size
             suf = f.suffix.lower()
-            if suf in _WEIGHT_SUFFIXES and size > _WEIGHT_MIN:
-                has_weights = True
+            if suf in _WEIGHT_SUFFIXES or suf in _BANK_SUFFIXES:
+                if size > _WEIGHT_MIN:
+                    has_weights = True
             if suf == ".gguf":
                 gguf.append({"name": f.name, "size": size})
             if len(gguf) >= max_files:
@@ -278,9 +301,13 @@ def _weights_in(d: Path, max_files: int = 400) -> tuple[bool, list[dict[str, Any
             if suf == ".gguf_file":
                 f = _prepare_gguf_file(f)
                 suf = ".gguf"
-            if suf in _WEIGHT_SUFFIXES and size > _WEIGHT_MIN:
+            if size <= _WEIGHT_MIN:
+                continue
+            if suf in _WEIGHT_SUFFIXES:
                 has_weights = True
-            if suf in _DIR_WEIGHT_SUFFIXES and size > _WEIGHT_MIN:
+            elif suf in _BANK_SUFFIXES:
+                has_weights = True
+            if suf in _DIR_WEIGHT_SUFFIXES:
                 dir_weights = True
             if suf == ".gguf":
                 gguf.append({"name": prefix + f.name, "size": size})
@@ -307,6 +334,119 @@ def _weights_in(d: Path, max_files: int = 400) -> tuple[bool, list[dict[str, Any
 # Maya のモデル置き場で「モデルではない」構成要素ディレクトリ (drafter / vision エンコーダ)。
 # これらは pack の付属物で、単独のモデルとして棚卸しに出さない (純正 maya.py の置き場規約)。
 _MAYA_COMPONENT_DIRS = {"dspark", "vision", "mmproj"}
+
+# Qwen4-35B-A3B (strata_control/qwen4_family.py) の置き場規約:
+#   models/<FAMILY>/            … 家系フォルダ (qwen4_folder() = <models>/<FAMILY>)
+#       shard1 (量子化ごと) / shard2 = PLE テーブル (全量子化共通) /
+#       mmproj (全量子化共通) / trunk40 (量子化ごとの trunk view) /
+#       expert-profile-40x256.bin (共通) / mtp-rt/ (共通のドラファ runtime)
+#   packs/<FAMILY>-<quant>/     … 量子化ごとの pack (iq_pack 出力: dense.bin 等)
+# family フォルダと pack は「同じモデルの別側面」なので、棚卸しでは家系 1 エントリに
+# まとめ、pack は strata_packs として併記する (2026-12-05 報告: qwen4-35b-a3b と
+# qwen4-35b-a3b-ud-q4_k_xl が別モデルに分かれていた)。共通ファイル (PLE / mmproj /
+# expert-profile / mtp-rt) は家系エントリの shared として区分し、家系の削除と一緒に消える。
+_QWEN4_FAMILY = "qwen4-35b-a3b"
+_QWEN4_SHARED_FILES = frozenset({
+    "mmproj-bf16.gguf",                       # vision エンコーダ (全量子化共通)
+    "expert-profile-40x256.bin",              # expert profile (共通)
+})
+_QWEN4_SHARED_DIRS = frozenset({"mtp-rt", "mtp-bf16"})   # ドラファ runtime / 作業フォルダ
+# shard2 (PLE テーブル) は全量子化で同じファイル名 (gguf_files() の shard2 が共通)。
+_QWEN4_PLE_RE = re.compile(r"-00002-of-\d+\.gguf$", re.I)
+
+
+def _qwen4_shared_kind(name: str) -> str | None:
+    """家系フォルダ内のファイルが「全量子化共通」なら種類名、さもなくば None。
+    (PLE shard2 / mmproj / expert-profile / mtp-rt は量子化によらず共通)"""
+    low = name.lower()
+    if _QWEN4_PLE_RE.search(low):
+        return "ple"
+    if low in _QWEN4_SHARED_FILES:
+        return "shared"
+    if low in _QWEN4_SHARED_DIRS:
+        return "shared"
+    return None
+
+
+def _merge_qwen4_family(models: list[dict[str, Any]], sdd: Path | None) -> None:
+    """Qwen4-35B-A3B の家系エントリ (models/<family>) と量子化ごとの pack
+    (packs/<family>-<quant>) を 1 エントリにまとめ、共通ファイルを shared として区分する。
+
+    家系フォルダが在らない (pack だけ残る等) 場合は何もしない — pack はそのまま
+    独立エントリとして残す (消せる形で見せる方が安全)。合流した pack は家系の
+    strata_packs として併記し、削除対象 (paths) にも足すので家系の削除と一緒に消える。
+    共通ファイル (PLE / mmproj / expert-profile / mtp-rt) は家系エントリの shared に
+    載せ、容量は家系の size_bytes に含めたまま (実体は家系フォルダ内) なので
+    フォルダごと消え、shared の削除は家系の削除に従属する。"""
+    if sdd is None:
+        return
+    fam_dir = (sdd / "models" / _QWEN4_FAMILY).resolve()
+    if not fam_dir.is_dir():
+        return
+    fam = next((m for m in models if m.get("source") == "strata-data"
+                and Path(str(m.get("path") or "")).resolve() == fam_dir), None)
+    if fam is None:
+        return
+    # 家系フォルダ内の共通ファイルを shared に区分 (PLE / mmproj / expert-profile / mtp-rt)。
+    # 容量は fam の size_bytes に既含 (dir_size がフォルダ全体を数える) ので、
+    # ここでは「どのファイルが共通か」のラベルだけ付ける。
+    shared: list[dict[str, Any]] = []
+    try:
+        for f in sorted(fam_dir.iterdir()):
+            kind = _qwen4_shared_kind(f.name)
+            if kind is None:
+                continue
+            try:
+                size = f.stat().st_size if f.is_file() else dir_size(f)
+            except OSError:
+                size = 0
+            shared.append({"name": f.name, "kind": kind, "size_bytes": size,
+                           "path": str(f)})
+    except OSError:
+        pass
+    if shared:
+        fam["shared"] = shared
+    # 家系エントリの「量子化単位で削除」リストから共通ファイル / 派生ファイルを除く。
+    # mmproj (vision) / trunk40 (trunk view) / shard2 (PLE) は量子化そのものではなく、
+    # 消すと家系が壊れる (mmproj / expert-profile / mtp-rt は共通、trunk40 / shard2 は
+    # shard1 から作り直すべき派生物)。shared に載せた分はここからも外す。
+    shared_names = {s["name"] for s in shared}
+    def _is_shared_or_derived(g: dict[str, Any]) -> bool:
+        n = str(g.get("name") or "")
+        if n.lower() in shared_names or _qwen4_shared_kind(n):
+            return True
+        if re.match(r"^trunk\d+", n, re.I):     # trunk40.gguf 等の trunk view (派生)
+            return True
+        return False
+    fam["gguf"] = [g for g in (fam.get("gguf") or []) if not _is_shared_or_derived(g)]
+    # packs/<family>-<quant> を家系エントリへ合流させる。
+    packs_dir = (sdd / "packs").resolve()
+    if packs_dir.is_dir():
+        prefix = _QWEN4_FAMILY + "-"
+        for m in list(models):
+            if m.get("source") != "strata-data":
+                continue
+            p = Path(str(m.get("path") or ""))
+            if p.parent != packs_dir or not p.name.startswith(prefix):
+                continue
+            # pack は家系の strata_packs として併記し、独立エントリから外す。
+            # 削除は家系エントリから (paths に pack を足す) — 家系の削除と一緒に消える。
+            fam.setdefault("strata_packs", []).append({
+                "name": p.name, "path": str(p), "size_bytes": m.get("size_bytes") or 0,
+                "gguf": m.get("gguf") or [], "mtime": m.get("mtime") or 0,
+            })
+            fam["paths"] = list(fam.get("paths") or []) + [str(p)]
+            fam["size_bytes"] = int(fam.get("size_bytes") or 0) + int(m.get("size_bytes") or 0)
+            # pack の参照 config / 稼働中も家系側へ寄せる (削除ガードのため)
+            for cfg in m.get("affected_configs") or []:
+                if cfg not in (fam.get("affected_configs") or []):
+                    fam.setdefault("affected_configs", []).append(cfg)
+            if m.get("running"):
+                fam["running"] = True
+            for u in m.get("used_by") or []:
+                if u not in (fam.get("used_by") or []):
+                    fam.setdefault("used_by", []).append(u)
+            models.remove(m)
 
 
 def scan_pack_dirs(droot: Path, *, skip_names: frozenset[str] = frozenset(),
@@ -349,21 +489,79 @@ def scan_pack_dirs(droot: Path, *, skip_names: frozenset[str] = frozenset(),
     return out
 
 
+def _bank_meta(sidecar: Path) -> dict[str, Any]:
+    """bank sidecar (<model>-ftw-banks[-tp{size}r{rank}]) の freetoken_weight.json を読む。
+    元 checkpoint (source_model_path) / TP ([rank, size]) / 記憶容量 (total_bytes) だけ —
+    読めなければ空 dict。"""
+    idx = sidecar / _BANK_INDEX
+    try:
+        doc = json.loads(idx.read_text("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    out: dict[str, Any] = {}
+    src = doc.get(_BANK_SOURCE_KEY)
+    if isinstance(src, str) and src.strip():
+        out["source"] = src.strip()
+    tp = doc.get(_BANK_TP_KEY)
+    if isinstance(tp, list) and len(tp) == 2 and all(isinstance(v, int) for v in tp):
+        out["tp"] = [int(tp[0]), int(tp[1])]
+    tot = doc.get("total_bytes")
+    if isinstance(tot, int) and tot > 0:
+        out["total_bytes"] = tot
+    return out
+
+
+def _bank_source_dir(sidecar: Path, meta: dict[str, Any]) -> str:
+    """sidecar が元にする checkpoint のパス。
+
+    freetoken_weight.json の source_model_path を最優先 (エンジンが実際に読んだ
+    パス = フォルダ名が <>--<> で無かったり FREETOKEN_BANKS_DIR で別置きでも
+    正しい)。読めなければフォルダ名の命名規則 (<model>-ftw-banks[-tp{size}r{rank}]、
+    freetoken engine.py の _disk_banks_dir) を逆算する。"""
+    src = str((meta or {}).get("source") or "").strip()
+    if src:
+        return src
+    return ""
+
+
+def _bank_dir_name(name: str) -> str:
+    """sidecar のフォルダ名から元モデルのフォルダ名を逆算する (無ければ "")。"""
+    base = _BANK_TP_SUFFIX_RE.sub("", name)
+    return _BANK_DIR_RE.sub("", base) if _BANK_DIR_RE.search(base) else ""
+
+
 def scan_data_models(models_root: Path, max_files: int = 400) -> list[dict[str, Any]]:
     """setup.sh / UI が <data>/models/<org>--<name> へ置いたモデルを一覧化する。
     scan_hf_cache と同じ形のレコード (snapshot はフォルダそのもの)。
     HF キャッシュ形式 (models--org--name、hf download CLI 等が置く) が混在して
-    いたら snapshots を同じ規則で解決する (重みは snapshots/<rev>/ の下)。"""
+    いたら snapshots を同じ規則で解決する (重みは snapshots/<rev>/ の下)。
+
+    置き場には hf 2.x の内部 (.locks / blobs / CACHEDIR.TAG) と、エンジンが
+    checkpoint の隣へ置く bank sidecar (<model>-ftw-banks*) も並ぶ。どちらも
+    モデルではないため、独立したエントリにはしない (2026-12-05 報告: .locks と
+    blobs が「モデル」として一覧に並び、bank sidecar が 32-64 GB のモデルに
+    混入していた)。sidecar は元モデルの bank として 1 本に合流させ、容量は
+    実体 (bank) を含めて数える。"""
     out: list[dict[str, Any]] = []
     if not models_root.is_dir():
         return out
+    banks: list[dict[str, Any]] = []
+    root_s = str(models_root)
     for d in models_root.iterdir():
         if not d.is_dir():
             continue
-        if d.name.startswith("models--"):
+        name = d.name
+        if name.startswith("models--"):
             m = _hf_repo_entry(d, max_files)
             if m is not None:
-                out.append({**m, "source": "data"})
+                out.append({**m, "source": "data", "banks": []})
+            continue
+        if name in _HF_INTERNAL_NAMES or name == _CACHEDIR_TAG:
+            continue                                   # hf の内部 / 目印はモデルではない
+        if _bank_dir_name(name):
+            banks.append(_bank_entry(d, name, models_root, max_files))
             continue
         has_weights, gguf, basalt, dir_weights = _weights_in(d, max_files)
         try:
@@ -374,9 +572,58 @@ def scan_data_models(models_root: Path, max_files: int = 400) -> list[dict[str, 
                     "revision": "", "has_weights": has_weights,
                     "gguf": group_gguf_splits(gguf), "dir_weights": dir_weights,
                     "basalt": basalt, "source": "data", "mtime": mtime,
-                    "size_bytes": dir_size(d)})
+                    "size_bytes": dir_size(d), "banks": []})
+    # sidecar を元モデルの「bank 付き」エントリへ合流させる。元が在らない sidecar
+    # (手前のモデルを消した後 etc) は単独エントリとして残す — bank だけ残って
+    # 容量が見えなくなるより、消せる形で見せる方が安全。
+    hosts = {str(m["snapshot"]): m for m in out}
+    for b in banks:
+        src = str(b.get("source_of") or "")
+        host = hosts.get(src)
+        if host is not None:
+            host["banks"].append(b)
+            host["size_bytes"] = int(host["size_bytes"]) + int(b["size_bytes"])
+            continue
+        # 置き場の外 (FREETOKEN_BANKS_DIR 等) を指す sidecar は、フォルダ名の
+        # 逆算先が同じ置き場ならそちらへ寄せる
+        guess = str(models_root / _bank_dir_name(str(b.get("name") or "")))
+        host = hosts.get(guess)
+        if host is not None:
+            host["banks"].append(b)
+            host["size_bytes"] = int(host["size_bytes"]) + int(b["size_bytes"])
+            continue
+        # 元モデルが置き場に無い (消した / 別置き) sidecar は単独エントリとして残す。
+        # repo_id は元 checkpoint のフォルダ名 (パスそのものでなく basename) から
+        # 決める — 置き場外を指していても <org>--<name> の形を崩さない。
+        orphan_name = (Path(src).name if src
+                       else _bank_dir_name(str(b.get("name") or "")))
+        out.append({"repo_id": orphan_name.replace("--", "/", 1),
+                    "snapshot": str(b["path"]), "revision": "",
+                    "has_weights": bool(b["has_weights"]), "gguf": b["gguf"],
+                    "dir_weights": bool(b["dir_weights"]), "basalt": b["basalt"],
+                    "source": "data", "mtime": b["mtime"],
+                    "size_bytes": b["size_bytes"], "banks": [],
+                    "bank_of": src or root_s})
     out.sort(key=lambda m: m["mtime"], reverse=True)
     return out
+
+
+def _bank_entry(d: Path, name: str, models_root: Path,
+                max_files: int) -> dict[str, Any]:
+    """bank sidecar 1 フォルダのメタデータ (scan_data_models が host エントリへ
+    合流させる。単独で一覧には出さない)。"""
+    meta = _bank_meta(d)
+    src = _bank_source_dir(d, meta) or str(models_root / _bank_dir_name(name))
+    has_weights, gguf, basalt, dir_weights = _weights_in(d, max_files)
+    try:
+        mtime = d.stat().st_mtime
+    except OSError:
+        mtime = 0
+    return {"path": str(d), "name": name, "source_of": src, "mtime": mtime,
+            "size_bytes": dir_size(d), "has_weights": has_weights,
+            "gguf": group_gguf_splits(gguf), "dir_weights": dir_weights,
+            "basalt": basalt, "tp": meta.get("tp") or [],
+            "total_bytes": meta.get("total_bytes") or 0}
 
 
 def _hf_repo_entry(d: Path, max_files: int = 400) -> dict[str, Any] | None:
@@ -432,6 +679,7 @@ def _hf_repo_entry(d: Path, max_files: int = 400) -> dict[str, Any] | None:
         "basalt": basalt,
         "size_bytes": dir_size(d),
         "mtime": snap_mtime(chosen),
+        "banks": [],
     }
 
 
@@ -693,20 +941,44 @@ def _path_matches(ref: str, entry_path: str) -> bool:
 
 
 def _repo_backends(m: dict[str, Any], catalogs: dict[str, list[dict[str, Any]]]) -> list[str]:
-    """repo エントリを読めるバックエンド (形の互換 + 対応モデル表への掲載)。"""
-    bids: list[str] = []
-    if m.get("basalt"):
-        bids.append("basalt")
-    if m.get("gguf"):
-        bids += ["llamacpp", "strata", "strata-fork"]
-    if m.get("has_weights"):
-        bids += ["vllm", "sglang", "freetoken", "freetoken-fork"]
+    """repo エントリが「対応している」バックエンド = 各バックエンドの対応モデル表
+    (clone 内 docs/models.md / 静的 model_list) に repo id が掲載されているもの。
+
+    「読める形式」と「モデル対応」は別 (2026-12-05 指摘): .gguf / safetensors を
+    読めるだけでは、そのエンジンがモデルのアーキテクチャを実際に積んでいるとは
+    言えない (例: Qwen4-35B-A3B は model_type qwen4_moe で、vLLM / SGLang /
+    llama.cpp の registry には qwen4exp しか無く、公式 FreeToken の known-good 表
+    にも無い)。よって here では形式から導かない — カタログ掲載が唯一の根拠。
+    形式情報は formats (GGUF / safetensors 等) に残す。"""
     repo = str(m.get("repo_id") or "").lower()
+    bids: list[str] = []
     for bid, entries in catalogs.items():
         if any(str(e.get("repo_id") or "").lower() == repo for e in entries):
-            if bid not in bids:
-                bids.append(bid)
+            bids.append(bid)
     return [b for b in BACKENDS if b in bids]   # BACKENDS の順で安定に
+
+
+def _annotate_gguf_refs(gguf: list[dict[str, Any]], snap: str,
+                        prefs: list[tuple[dict[str, Any], set[str]]]) -> None:
+    """GGUF 量子化グループに「その量子化を参照しているプロファイル」を付记する。
+
+    1 repo に全量子化が入る GGUF (unsloth 等) で、プロファイルが参照するのは
+    「その量子化のファイル」だけ。repo 丸ごとで照合すると全量子化のカードに参照
+    プロファイルが出てしまう (2026-12-06 報告)。各グループの実ファイルパス
+    (snap からの相対) を解決し、参照がそのグループに収まるプロファイルだけを
+    g["used_by"] として立てる。量子化が 1 つに絞れない (パス不明) 場合は付记しない。"""
+    snap_p = Path(snap)
+    for g in gguf:
+        gp = [str(p) for p in (g.get("paths") or []) if str(p)]
+        if not gp:
+            continue
+        abs_paths = [str(snap_p / rel) for rel in gp]
+        out: list[dict[str, Any]] = []
+        for p, refs in prefs:
+            if any(_path_matches(r, ep) for r in refs for ep in abs_paths):
+                out.append({"id": p.get("id"), "name": p.get("name") or "",
+                            "backend": p.get("backend") or ""})
+        g["used_by"] = out
 
 
 def _fmt_list(m: dict[str, Any]) -> list[str]:
@@ -717,6 +989,8 @@ def _fmt_list(m: dict[str, Any]) -> list[str]:
         fmt.append("Basalt pack")
     if m.get("has_weights"):
         fmt.append("safetensors 等")
+    if m.get("banks"):
+        fmt.append("FTW expert banks")
     return fmt
 
 
@@ -755,10 +1029,23 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
 
     def add_repo(m: dict[str, Any], source: str, owner: str = "") -> None:
         snap = str(m.get("snapshot") or "")
-        ub = used_by([snap])
+        # bank sidecar (<model>-ftw-banks*) は元モデルの派生物なので独立した
+        # エントリにせず、このエントリの banks として併記する (削除もここから)。
+        banks = [b for b in (m.get("banks") or []) if isinstance(b, dict)]
+        bank_paths = [str(b.get("path") or "") for b in banks if b.get("path")]
+        ub = used_by([snap, *bank_paths])
+        # 量子化ごとにサブフォルダが分かれる GGUF repo (unsloth 等) では、各量子化
+        # グループに「その量子化を参照しているプロファイル」を付记する (2026-12-06
+        # 報告)。UI は量子化カードで g.used_by を使い、repo 全体の used_by は
+        # 削除ガード (エントリ全体を参照プロファイルが掴んでいないか) に残す。
+        gguf_groups = [g for g in (m.get("gguf") or []) if isinstance(g, dict)]
+        if gguf_groups:
+            _annotate_gguf_refs(gguf_groups, snap, prefs)
         # HF キャッシュは repo ディレクトリ全体 (models--org--name) を削除単位にする。
         # snapshot だけ消すと実体の blobs が残って容量が解放されないため。
-        del_paths = ([str(Path(snap).parent.parent)] if source == "cache" else [snap])
+        # bank は checkpoint の隣 (別フォルダ) なので、モデルと一緒に消す対象に足す。
+        del_paths = ([str(Path(snap).parent.parent)] if source == "cache"
+                     else [snap, *bank_paths])
         models.append({
             "id": f"{source}:{m['repo_id']}" if source == "cache" else f"data:{snap}",
             "kind": "repo", "source": source, "owner": owner,
@@ -769,8 +1056,9 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
             "has_weights": bool(m.get("has_weights")),
             "gguf": m.get("gguf") or [], "basalt": m.get("basalt") or [],
             "formats": _fmt_list(m),
+            "banks": banks,
             "backends": _repo_backends(m, catalogs),
-            "used_by": ub, "running": running(ub, [snap]),
+            "used_by": ub, "running": running(ub, [snap, *bank_paths]),
             "note": "",
         })
 
@@ -834,6 +1122,13 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
                 "affected_configs": affected,
                 "note": ("参照している設定 JSON: " + ", ".join(affected)) if affected else "",
             })
+
+    # 4b) Qwen4-35B-A3B の家系フォルダと量子化ごとの pack を 1 エントリにまとめる。
+    #     setup.py の置き場 (qwen4_folder / gguf_pack_name) では models/<family> が
+    #     家系 (共通ファイル + 量子化ごとの shard1 / trunk view)、packs/<family>-<quant>
+    #     が量子化ごとの pack。同じモデルの別側面なので家系エントリへ合流させ、
+    #     共通ファイル (PLE / mmproj / expert-profile / mtp-rt) は shared として区分する。
+    _merge_qwen4_family(models, sdd)
 
     models.sort(key=lambda m: (-(m.get("mtime") or 0), m["name"]))
 
