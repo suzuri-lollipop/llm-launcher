@@ -542,7 +542,8 @@
    "gemma4",
    "flint",
    "ricursive",
-   "inkling2"
+   "inkling2",
+   "ernie55"
   ],
   "default": "auto",
   "help": "Reasoning parser that splits chain-of-thought into reasoning_content for OpenAI responses. 'auto' selects per model family (gpt-oss Harmony, <think> for qwen3/glm/minimax, <mm:think> for minimax-m3, A",
@@ -610,6 +611,12 @@
   "default": "bounded",
   "help": "DeepSeek-V4.1 Decoder SWA Bounded Replay. 'bounded' (default) runs the 20 decoder layers on each prompt's last 128 tokens with their sliding window truncated there, as in the tech report; 'exact' runs"
  },
+ "--swa-full-tokens-ratio": {
+  "aliases": [],
+  "default": 0.2,
+  "help": "Window/full token ratio sizing the SWA / DSV4 window-tier pool: the default window pool is max(working-set floor, ratio x full-pool tokens). Lower it to trade retained window-prefix capacity for VRAM ",
+  "type": "float"
+ },
  "--tensor-parallel-size": {
   "aliases": [
    "--tp-size"
@@ -643,7 +650,8 @@
    "muse_glimmer",
    "gpt_oss",
    "gpt-oss",
-   "inkling2"
+   "inkling2",
+   "ernie55"
   ],
   "default": "auto",
   "help": "Tool-call parser format for OpenAI-compatible tool responses.",

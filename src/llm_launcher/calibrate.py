@@ -154,8 +154,8 @@ FT_MICRO_GRID: list[tuple[str, list[str]]] = [
     ("FREETOKEN_HYBRID_OVERLAP", ["0"]),
     ("FREETOKEN_HYBRID_FETCH", ["lowest_id"]),
     ("FREETOKEN_PREFILL_FETCH_FRACTION", ["0.5"]),
-    # モデル固有のドラフトヘッド配線 (qwen4_exp 以外は no-op。drafter 側の変更なので
-    # greedy 出力は verify が保証し、変わるのは acceptance だけ)
+    # モデル固有のドラフトヘッド配線 (MTP 同梱家系 qwen4_exp / qwen4_moe 以外は no-op。
+    # drafter 側の変更なので greedy 出力は verify が保証し、変わるのは acceptance だけ)
     ("FREETOKEN_MTP_WIRING", ["norm_mix_fc"]),
 ]
 # 勝者モードで論理的に絶対に効かないノブだけスキップする (セル 1 本 = 起動 1 回の無駄防止)。

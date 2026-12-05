@@ -1184,8 +1184,8 @@ def guess_type(path: str) -> str:
 # ON/OFF が基本なので off/on の 2 値にする。
 
 THINKING_NAME_RE = re.compile(
-    r"qwen3|deepseek[-_]?r1|deepseek[-_]?v3|glm[-_]?4|inkling|gpt[-_]?oss", re.I)
-QWEN_THINKING_RE = re.compile(r"qwen3", re.I)
+    r"qwen[34]|deepseek[-_]?r1|deepseek[-_]?v3|glm[-_]?4|inkling|gpt[-_]?oss", re.I)
+QWEN_THINKING_RE = re.compile(r"qwen[34]", re.I)
 
 
 def argv_flag(argv: list[str], name: str) -> str:

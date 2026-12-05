@@ -87,6 +87,12 @@ def test_parse_real_fork_doc():
     assert "baidu/ERNIE-5.5-Flash-Preview-FP8" in repos
     assert {m["name"] for m in out
             if m["repo_id"].startswith("baidu/ERNIE")} == {"ERNIE-5.5-Flash-Preview"}
+    # Qwen4-35B-A3B (qwen4_moe): 本家 / RadixArk NVFP4 / unsloth GGUF の 3 配布
+    assert "Qwen/Qwen4-35B-A3B" in repos
+    assert "RadixArk/Qwen4-35B-A3B-NVFP4" in repos
+    assert "unsloth/Qwen4-35B-A3B-GGUF" in repos
+    assert {m["name"] for m in out
+            if m["repo_id"].startswith("RadixArk/Qwen4")} == {"Qwen4-35B-A3B"}
     # Image input 表の Family 行は混ざらない (その表に HF リンクはない)
     assert len(out) >= 10
 

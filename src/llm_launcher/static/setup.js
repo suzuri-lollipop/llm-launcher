@@ -1517,8 +1517,10 @@ function ggufTextBases(ggufList) {
 }
 
 /* freetoken-fork の選択モデル家系 (docs/models.md 表 = mdList が正)。
-   PLE は Qwen3.8-Flash-Next 系だけ / Inkling-2-Mini は K/V が L2・RMS 正規化済みで
-   int8 KV が fp8 より高精度 / ERNIE-5.5 は KV が bf16 固定・TP1 専用・投機デコード非対応。
+   PLE は Qwen4 家系 (Qwen3.8-Flash-Next = qwen4_exp・Qwen4-35B-A3B = qwen4_moe) が搭載 —
+   ただしテーブルサイズが違う (Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB) ので pleGiB で出力量を変える。
+   Inkling-2-Mini は K/V が L2・RMS 正規化済みで int8 KV が fp8 より高精度 /
+   ERNIE-5.5 は KV が bf16 固定・TP1 専用・投機デコード非対応。
    known=false (表に無い手入力 repo 等) のときは質問を絞らない (保守側 — PLE 搭載かも知れない)。 */
 function ftModelInfo(dlReq, job, mdList, modelPath, localList) {
   let repo = String((dlReq || {}).repo_id || (job || {}).repo_id || "");
@@ -1529,7 +1531,11 @@ function ftModelInfo(dlReq, job, mdList, modelPath, localList) {
   const ent = (mdList || []).find(m => m.repo_id === repo);
   const name = ent ? String(ent.name) : "";
   const src = name || repo;
-  return { name, repo, ple: /qwen3\.8-flash-next/i.test(src),
+  const qwen4 = /qwen4|qwen3\.8-flash/i.test(src);
+  // PLE テーブルの目安 (GiB): Qwen3.8-Flash-Next (47.7) / Qwen4-35B-A3B (19)。
+  // 判定出来なければ 0 (推奨の why に出さない — 家系不明の保守側)。
+  const pleGiB = /qwen4-35b/i.test(src) ? 19 : (qwen4 ? 48 : 0);
+  return { name, repo, ple: qwen4, pleGiB,
            inkling: /inkling/i.test(src), ernie: /ernie/i.test(src), known: !!ent };
 }
 
@@ -1640,7 +1646,8 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
            : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先` };
 
   /* エキスパート配置 / PLE 配置 (freetoken fork): エキスパートは auto = エンジン判定
-     (離散 GPU → offload、統合メモリ → fused) に任せるのを推奨。PLE テーブルは約 48GiB —
+     (離散 GPU → offload、統合メモリ → fused) に任せるのを推奨。PLE テーブルの目安は
+     model.pleGiB (Qwen3.8-Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB・判定出来れば) —
      RAM に余裕 (96GiB 以上) があれば pinned で取得を速く、無ければ既定の disk。
      VRAM 常駐は 1 枚あたり約 48GiB の空きが必要なので自動推奨しない (明示選択に任せる)。 */
   if (backend === "freetoken-fork") {
@@ -1649,9 +1656,10 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
     rec.moe = model && model.ernie
       ? { v: "offload", why: "ERNIE 5.5 のエキスパートは offload 専用 (RAMピン留め+VRAMキャッシュ) — VRAM常駐 (fused) は非対応・TP1専用" }
       : { v: "auto", why: "エンジン判定に任せる — 離散GPU→offload (RAM+VRAMキャッシュ)、統合メモリ (GB10)→VRAM常駐" };
+    const pleNote = model && model.pleGiB ? `約${model.pleGiB}GiB` : "約48GiB";
     rec.ple = (hw.ramGiB || 0) >= 96
-      ? { v: "pinned", why: `RAM ${Math.round(hw.ramGiB)}GB に余裕 — 約48GiBのテーブルをRAMへ一括ロードして取得を高速化` }
-      : { v: "disk", why: "エンジン既定 — 約48GiBのテーブルを必要時にチェックポイントから読み、RAM/VRAMを節約" };
+      ? { v: "pinned", why: `RAM ${Math.round(hw.ramGiB)}GB に余裕 — ${pleNote}のテーブルをRAMへ一括ロードして取得を高速化` }
+      : { v: "disk", why: `エンジン既定 — ${pleNote}のテーブルを必要時にチェックポイントから読み、RAM/VRAMを節約` };
   }
 
   /* Inkling-2-Mini: GGML カーネル (CUDA 既定 / Vulkan) と複数 GPU 方式 (TP / layer split)。
@@ -1805,7 +1813,7 @@ const RUNCFG = {
            hint: "MoEモデルのエキスパートの置き場所です。offload=RAMにピン留めし、よく使う分をVRAMキャッシュに置いて必要時に取得/計算 (VRAM節約) / VRAM常駐=全エキスパートをVRAMに読み込み (最速・十分なVRAMが必要) / auto=エンジンが判定 (離散GPU→offload、統合メモリGB10→VRAM常駐)。MoEモデルでのみ効果があります",
            opts: CF_MOE_FT, cur: v => v },
     ple: { key: "ple_backend", label: "PLE配置", short: "PLE",
-           hint: "PLE n-gramテーブルの置き場所です (Qwen3.8-Flash-Next系などのPLE搭載モデルのみ・テーブル約48GiB)。disk=必要時にチェックポイントから読む (既定・RAM/VRAM節約) / RAM=ピン留めRAMに一括ロード (取得が速い) / VRAM=VRAMに常駐 (最速・GPU1枚あたり約48GiBのVRAMを消費)。PLE非搭載モデルでは無視されます",
+           hint: "PLE n-gramテーブルの置き場所です (PLE搭載モデルのみ — Qwen3.8-Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB)。disk=必要時にチェックポイントから読む (既定・RAM/VRAM節約) / RAM=ピン留めRAMに一括ロード (取得が速い) / VRAM=VRAMに常駐 (最速・GPU1枚あたり約48GiBのVRAMを消費)。PLE非搭載モデルでは無視されます",
            opts: CF_PLE_FT, cur: v => v },
     kern: { key: "ggml_backend", label: "GGMLカーネル", short: "カーネル", envKey: "FREETOKEN_GGML_BACKEND",
             hint: "GGUF量子化重みの計算カーネルです (Inkling-2-Mini 向け)。CUDA=既定・高速 (デコードCUDA graph有効) / Vulkan=非NVIDIA GPU向け等。NVIDIAではデコードCUDA graphが無効になりCUDAより低速です (エンジンが memory_ratio を0.8に自動調整)。env FREETOKEN_GGML_BACKEND に書き込みます",

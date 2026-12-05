@@ -66,7 +66,9 @@ def gguf_sidecar_kind(path: str) -> str | None:
 
 def group_gguf_splits(gguf: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """スキャン済み GGUF 一覧 ({name, size}) の分割ファイルを 1 量子化にまとめる。
-    name は先頭パーツ (エンジンは先頭を渡せば兄弟を読む)、size は合算、parts は個数。"""
+    name は先頭パーツ (エンジンは先頭を渡せば兄弟を読む)、size は合算、parts は個数。
+    paths は分割実ファイルのリスト (snapshot からの相対 — 量子化単位の削除で消す対象)。
+    分割でないファイルは paths = [name] (1 ファイル) で同じ形に揃える。"""
     groups: dict[str, dict[str, Any]] = {}
     for g in gguf:
         m = _GGUF_SPLIT_RE.match(g["name"])
@@ -74,15 +76,18 @@ def group_gguf_splits(gguf: list[dict[str, Any]]) -> list[dict[str, Any]]:
         e = groups.get(key)
         if e is None:
             groups[key] = {"name": g["name"], "size": g["size"], "parts": 1,
-                           "_first": g["name"]}
+                           "_first": g["name"], "paths": [g["name"]]}
         else:
             e["size"] += g["size"]
             e["parts"] += 1
+            e["paths"].append(g["name"])
             if g["name"] < e["_first"]:
                 e["_first"] = g["name"]
     out = []
     for e in groups.values():
-        out.append({"name": e["_first"], "size": e["size"], "parts": e["parts"]})
+        e["paths"].sort()
+        out.append({"name": e["_first"], "size": e["size"], "parts": e["parts"],
+                    "paths": e["paths"]})
     out.sort(key=lambda g: g["name"])
     return out
 
@@ -330,7 +335,7 @@ def scan_pack_dirs(droot: Path, *, skip_names: frozenset[str] = frozenset(),
             except OSError:
                 mtime = 0
             out.append({"path": str(d), "name": str(d.relative_to(droot)),
-                        "has_weights": True, "gguf": gguf,
+                        "has_weights": True, "gguf": group_gguf_splits(gguf),
                         "size_bytes": dir_size(d), "mtime": mtime})
             return                      # モデル単位の中 (pack メタデータ等) は辿らない
         if depth >= max_depth:
@@ -921,10 +926,109 @@ def allowed_delete_roots(root: Path) -> list[Path]:
     return out
 
 
+# GGUF repo は全量子化が 1 repo に入る (safetensors 配布と違う) ので、棚卸し
+# エントリは repo / ディレクトリ単位。量子化単位の削除はエントリの gguf 一覧から
+# 選択グループの実ファイルを解決して消す (split は兄弟、unsloth は .gguf_file)。
+
+
+def _gguf_variants(s: str) -> set[str]:
+    """GGUF パスの .gguf / .gguf_file 表記ゆれ (unsloth の symlink エイリアス対策)。"""
+    s = str(s or "").strip().lstrip("/")
+    out = {s}
+    if s.endswith(".gguf"):
+        out.add(s[:-len(".gguf")] + ".gguf_file")
+    elif s.endswith(".gguf_file"):
+        out.add(s[:-len(".gguf_file")] + ".gguf")
+    return out
+
+
+def gguf_delete_targets(ent: dict[str, Any], file_name: str) -> list[Path]:
+    """棚卸しエントリ + GGUF ファイル名 → 量子化単位の削除対象パス (未解決)。
+
+    選択グループの実ファイルをエントリの場所 (snapshot / モデルディレクトリ)
+    からの相対で解決する。split は兄弟の全実ファイル、unsloth の .gguf_file と
+    .gguf symlink エイリアスもまとめて対象にする。未知のファイル名は ModelError。
+    置き場ルート外は拒否しない (delete_entry の allowed_delete_roots に任せる)。"""
+    want = str(file_name or "").strip().lstrip("/")
+    if not want:
+        raise ModelError(400, "削除する GGUF ファイルを指定してください")
+    snap = str(ent.get("path") or "")
+    if not snap:
+        raise ModelError(404, "エントリの場所を解決できません (再スキャンしてください)")
+    want_variants = _gguf_variants(want)
+    for g in ent.get("gguf") or []:
+        name = str(g.get("name") or "")
+        paths = [str(p) for p in (g.get("paths") or []) if str(p)] or [name]
+        group_names = {name, *paths}
+        if not any(v in group_names for v in want_variants):
+            continue
+        out: list[Path] = []
+        seen: set[Path] = set()
+        for p in paths:
+            rp = Path(snap) / p
+            if rp not in seen:
+                seen.add(rp)
+                out.append(rp)
+            # unsloth: .gguf symlink と実体 .gguf_file は pair で消す
+            if rp.suffix == ".gguf":
+                sib = rp.with_suffix(".gguf_file")
+                if sib not in seen and sib.is_file():
+                    seen.add(sib)
+                    out.append(sib)
+            elif rp.suffix == ".gguf_file":
+                sib = rp.with_suffix(".gguf")
+                if sib not in seen and (sib.is_symlink() or sib.is_file()):
+                    seen.add(sib)
+                    out.append(sib)
+        return out
+    raise ModelError(404, f"その GGUF ファイルはこのエントリに見つかりません: {want}")
+
+
+def _prune_cache_blobs(repo_dir: Path) -> int:
+    """HF キャッシュ repo の参照なし blob を消して解放バイト数を返す。
+    snapshots の symlink が指さない blob (= 量子化単位削除で孤立した実体) を
+    消す。残り snapshot が指す blob は触らない。"""
+    blobs = repo_dir / "blobs"
+    if not blobs.is_dir():
+        return 0
+    keep: set[Path] = set()
+    snaps = repo_dir / "snapshots"
+    if snaps.is_dir():
+        try:
+            for f in snaps.rglob("*"):
+                try:
+                    if f.is_symlink():
+                        keep.add(f.resolve())
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    freed = 0
+    try:
+        for f in sorted(blobs.iterdir()):
+            try:
+                if not f.is_file():
+                    continue
+                if f.resolve() in keep:
+                    continue
+                freed += f.stat().st_size
+                f.unlink()
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return freed
+
+
 def delete_entry(root: Path, entry_id: str, *, force: bool,
                  profiles: list[dict[str, Any]], sessions: list[dict[str, Any]],
-                 busy_dirs: list[str] | None = None) -> dict[str, Any]:
+                 busy_dirs: list[str] | None = None,
+                 file: str = "") -> dict[str, Any]:
     """棚卸しエントリを ID で解決して削除する。
+
+    file (GGUF 量子化) を渡すとエントリ全体ではなくその量子化のファイルだけ消す
+    (GGUF repo は全量子化が 1 repo に入るため)。HF キャッシュでは孤立した blob も
+    掃除して実際に容量を解放する。
 
     ガード: 稼働中サーバーが参照 → 409 / プロファイルが参照 (force 無し) → 409 /
     ダウンロード中の保存先 → 409 / 置き場ルートより上 or 未知 ID → 拒否。
@@ -933,7 +1037,16 @@ def delete_entry(root: Path, entry_id: str, *, force: bool,
     ent = next((m for m in inv["models"] if m["id"] == entry_id), None)
     if ent is None:
         raise ModelError(404, "モデルエントリが見つかりません (再スキャンしてください)")
-    paths = [str(p) for p in ent.get("paths") or []]
+    # file が指定されたら量子化単位、空ならエントリ全体。空白だけの file は
+    # 「指定したが中身がない」= 不正入力 (400)。エントリ全体削除と取り違えない。
+    file_raw = str(file or "")
+    file = file_raw.strip()
+    if file:
+        targets = gguf_delete_targets(ent, file)
+    elif file_raw and not file:
+        raise ModelError(400, "削除する GGUF ファイルを指定してください")
+    else:
+        targets = [Path(str(p)) for p in ent.get("paths") or []]
     if ent.get("running"):
         raise ModelError(409, "稼働中のサーバーが参照しているため削除できません。"
                               "サーバーを停止してから削除してください")
@@ -941,31 +1054,44 @@ def delete_entry(root: Path, entry_id: str, *, force: bool,
         names = ", ".join(u["name"] or u["id"] for u in ent["used_by"])
         raise ModelError(409, f"プロファイルが参照しています: {names}。"
                               "削除すると起動できなくなります — 続行するには force が必要です")
+    paths = [str(p) for p in targets]
     for bd in busy_dirs or []:
         if bd and any(_path_matches(str(bd), p) or _path_matches(p, str(bd)) for p in paths):
             raise ModelError(409, "ダウンロードが進行中のフォルダは削除できません")
     allowed = allowed_delete_roots(root)
-    resolved: list[Path] = []
     for p in paths:
         rp = Path(p).resolve()
         if rp in allowed or not any(a in rp.parents for a in allowed):
             raise ModelError(400, f"削除できないパスです: {p}")
-        resolved.append(rp)
     freed = 0
     deleted: list[str] = []
-    for rp in resolved:
+    for p in targets:
+        rp = Path(p).resolve()
         try:
-            if rp.is_dir():
+            if p.is_symlink():
+                # HF キャッシュ snapshot / unsloth の .gguf alias: リンクだけ外す
+                # (実体 blob / .gguf_file は上で対象に含む or 後で prune する)
+                p.unlink()
+                deleted.append(str(p))
+            elif rp.is_dir():
                 # 実際に解放されるのはローカル実体だけ (Xet 共有 blob は repo 外)
                 freed += dir_size(rp, local_only=True)
                 shutil.rmtree(rp)
+                deleted.append(str(rp))
             elif rp.is_file():
                 freed += rp.stat().st_size
                 rp.unlink()
+                deleted.append(str(rp))
             else:
                 continue    # 既に無い (再スキャンまでの間に消えた) はスキップ
-            deleted.append(str(rp))
         except OSError as e:
-            raise ModelError(500, f"削除に失敗しました: {rp} ({e})")
+            raise ModelError(500, f"削除に失敗しました: {p} ({e})")
+    # HF キャッシュの量子化単位削除: 孤立した blob を掃除して容量を解放する
+    # (ent["paths"] は repo ディレクトリ models--org--name そのもの)
+    if file and ent.get("source") == "cache" and ent.get("paths"):
+        try:
+            freed += _prune_cache_blobs(Path(str(ent["paths"][0])))
+        except (OSError, IndexError):
+            pass
     return {"ok": True, "freed_bytes": freed, "deleted": deleted,
             "note": ent.get("note") or ""}
