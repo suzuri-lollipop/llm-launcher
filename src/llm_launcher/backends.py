@@ -730,18 +730,45 @@ def build_basalt() -> dict[str, Any]:
         # section 省略だと既定の model に暗黙で入るため明示する
         F("--max-context", "コンテキスト長 (トークン)", section="model", placeholder="空=モデル既定 (8192)",
           ftype="int",
-          help="プロンプト+生成で共有する長さ。--parallel N と併用すると N 分割され、"
-               "slot-full-context で各スロットに全長を与える。設定 JSON の models に書かれる"),
+          help="プロンプト+生成で 1 スロットが使う長さ。並列 (max-running) はこの長さを分割しない — "
+               "KV はプールから各スロットへ必要量だけ配られる。設定 JSON の models に書かれる"),
         F("--kv", "KV キャッシュ形式", section="model", placeholder="空=モデル既定 (fp16)",
-          choices=["fp16", "int8", "q4_0", "k8v4"],
-          help="fp16=品質優先 / int8=VRAM 半減 / q4_0・k8v4=さらに圧縮。設定 JSON の models に書かれる"),
-        F("--gpu", "GPU 指定", section="parallel", placeholder="0 / 0,1 / auto",
-          help="nvidia-smi の番号。先頭がメインで残りはエンジンが役割を分担。auto = 全 Blackwell カード"),
-        F("--parallel", "並列スロット数 (1-8)", section="parallel", ftype="int", placeholder="空=1",
-          help="N リクエストを同時処理 (超過は到着順に待機)。--max-context は N 分割 "
-               "(slot-full-context で各スロットに全長。KV cache は expert cache から出る)"),
-        F("--slot-full-context", "各スロットに full context", section="parallel", default_on=False,
-          help="--parallel と併用。全スロットに --max-context 全体を与える (KV cache は N 倍)"),
+          choices=["fp16", "int8", "fp8", "nvfp4", "k8v5", "q4_0", "k8v4"],
+          help="家系で受け入れ値が違う (設定 JSON の models に書かれ、不正値は起動を拒否される): "
+               "Qwen3.8-Flash-Next / Qwen4-35B = fp16,int8,q4_0,nvfp4,k8v4,k8v5 / "
+               "Qwen3.8-27B・Qwen3.6-35B = fp16,int8,nvfp4,k8v5 / Hy4-flash・Gemma 4 = fp16,fp8 / "
+               "DeepSeek-V4.1・ERNIE 5.5 = fp8,fp16 / Inkling-2-Mini = fp16,fp8,int8,nvfp4"),
+        F("--ple-io", "PLE テーブル読み出し (n-gram / Engram)", section="model", default_on=False,
+          choices=["direct", "ram"],
+          help="direct=既定。pack を 4 KiB ランダム読みで行単位に読む (RAM 不要) / ram=起動時に表ごと RAM へ取り込み、"
+               "行取得を RAM 読み速さにする (Hy4-flash は約59GiB 必要。256K 級の長プロンプトで direct は SSD 待ちになり、"
+               "--stall-seconds 既定60秒の stall 停止を招く)。PLE 非搭載の家系はエンジンが起動を拒否する "
+               "(Inkling-2-Mini / Gemma 4 / ERNIE 5.5 / Qwen3.8-27B / Qwen3.6 / GLM)。設定 JSON の engine にはいる"),
+        F("--stall-seconds", "無進捗でエンジンを停止する秒", section="sched", default_on=False,
+          ftype="int", placeholder="空=既定 (60。0=停止しない)",
+          help="1 リクエストの heartbeat (トークン / プロンプトチャンク / verify ウィンドウ) がこの秒止まると"
+               "エンジンを止めてサーバーが起動し直す。SSD からエキスパート / PLE 表を読む pack は 1 層が既定の"
+               " 60 秒を超えて読めるため、長いプロンプトで止まるなら上げる (上流 docs/configuration の "
+               "stall-seconds)。設定 JSON の engine にはいる"),
+        F("--gpu", "GPU 指定", section="parallel", placeholder="0 / 0,1 / all",
+          help="nvidia-smi の番号。先頭がメイン。all = 全 Blackwell カード。"
+               "2 枚以上を指すときは gpu-mode が必須 (auto は v0.7.0 で拒否される)"),
+        F("--gpu-mode", "複数 GPU の共有方式", section="parallel", ftype="select",
+          choices=["peer", "split", "tensor"],
+          help="2 枚以上を gpu で指すとき必須: peer=メインが全層を実行+他カードが補助 / split=層を分割 / "
+               "tensor=1 GPU 1 レプリカ (現行モデルは未実装が多い)。1 枚のときは書けない。"
+               "pool はエンジンが受け付けない方式名なので出さない"),
+        F("--max-running", "並列スロット数 (1-64)", section="parallel", ftype="int", placeholder="空=モデル最大 (64)",
+          help="同時実行リクエスト数の上限 (1..64。超過は到着順に待機)。KV は全員で共有プールから配られる — "
+               "増やしても総 KV は増えない"),
+        # --kv-pool は意図的に項目化しない (v0.7.0 で --slot-full-context の代替)。
+        # 上流既定の ON が、一覧の全モデルが受け付ける唯一の値だから:
+        #   - Hy4-flash / DeepSeek-V4.1-Flash は off を起動時に拒否する
+        #     ("caches always back from each card's KV pool")
+        #   - off は --max-running 2 以上が必須 (1 スロットでは拒否)
+        # 編集画面の OFF チェック 1 個が「no model passed its checks」で起動不能に
+        # なるため、生成 JSON には書かない (手書き basalt_config.json で使う運用は
+        # そのまま可能 — 生成物を指さない config は触らない)。
         F("--lazy", "遅延ロード (初回リクエストで起動)", section="sched", default_on=False,
           help="API は未ロードで待ち受け、最初のリクエストでロード (sidecar ビジョンは降ろす)"),
         F("--idle-unload", "アイドル自動アンロード秒", section="sched", ftype="float",
@@ -825,10 +852,10 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
     "maya": {"config", "gpu", "gpus", "parallel", "vram_reserve_mib", "calibrate",
              "backend", "env"},
     # Basalt: 正解を basalt_config.json (config) が既に持っている項目 / 空なら上流既定に任せる項目は既定 OFF
-    "basalt": {"config", "alias", "gpu", "tokenizer", "parallel", "idle_unload",
+    "basalt": {"config", "alias", "gpu", "gpu_mode", "tokenizer", "max_running", "idle_unload",
                "idle_sleep", "min_free_vram_mib", "max_payload_mib", "allowed_host",
                "cors_origin", "image_url_host", "image_dir", "script",
-               "max_context", "kv"},
+               "max_context", "kv", "ple_io"},
 }
 
 # 常に送信する (無効化できない) 項目
@@ -995,11 +1022,16 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "repo": "https://github.com/jesdga95/basalt",
         "module_path": "module/basalt", "kind": "python",
         "desc": "Strata 系フォークの Blackwell (sm_120) 向け MoE ローカル推論エンジン"
-                " (Qwen3.8-Flash-Next / DeepSeek-V4.1-Flash、OpenAI/Anthropic 互換)。"
+                " (Qwen3.8-Flash-Next / DeepSeek-V4.1-Flash / Qwen4-35B-A3B / Qwen3.8-27B /"
+                " Qwen3.6-35B-A3B / Hy4-flash / Inkling-2-Mini / ERNIE-5.5-Flash / Gemma-4 /"
+                " GLM-5.3-Flash 等、"
+                "OpenAI/Anthropic 互換)。"
                 "入口は cmake ビルドした bin/basalt の serve サブコマンドで、ラッパが "
                 "module/basalt/.venv (無ければ python3) で serve/server.py を起動する。"
                 "初回は セットアップタブ (📦) か module/basalt で "
-                "cmake -B build && cmake --build build -j + pip install -r requirements.txt を実行する。",
+                "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=all "
+                "&& cmake --build build -j + pip install -r requirements.txt を実行する "
+                "(-DBASALT_MODELS は必須: Basalt 0.6.0 #731)。",
         # bin/basalt serve が --engine-bin 自身を付けて python サーバーを exec する
         "default_command": "{llama_server} serve",
         # serve はリポジトリ直下のパッケージ (未 install) → submodule を cwd にして実 import して判定。
@@ -1011,7 +1043,7 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "build_candidates": ["module/basalt/bin/basalt"],
         # セットアップ ② / 初回ウィザードの「対応モデル一覧」。docs/models/index.md の表は
         # 先頭列が "Packs" でモデル名にならない (parse_supported_models が拾う形ではない) ため、
-        # 公式の 2 リポジトリを明示する。pack は .basalt ファイル / 量子化違いも同 repo 内。
+        # 公式の HF リポジトリを明示する。pack は .basalt ファイル / 量子化違いも同 repo 内。
         # include = 既定で落とすファイル (repo 全体は 1 TB / 57 files なので pack 1 個に絞る)
         "model_list": [
             {"name": "Qwen3.8-Flash-Next (NVFP4-DQ6_K pack)",
@@ -1020,6 +1052,33 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
             {"name": "DeepSeek-V4.1-Flash (UD-IQ1_M pack)",
              "repo_id": "jesdga/DeepSeek-V4.1-Flash-1017-Basalt",
              "include": ["DeepSeek-V4.1-Flash-1017-UD-IQ1_M.basalt"]},
+            {"name": "Qwen4-35B-A3B (NVFP4 pack)",
+             "repo_id": "jesdga/Qwen4-35B-A3B-Basalt",
+             "include": ["Qwen4-35B-A3B-NVFP4.basalt"]},
+            {"name": "Qwen3.8-27B (QUASAR-NVFP4 pack)",
+             "repo_id": "jesdga/Qwen3.8-27B-Basalt",
+             "include": ["Qwen3.8-27B-QUASAR-NVFP4.basalt"]},
+            {"name": "Qwen3.6-35B-A3B (NVFP4 pack)",
+             "repo_id": "jesdga/Qwen3.6-35B-A3B-Basalt",
+             "include": ["Qwen3.6-35B-A3B-NVFP4.basalt"]},
+            {"name": "Hy4-flash (NVFP4 pack)",
+             "repo_id": "jesdga/Hy4-flash-Basalt",
+             "include": ["Hy4-flash-NVFP4.basalt"]},
+            {"name": "Inkling-2-Mini (NVFP4-MX8 pack)",
+             "repo_id": "jesdga/Inkling-2-Mini-Basalt",
+             "include": ["Inkling-2-Mini-NVFP4-MX8.basalt"]},
+            {"name": "ERNIE-5.5-Flash-Preview (MXFP4 pack)",
+             "repo_id": "florian862-art/ERNIE-5.5-Flash-Preview-Basalt",
+             "include": ["ERNIE-5.5-Flash-Preview-MXFP4.basalt"]},
+            {"name": "Gemma-4-26B-A4B (NVFP4-F8 pack)",
+             "repo_id": "jesdga/Gemma-4-Basalt",
+             "include": ["Gemma-4-26B-A4B-it-NVFP4-F8.basalt"]},
+            {"name": "Gemma-4-31B (NVFP4-F8 pack)",
+             "repo_id": "jesdga/Gemma-4-Basalt",
+             "include": ["Gemma-4-31B-it-NVFP4-F8.basalt"]},
+            {"name": "Gemma-4-12B (F8 pack)",
+             "repo_id": "jesdga/Gemma-4-Basalt",
+             "include": ["Gemma-4-12B-it-F8.basalt"]},
         ],
     },
 }
@@ -1330,11 +1389,15 @@ _BASALT_SERVER_KEYS = frozenset({
     "mock_engine", "tokenizer", "debug", "request_lines",
 })
 _BASALT_MODEL_KEYS = frozenset({
-    "alias", "gpu", "vision", "parallel", "slot_full_context", "idle_sleep",
+    "alias", "gpu", "gpu_mode", "vision", "max_running", "idle_sleep",
     "idle_unload", "min_free_vram_mib", "fit_max_tokens", "max_context", "kv",
 })
-_BASALT_INT_KEYS = frozenset({"parallel", "min_free_vram_mib", "max_payload_mib",
-                              "max_context"})
+# 純正パーサが "engine" にしか許さないエンジンフラグ (serve/config.py load_config_file:
+# サーバー / モデル項目を engine に書く方向和逆方向ともに拒否される。--ple-io /
+# --stall-seconds はサーバー CLI に無い純エンジンフラグなので engine に焼く)。
+_BASALT_ENGINE_KEYS = frozenset({"ple_io", "stall_seconds"})
+_BASALT_INT_KEYS = frozenset({"max_running", "min_free_vram_mib", "max_payload_mib",
+                              "max_context", "stall_seconds"})
 _BASALT_FLOAT_KEYS = frozenset({"idle_unload", "idle_sleep"})
 _BASALT_LIST_KEYS = frozenset({"allowed_host", "cors_origin", "image_url_host", "image_dir"})
 _BASALT_PATH_KEYS = frozenset({"model", "tokenizer", "image_dir"})
@@ -1343,7 +1406,7 @@ _BASALT_PATH_KEYS = frozenset({"model", "tokenizer", "image_dir"})
 # 正表由来の既定は上流と同じ値なので書かない。
 _BASALT_ADOPT_DEFAULTS = frozenset({"vision"})
 # --config があるときに CLI から送らないモデル項目 (JSON の models / engine が正)
-_BASALT_CONFIG_DRIVEN_SKIP = frozenset({"model"}) | _BASALT_MODEL_KEYS
+_BASALT_CONFIG_DRIVEN_SKIP = frozenset({"model"}) | _BASALT_MODEL_KEYS | _BASALT_ENGINE_KEYS
 
 
 def _basalt_abs(value: str, root: Path) -> str:
@@ -1352,6 +1415,37 @@ def _basalt_abs(value: str, root: Path) -> str:
     if not p:
         return ""
     return p if os.path.isabs(p) else str((root / p).resolve())
+
+
+def basalt_legacy_values(values: dict[str, Any] | None) -> dict[str, Any]:
+    """v0.6 以前のキー名を v0.7.0 の現行キーへ寄せる (コピーを返す)。
+
+    並列 = --parallel は v0.7.0 で --max-running になった。古いプロファイル /
+    古いウィザード回答の値を黙って捨てず、現行のキーとして読めるようにする
+    (ウィザードが書いた parallel="4" が config に届かない事故の対策)。
+    --slot-full-context (= --kv-pool の反転) は現行で項目化していないため、
+    古い値は変換せず落とす。ここで作った kv_pool が設定 JSON 経由で
+    --kv-pool off になると Hy4-flash / DeepSeek-V4.1-Flash の起動が止まる
+    (2026-12-07 実測: 「no model passed its checks」で exit 2)。
+    """
+    out = dict(values or {})
+    if "parallel" in out and "max_running" not in out:
+        out["max_running"] = out.pop("parallel")
+    elif "parallel" in out:
+        out.pop("parallel")
+    out.pop("slot_full_context", None)
+    # kv_pool は生成 JSON に絶対に書かない値 (--kv-pool off を拒否する家系がある)
+    out.pop("kv_pool", None)
+    return out
+
+
+def _basalt_gpu_card_count(gpu: str) -> int:
+    """gpu の指定が指すカード枚数。all / 空は不明 (0 を返す — 呼び出し側で
+    「2 枚以上と確定できない」扱いにする)。"""
+    g = (gpu or "").strip().lower()
+    if not g or g == "all":
+        return 0
+    return len([x for x in g.split(",") if x.strip()])
 
 
 def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
@@ -1364,7 +1458,7 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
     モデル未設定 (mock 用のダミーも無い) は ValueError — 中身の無い JSON を作らない。
     """
     backend = BACKENDS["basalt"]
-    values: dict[str, Any] = profile.get("values") or {}
+    values: dict[str, Any] = basalt_legacy_values(profile.get("values"))
     on = profile.get("on")
     if not isinstance(on, dict):
         on = None
@@ -1375,12 +1469,30 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
 
     cfg: dict[str, Any] = {"version": 2, "models": [], "server": {}}
 
-    def enabled(f: dict[str, Any]) -> tuple[bool, str]:
+    def enabled(f: dict[str, Any]) -> tuple[bool, Any]:
         """(この項目を JSON に書くか, 書く値)。値が空でもフォーム既定 (vision=dynamic など) を採用する。"""
         key = f["key"]
         if f["type"] == "bool":
-            # チェックボックスの表現 ("on" / "1" / "true" など) を render_argv と同じ規則で判定
-            return (str(values.get(key) or "").strip().lower() in TRUTHY, "true")
+            # チェックボックスはエディタが Python の True/False をそのまま保存する
+            # (collectDraft の el.checked)。False (明示 OFF) は Basalt の
+            # BooleanOptionalAction では --no-<name> になるため JSON の false を書く。
+            # 現行の bool 項目 (--lazy / --open / --debug / --request-lines /
+            # --image-remote-only / --mock-engine / --fit-max-tokens) は全て store_true
+            # なので false は「フラグなし」に化けて無害。項目を追加するとき、相手が
+            # BooleanOptionalAction なら false を書く前に拒否されないか確認すること
+            # (--kv-pool はそれで Hy4-flash の起動が止まった)。値が無い (未設定) ときだけ
+            # 書かない (上流既定に任せる)。
+            if key not in values:
+                return (False, None)
+            val = values.get(key)
+            if isinstance(val, bool):
+                return (True, val)
+            sval = str(val or "").strip().lower()
+            if sval in TRUTHY:
+                return (True, True)
+            if sval in ("0", "false", "off", "no", "いいえ"):
+                return (True, False)
+            return (False, None)
         if on is not None and not f.get("required"):
             if not bool(on.get(key, f.get("default_on", True))):
                 return (False, "")
@@ -1399,7 +1511,10 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
             continue
         name = key.replace("_", "-")
         if f["type"] == "bool":
-            (cfg["server"] if key in _BASALT_SERVER_KEYS else entry)[name] = True
+            # raw は enabled() が返した実際の真偽値 (True/False)。BooleanOptionalAction
+            # は false で --no-<name>、store_true (--lazy 等) は false でフラグなしになる
+            # (option_words config.py:136-139)。現行の bool 項目は全て store_true。
+            (cfg["server"] if key in _BASALT_SERVER_KEYS else entry)[name] = raw
             continue
         if key in _BASALT_INT_KEYS:
             try:
@@ -1417,11 +1532,23 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
             val = _basalt_abs(raw, root)
         else:
             val = raw
-        target = cfg["server"] if key in _BASALT_SERVER_KEYS else entry
+        # gpu "auto" は v0.7.0 のエンジン (parse_gpu_spec) が拒否する。番号 / 一覧 / all だけが
+        # 有効なので、auto は「未設定 = GPU 0 単独」と同じく JSON に書かない (空 = 既定)。
+        if key == "gpu" and raw.lower() == "auto":
+            continue
+        # gpu-mode は gpu が指すカード枚数で決まる (エンジンは 1 枚 + mode を拒否し、
+        # 2 枚以上 + mode 無しも拒否する)。1 枚と確定できるなら mode を書かない。
+        # all / 空 (枚数不明) はモードを焼く (2 枚以上の可能性が高い)。
+        if key == "gpu_mode" and _basalt_gpu_card_count(str(values.get("gpu") or "")) == 1:
+            continue
+        target = (cfg.setdefault("engine", {}) if key in _BASALT_ENGINE_KEYS
+                  else cfg["server"] if key in _BASALT_SERVER_KEYS else entry)
         target[name] = val
     cfg["models"].append(entry)
-    if not cfg["server"]:
-        cfg.pop("server")
+    if not cfg.get("server"):
+        cfg.pop("server", None)
+    if not cfg.get("engine"):
+        cfg.pop("engine", None)
     return cfg
 
 
@@ -1476,6 +1603,13 @@ def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str
         for field in ([] if profile.get("custom_only") else backend.get("fields", [])):
             key = field["key"]
             if cfg_active and key in _BASALT_CONFIG_DRIVEN_SKIP:
+                continue
+            # --ple-io / --stall-seconds は純エンジンフラグで serve CLI に無い (delivery
+            # 経路は config JSON の engine セクションだけ)。--config が無い運用 (モデル
+            # 未設定の mock / 編集画面で JSON を解除した状態) で送ると serve の argparse が
+            # unrecognized で exit 2 になる (2026-12-07)。値はプロファイルに残る。
+            if (backend.get("id") == "basalt" and not cfg_active
+                    and key in _BASALT_ENGINE_KEYS):
                 continue
             # 送信 ON/OFF: on dict が明示されたプロファイルのみ尊重 (無い=旧来動作=値があれば送信)
             if on is not None and field["type"] != "bool" and not field.get("required"):

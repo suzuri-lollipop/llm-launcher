@@ -477,25 +477,35 @@ def test_build_argv_against_real_submodule():
         with pytest.raises(ValueError):
             strata_setup.build_argv(mod, {"family": "qwen36",
                                           "model": next(iter(q36["models"])), "context": 524288})
-    # 0.2.19+ の独自エンジン家系: Hy4-Flash (単一 GPU・8K-128K) / Inkling-2-Mini
-    # (1M まで・NVIDIA 2 枚 EP)。コンテキスト / 推奨は strata_control の家系定義そのまま
+    # 0.2.19+ の独自エンジン家系: Hy4-Flash (8K-128K・.strata は expert-parallel /
+    # layer-split・GGUF は 1 枚) / Inkling-2-Mini (1M まで・NVIDIA 2〜4 枚 EP)。
+    # コンテキスト / 推奨は strata_control の家系定義そのまま
     fams = opts.get("families") or {}
     hy4 = fams.get("hy4-flash") or {}
     if hy4:
         assert hy4.get("arch") == "hy4flash"
-        assert hy4.get("multi_gpu") is False
+        # .strata ビルドは 0.2.19+ で expert-parallel / layer-split (_multi_gpu_cards +
+        # hy4_fit.should_layer_split) が通る → 家系既定 multi_gpu。GGUF は build 別で False
+        assert hy4.get("multi_gpu") is True
         assert hy4.get("contexts") == [8192, 32768, 65536, 131072]
         assert hy4.get("tag") == "hy4-flash-"
         for m, d in hy4["models"].items():
             assert d.get("rec_context") == 131072, m
             assert d.get("vision") is True, m
-            assert d.get("download_gb") and d["download_gb"] > 60, m   # build + Engram + Vision
+            assert d.get("download_gb") and d["download_gb"] > 60, m   # build + Engram + Vision (GGUF も shard + mmproj)
+            if str(d.get("format") or "") == "gguf":
+                assert d.get("multi_gpu") is False, m       # Hy4-Flash GGUF は 1 枚だけ
+                assert d.get("contexts") == [8192, 16384, 32768, 65536, 131072], m
         argv, cfg = strata_setup.build_argv(mod, {"family": "hy4-flash", "model": "SQ-64",
                                                   "context": 131072, "vision": "no"})
         assert argv[:4] == ["setup.py", "--family", "hy4-flash", "--model"]
         assert cfg == "strata-hy4-flash-sq-64.json"
         with pytest.raises(ValueError):
             strata_setup.build_argv(mod, {"family": "hy4-flash", "model": "SQ-64", "context": 262144})
+        # GGUF ビルドも build_argv を通る (hy4_gguf のファイル名解決 + download_gb)
+        argv, cfg = strata_setup.build_argv(mod, {"family": "hy4-flash", "model": "Q4_K_M_MTP_Q8_0",
+                                                  "context": 131072})
+        assert cfg == "strata-hy4-flash-q4_k_m_mtp_q8_0.json"
     ink = fams.get("inkling-2-mini") or {}
     if ink:
         assert ink.get("arch") == "inkling2_loop"
@@ -507,7 +517,7 @@ def test_build_argv_against_real_submodule():
         assert "UD-Q4_K_XL" in ink["models"]
         for m, d in ink["models"].items():
             assert d.get("vision") is True, m
-            assert d.get("rec_context") == 32768, m
+            assert d.get("rec_context") == 131072, m   # 純正の既定 (inkling_family.DEFAULT_CONTEXT)
             assert d.get("download_gb") and d["download_gb"] > 0, m
         argv, cfg = strata_setup.build_argv(mod, {"family": "inkling-2-mini", "model": "SQ-20",
                                                   "context": 1048576})
@@ -518,15 +528,44 @@ def test_build_argv_against_real_submodule():
             strata_setup.build_argv(mod, {"family": "inkling-2-mini", "model": "SQ-99", "context": 32768})
         # エンジン 0.1.66 の GGUF + DSpark upstream バグ (テンソル名不一致) 回避:
         # GGUF ビルドは --drafter off で drafter なし構成にする
-        assert ink["models"]["UD-IQ4_XS"].get("drafter_off_reason")
-        argv, _ = strata_setup.build_argv(mod, {"family": "inkling-2-mini", "model": "UD-IQ4_XS",
+        gguf = next((m for m, d in ink["models"].items()
+                     if str(d.get("format") or "") == "gguf" and d.get("drafter_off_reason")), None)
+        assert gguf, "GGUF ビルドに drafter_off_reason が乗っている"
+        argv, _ = strata_setup.build_argv(mod, {"family": "inkling-2-mini", "model": gguf,
                                                 "context": 32768})
         assert argv[argv.index("--drafter") + 1] == "off"
+    # 0.2.27+ の独自エンジン家系: Qwen4-35B-A3B (.strata 3 build + Unsloth GGUF 6 quant) /
+    # Ling-3.2-Air (SQ-96)。旧 dump は FAMILIES/PREVIEW/HY4/INKLING しか回さず表に出なかった
+    q4 = fams.get("qwen4-35b-a3b") or {}
+    if q4:
+        assert q4.get("arch") == "qwen4exp_q4_lite"
+        assert q4.get("multi_gpu") is False        # install が multi を読まない (1 枚構成)
+        assert q4.get("tag") == "qwen4-35b-a3b-"
+        assert "Compact" in q4["models"] and "UD-Q4_K_XL" in q4["models"]
+        for m, d in q4["models"].items():
+            assert d.get("rec_context") == 131072, m
+            assert d.get("vision") is True, m
+            assert d.get("download_gb") and d["download_gb"] > 0, m   # GGUF も qwen4_fit の見積り
+        argv, cfg = strata_setup.build_argv(mod, {"family": "qwen4-35b-a3b", "model": "Compact",
+                                                  "context": 131072})
+        assert cfg == "strata-qwen4-35b-a3b-compact.json"
+    ling = fams.get("ling-3.2-air") or {}
+    if ling:
+        assert ling.get("arch") == "ling32"
+        assert ling.get("multi_gpu") is False
+        assert ling.get("tag") == "ling-3.2-air-"
+        assert "SQ-96" in ling["models"]
+        assert max(ling.get("contexts") or [0]) <= 262144
+        argv, cfg = strata_setup.build_argv(mod, {"family": "ling-3.2-air", "model": "SQ-96",
+                                                  "context": 131072})
+        assert cfg == "strata-ling-3.2-air-sq-96.json"
     # 組み立てたフラグは全て純正 setup.py の argparse に実在する
     src = (strata_setup.setup_dir(mod) / "setup.py").read_text(encoding="utf-8")
     known = set(re.findall(r'add_argument\("(--[a-z0-9-]+)"', src))
-    for fam, model in (("hy4-flash", "SQ-64"), ("inkling-2-mini", "SQ-10"),
-                       ("inkling-2-mini", "UD-IQ4_XS")):
+    for fam, model in (("hy4-flash", "SQ-64"), ("hy4-flash", "Q4_K_M_MTP_Q8_0"),
+                       ("inkling-2-mini", "SQ-10"), ("inkling-2-mini", "UD-Q4_K_XL"),
+                       ("qwen4-35b-a3b", "Compact"), ("qwen4-35b-a3b", "UD-Q4_K_XL"),
+                       ("ling-3.2-air", "SQ-96")):
         if fam not in fams:
             continue
         av, _ = strata_setup.build_argv(mod, {"family": fam, "model": model, "context": 32768})

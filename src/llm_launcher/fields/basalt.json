@@ -12,13 +12,22 @@
  },
  "--answer-room": {
   "aliases": [],
-  "default": "True",
-  "help": "reserve space for closing the thinking and the answer when the output cap is at least 1024 tokens; an explicit request budget of 0 opts out"
+  "default": "auto",
+  "help": "output tokens kept for closing the thinking and the answer: auto (a quarter of the cap, at least 512, at most half) or a whole number of tokens (0 = none); an explicit request budget of 0 opts out",
+  "metavar": "auto|N",
+  "type": "str"
  },
  "--api-key": {
   "aliases": [],
   "default": "",
   "help": "require this key on /v1/* (Authorization: Bearer ... or x-api-key); command line only, not allowed in a --config file",
+  "type": "str"
+ },
+ "--api-key-file": {
+  "aliases": [],
+  "default": "",
+  "help": "read that key from the first line of FILE, which keeps it out of the process list; command line only",
+  "metavar": "FILE",
   "type": "str"
  },
  "--config": {
@@ -33,9 +42,35 @@
   "metavar": "ORIGIN",
   "type": "str"
  },
+ "--cost-cache-hit": {
+  "aliases": [],
+  "help": "price per million reused (cache-hit) input tokens (default: same as --cost-in)",
+  "metavar": "USD",
+  "type": "str"
+ },
+ "--cost-cache-write": {
+  "aliases": [],
+  "help": "price per million new (cache-write) input tokens (default: same as --cost-in)",
+  "metavar": "USD",
+  "type": "str"
+ },
+ "--cost-in": {
+  "aliases": [],
+  "default": 0,
+  "help": "price per million input tokens in US dollars (default 0)",
+  "metavar": "USD",
+  "type": "str"
+ },
+ "--cost-out": {
+  "aliases": [],
+  "default": 0,
+  "help": "price per million output tokens in US dollars (default 0)",
+  "metavar": "USD",
+  "type": "str"
+ },
  "--debug": {
   "aliases": [],
-  "help": "log one line per request and the raw model text after each reply",
+  "help": "log one line per request and the raw model text after each reply, and the engine's decode-gap warnings (--gap-warnings)",
   "type": "bool"
  },
  "--fit-max-tokens": {
@@ -43,14 +78,39 @@
   "help": "clamp max_tokens to the remaining context instead of rejecting the request with 400",
   "type": "bool"
  },
+ "--force-call-on-reopen": {
+  "aliases": [],
+  "default": "False",
+  "help": "for models that think in blocks: when tools are offered and the model opens a second thinking block before saying anything or calling a tool, close it and force a call, as tool_choice required would (",
+  "type": "bool"
+ },
  "--frequency-penalty": {
   "aliases": [],
   "help": "default frequency_penalty for requests that leave it out: penalty growing with how often a token was seen",
   "type": "float"
  },
+ "--gbnf-grammar": {
+  "aliases": [],
+  "choices": [
+   "on",
+   "off"
+  ],
+  "help": "on: a request on any generation API may hold its text to its own `grammar` (GBNF text) or `grammar_schema` (a JSON schema); off (the default) such a request gets a 400. The chat APIs' grammar for tool",
+  "type": "str"
+ },
  "--gpu": {
   "aliases": [],
-  "help": "the GPUs to use, as nvidia-smi numbers them: exactly these, the first is the main card and the engine gives the rest their roles (\"0,1\"); auto = every Blackwell card, the fastest as main (default: GPU",
+  "help": "the GPUs to use, as nvidia-smi numbers them: a number (0), a list whose first is the main card (0,1), or all (default: GPU 0 alone)",
+  "type": "str"
+ },
+ "--gpu-mode": {
+  "aliases": [],
+  "help": "what the GPUs do together, required with two or more: peer (the main card runs every layer, the others help), split (the layers are divided), tensor or pool (one replica per GPU)",
+  "type": "str"
+ },
+ "--gpu-share": {
+  "aliases": [],
+  "help": "the cards' relative shares, one positive number per card in the order of --gpu (3,1); default: by the mode",
   "type": "str"
  },
  "--grammar": {
@@ -92,6 +152,11 @@
   "metavar": "HOST[:PORT]",
   "type": "str"
  },
+ "--kv-pool": {
+  "aliases": [],
+  "default": "True",
+  "help": "back every slot's KV cells from one pool as its conversation grows (on by default, for a model that has one); --no-kv-pool gives each slot its own KV for the whole --max-context, fixed at start: N slo"
+ },
  "--lazy": {
   "aliases": [],
   "help": "start the API unloaded; load on first request; a sidecar image encoder is dropped, --vision dynamic stays",
@@ -103,6 +168,11 @@
   "help": "the largest request body the server reads, in MiB; a bigger one gets a 413 (default 256)",
   "metavar": "MIB",
   "type": "int"
+ },
+ "--max-running": {
+  "aliases": [],
+  "metavar": "N",
+  "type": "str"
  },
  "--min-free-vram-mib": {
   "aliases": [],
@@ -124,15 +194,26 @@
   "help": "the .basalt model file: the engine, tokenizer, sampling and vision come from it",
   "type": "str"
  },
+ "--model-cache-mib": {
+  "aliases": [],
+  "default": 0,
+  "help": "park a model the router switches away from in RAM, up to this many MiB across all parked models (least recently used out first), so switching back is a RAM copy and not a load from the SSD; 0 = off (L",
+  "metavar": "MIB",
+  "type": "int"
+ },
+ "--more-samplers": {
+  "aliases": [],
+  "choices": [
+   "on",
+   "off"
+  ],
+  "help": "on: a request may set tfs, typical, top_a, xtc, dynatemp and smoothing (they need top_k 1..64); off (the default) such a request gets a 400. Command line only",
+  "type": "str"
+ },
  "--open": {
   "aliases": [],
   "help": "open the local page in the browser once the model is ready",
   "type": "bool"
- },
- "--parallel": {
-  "aliases": [],
-  "metavar": "N",
-  "type": "str"
  },
  "--penalty-last-n": {
   "aliases": [],
@@ -156,6 +237,19 @@
   "metavar": "N",
   "type": "str"
  },
+ "--reasoning-effort": {
+  "aliases": [],
+  "choices": [
+   "none",
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ],
+  "help": "default reasoning effort for requests that name none (no effort, thinking switch or budget); unset, the model's template decides",
+  "type": "str"
+ },
  "--repetition-penalty": {
   "aliases": [],
   "help": "default repetition_penalty for requests that leave it out: multiplicative penalty on seen tokens, > 0 (1 = off)",
@@ -176,10 +270,12 @@
   "help": "default seed for requests that leave it out: fix the random draw, an integer",
   "type": "int"
  },
- "--slot-full-context": {
+ "--session-headers": {
   "aliases": [],
-  "help": "with --parallel, give every slot the whole --max-context instead of an equal part: N slots cost N times the KV cache",
-  "type": "bool"
+  "default": "",
+  "help": "comma-separated HTTP header names prepended to the session-id lookup order",
+  "metavar": "NAMES",
+  "type": "str"
  },
  "--temperature": {
   "aliases": [],
@@ -207,6 +303,23 @@
   "aliases": [],
   "help": "default top_p for requests that leave it out: nucleus cutoff, 0 < value <= 1 (1 = off)",
   "type": "float"
+ },
+ "--totals-file": {
+  "aliases": [],
+  "default": "",
+  "help": "file for persistent token counts (default: <config>.totals.json next to the config, and with several models <config>.totals.<model>.json, the name lowercased with spaces dropped; 'none' disables)",
+  "metavar": "PATH",
+  "type": "str"
+ },
+ "--totals-reset": {
+  "aliases": [],
+  "help": "reset the persistent counters: move the current file to .prev.json and start fresh",
+  "type": "bool"
+ },
+ "--video-max-tokens": {
+  "aliases": [],
+  "metavar": "N",
+  "type": "str"
  },
  "--vision": {
   "aliases": [],
