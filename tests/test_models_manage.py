@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -490,6 +491,87 @@ def test_delete_single_quant_hf_cache_prunes_blob(tmp_path):
     assert not (snap / "M-Q4.gguf").exists()                 # symlink も外れる
 
 
+def _shared_blob_repo(hub: Path, repo: str, files: dict[str, Path]) -> None:
+    """HF 2.x の symlink 列を作る: snapshots/<rev>/file → repo/blobs/<hash> →
+    hub/blobs/<xx>/<hash> (実体)。共有 blob は repo 外。"""
+    rd = hub / f"models--{repo.replace('/', '--')}"
+    (rd / "blobs").mkdir(parents=True)
+    snap = rd / "snapshots" / "abc123"
+    snap.mkdir(parents=True)
+    for fname, blob in files.items():
+        local = rd / "blobs" / blob.name
+        if not local.exists():
+            local.symlink_to(os.path.relpath(blob, local.parent))
+        (snap / fname).symlink_to(os.path.relpath(local, snap))
+
+
+def _shared_blob(hub: Path, tag: str, size: int) -> Path:
+    d = hub / "blobs" / tag[:2]
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / tag
+    p.write_bytes(b"x" * size)
+    return p
+
+
+def test_delete_hf_repo_removes_shared_blobs_but_keeps_others(tmp_path):
+    """モデルを消したのに容量が減らない問題: HF 2.x の共有 blob 実体は repo 外。
+    repo 全体削除で snapshot の symlink が消えても実体は残るので、参照切れだけ
+    掃除する。他 repo が同じ blob を共有していれば残す (2026-12-07 実測 201GiB)。"""
+    hub = tmp_path / "hub"
+    shared = _shared_blob(hub, "aa" + "1" * 62, 4 << 20)
+    other_blob = _shared_blob(hub, "bb" + "2" * 62, 8 << 20)
+    orphan = _shared_blob(hub, "cc" + "3" * 62, 16 << 20)
+    _shared_blob_repo(hub, "org/Mini", {"M.bin": shared})
+    _shared_blob_repo(hub, "org/Other", {"M.bin": other_blob})
+    ent = next(m for m in mm.build_inventory(tmp_path, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    out = mm.delete_entry(tmp_path, ent["id"], force=False, profiles=[], sessions=[])
+    assert out["ok"] and out["freed_bytes"] >= 4 << 20
+    assert not shared.exists()                 # 消した repo の実体は解放される
+    assert other_blob.exists()                 # 他 repo が共有する blob は残す
+    # 既存の孤立 blob (消したモデルの残骸等) も同じ削除の一部として掃除される
+    assert out["pruned_bytes"] >= 16 << 20
+    assert not orphan.exists()
+    # 残った repo のモデルは無傷 (symlink も実体も)
+    assert (hub / "models--org--Other" / "snapshots" / "abc123" / "M.bin").is_symlink()
+
+
+def test_delete_single_quant_shared_blob_frees_real_file_once(tmp_path):
+    """HF 2.x の量子化単位削除でも共有 blob 実体が消える (repo 内 blob は symlink
+    なのでリンクを外すだけでは容量が減らなかった)。freed は実体の 1 回分だけ。"""
+    hub = tmp_path / "hub"
+    q4 = _shared_blob(hub, "aa" + "8" * 62, 4 << 20)
+    q8 = _shared_blob(hub, "bb" + "9" * 62, 8 << 20)
+    _shared_blob_repo(hub, "org/Mini", {"M-Q4.gguf": q4, "M-Q8.gguf": q8})
+    ent = next(m for m in mm.build_inventory(tmp_path, [], [])["models"]
+               if m["repo_id"] == "org/Mini")
+    out = mm.delete_entry(tmp_path, ent["id"], force=False, profiles=[], sessions=[],
+                          file="M-Q4.gguf")
+    assert out["ok"] and not q4.exists() and q8.exists()
+    assert 4 << 20 <= out["freed_bytes"] < 6 << 20   # 二重計上しない
+
+
+def test_prune_orphans_keeps_shared_and_incomplete_blobs(tmp_path):
+    """孤立 blob の一括掃除: 残っている snapshot が指す blob / プロファイル直参照 /
+    ダウンロード途中の .incomplete は消さない。"""
+    hub = tmp_path / "hub"
+    live = _shared_blob(hub, "aa" + "4" * 62, 2 << 20)
+    prof_blob = _shared_blob(hub, "bb" + "5" * 62, 3 << 20)
+    orphan = _shared_blob(hub, "cc" + "6" * 62, 5 << 20)
+    incomplete = hub / "blobs" / "dd" / ("dd" + "7" * 62 + ".incomplete")
+    incomplete.parent.mkdir(parents=True, exist_ok=True)
+    incomplete.write_bytes(b"x" * (6 << 20))
+    _shared_blob_repo(hub, "org/Mini", {"M.bin": live})
+    prof = {"id": "p1", "name": "P", "backend": "basalt",
+            "values": {"model": str(orphan)}}   # 孤立に見えるがプロファイル直参照
+    # 直参照で守るのは prof_blob に変える (orphan は消えることを確認するため)
+    prof["values"]["model"] = str(prof_blob)
+    out = mm.prune_orphan_hf_blobs(tmp_path, [prof])
+    assert out["freed_bytes"] >= 5 << 20
+    assert live.exists() and prof_blob.exists() and incomplete.exists()
+    assert not orphan.exists()
+
+
 def test_delete_single_quant_unsloth_gguf_file_alias(tmp_path, monkeypatch):
     """unsloth 形式 (.gguf_file 実体 + .gguf symlink) は両方まとめて消す。"""
     monkeypatch.setenv("FREETOKEN_DATA_DIR", str(tmp_path / "data" / "Freetoken-data"))
@@ -614,6 +696,8 @@ def test_api_models_requires_install_cap(tmp_path, auth_on, fast_kdf):
         assert st == 403 and r["code"] == "forbidden"
         st, r = await hana.request("DELETE", "/api/models", {"id": "cache:x"})
         assert st == 403
+        st, r = await hana.request("POST", "/api/models/prune-orphans", {})
+        assert st == 403
         st, _ = await admin.get("/api/models")
         assert st == 200
         # install を開示するとメンテナーも使える
@@ -627,6 +711,7 @@ def test_api_models_requires_install_cap(tmp_path, auth_on, fast_kdf):
 def test_rbac_maps_models_to_install():
     assert rbac.required_cap("GET", "/api/models") == "install"
     assert rbac.required_cap("DELETE", "/api/models") == "install"
+    assert rbac.required_cap("POST", "/api/models/prune-orphans") == "install"
     # モデル管理の DL フォームが GGUF 量子化選択に使うファイル一覧 API も
     # 同じ install 権限 (プロファイル編集ウィザードでも profiles.edit を持つ
     # ロールは通る)

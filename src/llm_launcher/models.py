@@ -1376,6 +1376,13 @@ def _prune_cache_blobs(repo_dir: Path) -> int:
                     continue
                 if f.resolve() in keep:
                     continue
+                if f.is_symlink():
+                    # HF 2.x の repo 内 blob は共有 blob への symlink。リンクを外しても
+                    # 容量は解放されないので freed には数えない。ただし残しておくと
+                    # _prune_shared_cache_blobs が「まだ参照がある」と誤判定するため
+                    # 参照切れたリンクは外す (実体削除は共有 blob 側が行う)。
+                    f.unlink()
+                    continue
                 freed += f.stat().st_size
                 f.unlink()
             except OSError:
@@ -1383,6 +1390,83 @@ def _prune_cache_blobs(repo_dir: Path) -> int:
     except OSError:
         pass
     return freed
+
+
+def _prune_shared_cache_blobs(hub_dir: Path, extra_refs: object = ()) -> int:
+    """HF 2.x の共有 blob (`hub/blobs/<xx>/<hash>`) のうち、どの snapshot からも
+    参照されなくなった実体を消して解放バイト数を返す。
+
+    models--*/snapshots のファイルは repo 内 blobs/<hash> への symlink、その blob は
+    共有 blob への symlink なので、**repo ディレクトリごと消すと snapshots 側の
+    symlink が消えても共有 blob の実体は残る** (2026-12-07 実測: 201 GiB が孤立し、
+    その中に 122.6 GiB の .basalt pack が 1 個)。ここでは hub 配下の全 symlink を
+    解決して referenced 集合を作り、それ以外の共有 blob だけを削除する。
+
+    - 残っている他 repo の snapshot が指す blob は残す (共有 blob は共通)
+    - プロファイルが直接指すパス (起動 JSON の blob 直参照等) も残す
+    - ダウンロード途中の `.incomplete` は残す (ハッシュ確定前の一時ファイル)
+    - symlink の解決先が共有 blob ディレクトリ外なら何も消さない
+    """
+    blobs = hub_dir / "blobs"
+    if not blobs.is_dir():
+        return 0
+    try:
+        root = blobs.resolve()
+    except OSError:
+        return 0
+    keep: set[Path] = set()
+
+    def remember(p: Path) -> None:
+        try:
+            rp = p.resolve()
+            if rp.is_relative_to(root):
+                keep.add(rp)
+        except (OSError, RuntimeError):
+            pass
+
+    # 全 snapshot / repo 内 blobs の symlink (datasets--* も含む hub 全体)
+    for dirpath, dirnames, filenames in os.walk(hub_dir, followlinks=False):
+        for name in list(dirnames) + filenames:
+            p = Path(dirpath) / name
+            if p.is_symlink():
+                remember(p)
+    for ref in (extra_refs or ()):          # プロファイル等からの直参照も守る
+        p = Path(str(ref)).expanduser()
+        if p.exists() or p.is_symlink():
+            remember(p)
+    freed = 0
+    for dirpath, _dirnames, filenames in os.walk(blobs, followlinks=False):
+        for name in filenames:
+            if name.endswith(".incomplete"):
+                continue
+            p = Path(dirpath) / name
+            if p.is_symlink():
+                continue
+            try:
+                if p.resolve() in keep:
+                    continue
+                freed += p.stat().st_size
+                p.unlink()
+            except OSError:
+                continue
+    return freed
+
+
+def prune_orphan_hf_blobs(root: Path, profiles: list[dict[str, Any]]) -> dict[str, Any]:
+    """HF キャッシュの共有 blob のうち参照切れだけを掃除する (モデル削除とは独立)。
+    モデル管理画面の「孤立 blob を掃除」から呼ぶ。他 repo / プロファイル直参照 /
+    ダウンロード途中 (.incomplete) は残す。"""
+    hub = hf_hub_cache_dir().resolve()
+    if not (hub / "blobs").is_dir():
+        return {"ok": True, "freed_bytes": 0, "cache_dir": str(hub)}
+    refs: set[str] = set()
+    for prof in profiles:
+        try:
+            refs.update(profile_model_refs(root, prof))
+        except (OSError, ValueError):
+            continue
+    return {"ok": True, "freed_bytes": _prune_shared_cache_blobs(hub, refs),
+            "cache_dir": str(hub)}
 
 
 def delete_entry(root: Path, entry_id: str, *, force: bool,
@@ -1430,6 +1514,10 @@ def delete_entry(root: Path, entry_id: str, *, force: bool,
             raise ModelError(400, f"削除できないパスです: {p}")
     freed = 0
     deleted: list[str] = []
+    cache_repo_dir: Path | None = None
+    if ent.get("source") == "cache" and ent.get("paths"):
+        # HF 2.x: models--org--name の親が hub (共有 blobs/ を持つ置き場ルート)
+        cache_repo_dir = Path(str(ent["paths"][0])).resolve()
     for p in targets:
         rp = Path(p).resolve()
         try:
@@ -1451,12 +1539,31 @@ def delete_entry(root: Path, entry_id: str, *, force: bool,
                 continue    # 既に無い (再スキャンまでの間に消えた) はスキップ
         except OSError as e:
             raise ModelError(500, f"削除に失敗しました: {p} ({e})")
-    # HF キャッシュの量子化単位削除: 孤立した blob を掃除して容量を解放する
+    # HF キャッシュの量子化単位削除: repo 内の孤立 blob を掃除して容量を解放する
     # (ent["paths"] は repo ディレクトリ models--org--name そのもの)
-    if file and ent.get("source") == "cache" and ent.get("paths"):
+    if file and cache_repo_dir is not None:
         try:
-            freed += _prune_cache_blobs(Path(str(ent["paths"][0])))
-        except (OSError, IndexError):
+            freed += _prune_cache_blobs(cache_repo_dir)
+        except OSError:
             pass
-    return {"ok": True, "freed_bytes": freed, "deleted": deleted,
-            "note": ent.get("note") or ""}
+    # HF 2.x の共有 blob は repo 外 (hub/blobs/<xx>/<hash>) に実体がある。
+    # repo 全体を消しても symlink が消えるだけなので実体を掃除する — モデルを消した
+    # のに容量が減らない原因 (2026-12-07 実測 201 GiB 孤立)。他 repo / プロファイル
+    # が参照している blob は残す。ダウンロード途中 (.incomplete) も触らない。
+    pruned = 0
+    if cache_repo_dir is not None and not (busy_dirs or []):
+        # ダウンロード同時実行中は共有 blob がまだ snapshot にリンクされていない
+        # 瞬間があるので、孤立判定を走らせない (モデル管理の削除ガードと同じ意図)
+        refs: set[str] = set()
+        for prof in profiles:
+            try:
+                refs.update(profile_model_refs(root, prof))
+            except (OSError, ValueError):
+                continue
+        try:
+            pruned = _prune_shared_cache_blobs(cache_repo_dir.parent, refs)
+        except OSError:
+            pass
+        freed += pruned
+    return {"ok": True, "freed_bytes": freed, "pruned_bytes": pruned,
+            "deleted": deleted, "note": ent.get("note") or ""}

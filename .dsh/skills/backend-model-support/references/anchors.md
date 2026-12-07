@@ -112,8 +112,14 @@ function for the test to see it.
   `**ERNIE-5.5-Flash-Preview 対応**` / `**Qwen4-35B-A3B 対応**`).
 - `module/fork/README.md`: the freetoken per-model section (`**Inkling-2-Mini**:` etc.).
 
-## Pre-existing failure to ignore
+## Strata exposure gate — `_DUMP_SNIPPET` + the real-submodule test
 
-`tests/test_strata_setup_wizard.py::test_build_argv_against_real_submodule` fails because the
-`module/strata` submodule was bumped past the models the test expects (e.g. `UD-IQ4_XS`
-gone from the Inkling family). Unrelated to launcher model wiring — deselect, do not fix.
+`tests/test_strata_setup_wizard.py::test_build_argv_against_real_submodule` reads the live
+`module/strata` table via `_DUMP_SNIPPET` (`src/llm_launcher/strata_setup.py`) and asserts every
+offered family / model / context. It is the gate for Strata model exposure: when a submodule bump
+changes the family tables, fix the snippet and the test **together** so the new models appear with
+real sizes / contexts — do not deselect it. (It previously failed on a hy4-GGUF `download_gb=None`
+because the snippet read sizes only from `hy4_family`; the snippet is now format-aware —
+`hy4_gguf.download_gb` for hy4 GGUF, `qwen4_fit.gguf_trunk_bytes + gguf_ple_bytes +
+GGUF_MMPROJ_BYTES` for qwen4 GGUF — and enumerates `LING32_FAMILIES` / `QWEN4_FAMILIES` with the
+`*_offered()` gates.) See SKILL.md §7c for the full explicit step.
