@@ -144,6 +144,11 @@ def required_cap(method: str, path: str) -> str | None:
         return "config.read" if m == "GET" else "profiles.edit"
     if p.startswith("/api/profiles"):
         return CORE if m == "GET" else "profiles.edit"
+    if p == "/api/hf-repo-files":
+        # HF リポジトリのファイル一覧 (DL 前の GGUF 量子化選択)。モデルDL と
+        # 同じ install 権限 (プロファイル編集ウィザードでも使う — profiles.edit
+        # を持つロールは通る)
+        return "install"
     if p == "/api/preview" or p.startswith("/api/hf-models"):
         return "profiles.edit"
     if p.startswith("/api/backends"):

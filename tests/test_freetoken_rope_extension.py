@@ -119,6 +119,36 @@ def test_ernie_bundled_yarn_is_left_alone(tmp_path: Path):
     assert "--hf-overrides" not in _render(_vals(str(d), "2097152", "2"))
 
 
+def test_qwen4_moe_1m_is_trained_no_override(tmp_path: Path):
+    # Qwen4-35B-A3B (qwen4_moe): trained 1,048,576 (Flash-Next の 262144 と違い
+    # checkpoint の上限がそのまま 1M)。1人あたり 1M まで trained 内なので
+    # launcher は YaRN を足さない (freetoken_yarn_override は ctx <= trained で None)。
+    cfg = {"model_type": "qwen4_moe",
+           "architectures": ["Qwen4MoeForConditionalGeneration"],
+           "text_config": {"max_position_embeddings": 1048576,
+                           "rope_parameters": dict(ROPE)}}
+    d = tmp_path / "model"
+    d.mkdir(exist_ok=True)
+    (d / "config.json").write_text(json.dumps(cfg), "utf-8")
+    # 1人あたり 1M (= trained) は override 不要
+    assert "--hf-overrides" not in _render(_vals(str(d), "1048576"))
+    # 1M × 2並列 = 2M 総量でも 1人あたり 1M = trained 内
+    assert "--hf-overrides" not in _render(_vals(str(d), "2097152", "2"))
+    # trained 超えは YaRN (factor = ctx / trained)。qwen4_moe の text_config に
+    # max_position_embeddings = 1M が在れば同じ導出で factor 2 (2M / 1M)
+    cfg2 = {"model_type": "qwen4_moe",
+            "architectures": ["Qwen4MoeForConditionalGeneration"],
+            "text_config": {"max_position_embeddings": 1048576,
+                            "rope_parameters": dict(ROPE)}}
+    d2 = tmp_path / "model2"
+    d2.mkdir(exist_ok=True)
+    (d2 / "config.json").write_text(json.dumps(cfg2), "utf-8")
+    # 2M 総量 ÷ 1並列 = 1人あたり 2M > trained 1M → factor 2
+    rope = _rope_of(_render(_vals(str(d2), "2097152", "1")))
+    assert rope["rope_type"] == "yarn" and rope["factor"] == 2.0
+    assert rope["original_max_position_embeddings"] == 1048576
+
+
 def test_flat_config_writes_top_level_rope(tmp_path: Path):
     argv = _render(_vals(_checkpoint(tmp_path, nested=False), "524288"))
     payload = json.loads(argv[argv.index("--hf-overrides") + 1])

@@ -64,11 +64,13 @@ def test_required_and_default_off_fields():
     assert {f["key"] for f in b["fields"] if f.get("required")} == {"host", "port"}
     off = {f["key"] for f in b["fields"] if f.get("default_on") is False}
     # config / GPU / 並列 / アイドル系は basalt_config.json が正解なので既定送信しない
-    for key in ("config", "gpu", "parallel", "idle_unload", "idle_sleep"):
+    for key in ("config", "gpu", "gpu_mode", "max_running", "idle_unload", "idle_sleep"):
         assert key in off
     # bool の割り増しフラグも既定 OFF (毎起動で付け替える類ではない)
-    for key in ("slot_full_context", "lazy", "mock_engine", "debug"):
+    for key in ("lazy", "mock_engine", "debug"):
         assert key in off
+    # --kv-pool は項目化しない (off を起動時に拒否する家系がある — 下記回帰テスト)
+    assert "kv_pool" not in {f["key"] for f in b["fields"]}
 
 
 def test_render_argv_builds_serve_command():
@@ -139,7 +141,11 @@ def test_plan_for_existing_submodule_skips_clone(monkeypatch, tmp_path: Path):
     conf = next(s for s in steps if s["name"] == "cmake")
     assert conf["argv"] == ["cmake", "-S", ".", "-B", "build",
                             "-DCMAKE_BUILD_TYPE=Release",
+                            "-DBASALT_MODELS=all",
                             "-DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"]
+    # -DBASALT_MODELS は必須 (Basalt 0.6.0 #731): 欠けていると configure が "BASALT_MODELS is
+    # not set" で止まる。"all" はBASALT_BUILTIN_MODELS を追うので後から増えたモデルも取りこぼさない
+    assert "-DBASALT_MODELS=all" in conf["argv"]
     assert conf["cwd"].endswith("module/basalt")
     # precheck / verify は import だけでなくエンジン実在も要求する
     for s in steps:
@@ -205,7 +211,7 @@ def _profile(**values) -> dict:
 
 def test_config_json_maps_each_section():
     prof = _profile(model="models/Q.basalt", host="0.0.0.0", port="8080", gpu="0,1",
-                    parallel="4", slot_full_context="on", vision="dynamic",
+                    gpu_mode="peer", max_running="4", vision="dynamic",
                     alias="qwen", lazy="on", max_payload_mib="64", idle_sleep="600",
                     api_key="secret")
     cfg = backends.basalt_config_for(prof, root=Path("/r"))
@@ -213,11 +219,11 @@ def test_config_json_maps_each_section():
     entry = cfg["models"][0]
     # パスは config ファイル基準の相対解決になるため絶対化する
     assert entry["model"] == "/r/models/Q.basalt"
-    # --gpu / --parallel / --vision / --alias は basalt の分類どおりモデル側
+    # --gpu / --gpu-mode / --max-running / --vision / --alias は basalt の分類どおりモデル側
     # (gpu は MODEL_OPTIONS 所属。server に書くと純正パーサが拒否する)
     assert entry["gpu"] == "0,1"
-    assert entry["parallel"] == 4
-    assert entry["slot-full-context"] is True
+    assert entry["gpu-mode"] == "peer"
+    assert entry["max-running"] == 4
     assert entry["vision"] == "dynamic"
     assert entry["alias"] == "qwen"
     assert entry["idle-sleep"] == 600.0
@@ -249,7 +255,7 @@ def test_generated_config_passes_basalt_own_parser(tmp_path: Path):
                               capture_output=True, text=True, timeout=60)
 
     prof = _profile(model="models/Q.basalt", gpu="0,1", host="0.0.0.0", port="8080",
-                    parallel="4", kv="int8", max_context="32768")
+                    max_running="4", kv="int8", max_context="32768", gpu_mode="peer")
     cfg = backends.basalt_config_for(prof, root=tmp_path)
     r = load(cfg)
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr
@@ -263,6 +269,88 @@ def test_generated_config_passes_basalt_own_parser(tmp_path: Path):
     assert r.returncode != 0 and "model setting" in r.stderr
 
 
+@pytest.mark.skipif(not BASALT_VENV_PY.exists(), reason="basalt の .venv が無い (純正パーサで検証できない)")
+def test_generated_config_never_carries_kv_pool_words(tmp_path: Path):
+    """生成 JSON を純正パーサに通し、モデル引数へ --kv-pool / --no-kv-pool が一切出ないことを
+    確認する。純正パーサは "kv-pool": false を --no-kv-pool に変換する
+    (serve/config.py:139 の BooleanOptionalAction) が、その形は Hy4-flash /
+    DeepSeek-V4.1-Flash が起動時に拒否し、1 スロットでも拒否される (arguments.cpp:274)。
+    編集画面が保存した false が混ざった古いプロファイルでも生成物が無垢であることを
+    実パーサで検証する (2026-12-07 の起動失敗)。"""
+    import subprocess
+
+    code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+            "from serve.config import build_parser, load_config_file;"
+            "cf = load_config_file(sys.argv[2], build_parser());"
+            "print(' '.join(w for m in cf.models"
+            "                     for w in list(m.argv) + list(m.shared_words) + list(m.own_words)))")
+    prof = _profile(model="models/Hy4.basalt", host="0.0.0.0", port="1919", gpu="all",
+                    gpu_mode="peer", max_running="1", kv="fp8", max_context="524288",
+                    vision="dynamic", kv_pool=False, slot_full_context="1")
+    p = tmp_path / "basalt_config.json"
+    p.write_text(json.dumps(backends.basalt_config_for(prof, root=tmp_path)), encoding="utf-8")
+    r = subprocess.run([str(BASALT_VENV_PY), "-c", code,
+                        str(ROOT / "module" / "basalt"), str(p)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "--kv-pool" not in r.stdout, r.stdout
+
+
+    assert r.returncode == 0, r.stderr
+    assert "--kv-pool" not in r.stdout, r.stdout
+
+
+# ------------------------------------------------------------------ PLE 配置 (--ple-io)
+
+def test_config_json_writes_ple_io_into_engine_section():
+    """--ple-io / --stall-seconds は純エンジンフラグなので生成 JSON の engine にはいる。
+    models[] だと純正パーサが "a server option" で拒否し、server だと "not a server
+    option (engine flags go under \"engine\")" で拒否される (serve/config.py
+    load_config_file)。Hy4-flash の長プロンプト stall 対策 (2026-12-07 実測) で
+    ウィザードが ram を推奨するため、焼き込み先を固定する。"""
+    prof = _profile(model="models/H.basalt", host="0.0.0.0", port="1919",
+                    gpu="all", gpu_mode="peer", kv="fp8", max_context="524288",
+                    vision="dynamic")
+    prof["on"] = {"ple_io": True, "stall_seconds": True}
+    prof["values"]["ple_io"] = "ram"
+    prof["values"]["stall_seconds"] = "300"
+    cfg = backends.basalt_config_for(prof, root=Path("/r"))
+    assert cfg["engine"] == {"ple-io": "ram", "stall-seconds": 300}
+    entry = cfg["models"][0]
+    assert "ple-io" not in entry and "stall-seconds" not in entry
+    # 未設定なら engine キープ自体を作らない (上流既定に任せる)
+    prof2 = _profile(model="models/H.basalt", host="0.0.0.0", port="1919")
+    assert "engine" not in backends.basalt_config_for(prof2, root=Path("/r"))
+    # 既定 OFF: 値が入っていても on 指定がなければ書かない (編集画面の既定送信を強いない)
+    prof3 = _profile(model="models/H.basalt", host="0.0.0.0", port="1919", ple_io="ram")
+    prof3["on"] = {"model": True}
+    assert "engine" not in backends.basalt_config_for(prof3, root=Path("/r"))
+
+
+@pytest.mark.skipif(not BASALT_VENV_PY.exists(), reason="basalt の .venv が無い (純正パーサで検証できない)")
+def test_generated_ple_io_reaches_engine_words(tmp_path: Path):
+    """生成 JSON の engine.ple-io / engine.stall-seconds が純正パーサを経てエンジン引数へ
+    届くこと (engine_flags_of の検査も通る)。Hy4-flash は --ple-io ram を受け付ける家系。"""
+    import subprocess
+
+    code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+            "from serve.config import build_parser, load_config_file;"
+            "cf = load_config_file(sys.argv[2], build_parser());"
+            "print(' '.join(w for m in cf.models"
+            "               for w in list(m.shared_words) + list(m.own_words)))")
+    prof = _profile(model="models/H.basalt", host="0.0.0.0", port="1919", kv="fp8",
+                    gpu="all", gpu_mode="peer", vision="dynamic")
+    prof["on"] = {"ple_io": True}
+    prof["values"]["ple_io"] = "ram"
+    p = tmp_path / "basalt_config.json"
+    p.write_text(json.dumps(backends.basalt_config_for(prof, root=tmp_path)), encoding="utf-8")
+    r = subprocess.run([str(BASALT_VENV_PY), "-c", code,
+                        str(ROOT / "module" / "basalt"), str(p)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "--ple-io ram" in r.stdout, r.stdout
+
+
 def test_config_json_honours_off_fields_and_requires_model():
     prof = _profile(model="models/Q.basalt", gpu="0", host="0.0.0.0", port="8080")
     prof["on"] = {"gpu": False}
@@ -270,6 +358,81 @@ def test_config_json_honours_off_fields_and_requires_model():
     assert "gpu" not in cfg["models"][0]
     with pytest.raises(ValueError, match="モデル"):
         backends.basalt_config_for(_profile(host="0.0.0.0", port="8080"), root=Path("/r"))
+
+
+def test_legacy_parallel_key_maps_to_max_running():
+    """v0.6 以前の parallel キーを v0.7.0 の max-running へ寄せる。
+    古いプロファイル (ウィザードが parallel="4" を書いた) の値が黙って消えない。
+    slot_full_context (--kv-pool の反転) は現行で項目化していないので落とす。"""
+    prof = _profile(model="m.basalt", parallel="4", slot_full_context="1")
+    entry = backends.basalt_config_for(prof, root=Path("/r"))["models"][0]
+    assert entry["max-running"] == 4
+    assert "kv-pool" not in entry           # 古い全長固定指定は上流既定 ON に戻す
+    # max_running が先に在れば parallel は無視 (二重書き込みしない)
+    prof2 = _profile(model="m.basalt", parallel="4", max_running="8")
+    entry2 = backends.basalt_config_for(prof2, root=Path("/r"))["models"][0]
+    assert entry2["max-running"] == 8
+
+
+def test_kv_pool_is_never_written_to_generated_config():
+    """--kv-pool off はHy4-flash / DeepSeek-V4.1-Flash が起動時に拒否し、1 スロットでも
+    拒否される (--kv-pool off takes --max-running 2 or more)。生成 JSON が false を書いた
+    瞬間に「no model passed its checks」で起動不能になる (2026-12-07 実測) ため、
+    プロファイルに値が残っていても絶対に書かない。"""
+    for stale in (False, True, "0", "1", "on", ""):
+        prof = {"values": {"model": "m.basalt", "kv_pool": stale}, "on": None}
+        assert "kv-pool" not in backends.basalt_config_for(prof, root=Path("/r"))["models"][0]
+
+
+def test_gpu_auto_is_dropped_from_config():
+    """gpu "auto" は v0.7.0 エンジン (parse_gpu_spec) が拒否する。JSON に書かない
+    (空 = GPU 0 単独と同じ)。"""
+    prof = _profile(model="m.basalt", gpu="auto")
+    entry = backends.basalt_config_for(prof, root=Path("/r"))["models"][0]
+    assert "gpu" not in entry
+
+
+def test_gpu_mode_dropped_when_gpu_names_one_card():
+    """gpu が 1 枚を指すとき gpu-mode を書かない (エンジンは 1 枚 + mode を拒否)。
+    all / 空 (枚数不明) は 2 枚以上の可能性が高いのでモードを焼く。"""
+    one = backends.basalt_config_for(
+        _profile(model="m.basalt", gpu="0", gpu_mode="peer"), root=Path("/r"))["models"][0]
+    assert "gpu-mode" not in one
+    two = backends.basalt_config_for(
+        _profile(model="m.basalt", gpu="0,1", gpu_mode="peer"), root=Path("/r"))["models"][0]
+    assert two["gpu-mode"] == "peer"
+    all_ = backends.basalt_config_for(
+        _profile(model="m.basalt", gpu="all", gpu_mode="peer"), root=Path("/r"))["models"][0]
+    assert all_["gpu-mode"] == "peer"
+
+
+def test_wizard_save_with_gpu_mode_survives_partial_on(tmp_path: Path):
+    """ウィザード保存 → 部分的な on → POST config-json で値が消えない (回帰)。
+    gpu=all + gpu-mode=peer + max-running=4 が全部 models[] へ入ること。"""
+    from fastapi.testclient import TestClient
+
+    from llm_launcher import app as app_mod
+
+    (tmp_path / "data").mkdir(parents=True)
+    client = TestClient(app_mod.create_app(tmp_path))
+    prof = client.post("/api/profiles", json={
+        "name": "B", "backend": "basalt",
+        "values": {"model": "m.basalt", "host": "0.0.0.0", "port": "8090",
+                   "max_context": "262144", "kv": "int8",
+                   "gpu": "all", "gpu_mode": "peer", "max_running": "4"}}).json()
+    path = Path(prof["values"]["config"])
+    entry = json.loads(path.read_text())["models"][0]
+    assert entry["max-context"] == 262144 and entry["kv"] == "int8"
+    assert entry["gpu"] == "all" and entry["gpu-mode"] == "peer"
+    assert entry["max-running"] == 4
+    # 部分的な on (config/host/port/model/vision だけ) を送っても値は残る
+    prof["on"] = {"config": True, "host": True, "port": True, "model": True, "vision": True}
+    assert client.put(f"/api/profiles/{prof['id']}", json=prof).status_code == 200
+    assert client.post(f"/api/profiles/{prof['id']}/config-json").status_code == 201
+    entry = json.loads(path.read_text())["models"][0]
+    assert entry["max-context"] == 262144 and entry["kv"] == "int8"
+    assert entry["gpu"] == "all" and entry["gpu-mode"] == "peer"
+    assert entry["max-running"] == 4
 
 
 def test_api_creates_config_json_with_the_profile(tmp_path: Path):
@@ -348,13 +511,37 @@ def test_config_mode_drops_model_entry_flags():
 def test_supported_model_list_for_setup_wizard():
     """セットアップ ② / 初回ウィザードの対応モデル一覧 (docs 表は使わず公式 repo を明示)。"""
     models = backends.supported_models(ROOT, backends.BACKENDS["basalt"])
-    assert [m["repo_id"] for m in models] == [
+    repos = [m["repo_id"] for m in models]
+    assert repos[:3] == [
         "jesdga/Qwen3.8-Flash-Next-Basalt",
-        "jesdga/DeepSeek-V4.1-Flash-1017-Basalt"]
+        "jesdga/DeepSeek-V4.1-Flash-1017-Basalt",
+        "jesdga/Qwen4-35B-A3B-Basalt"]
+    # Basalt 本体が 0.4〜0.6 で追加したモデルも一覧に出る (GLM-5.3-Flash は公開 pack が無く
+    # convert 経由なので一覧外 = 手入力 / ファイル絞り込みで選ぶ)
+    assert "jesdga/Qwen3.8-27B-Basalt" in repos
+    assert "jesdga/Qwen3.6-35B-A3B-Basalt" in repos
+    assert "jesdga/Hy4-flash-Basalt" in repos
+    assert "jesdga/Inkling-2-Mini-Basalt" in repos
+    assert "florian862-art/ERNIE-5.5-Flash-Preview-Basalt" in repos
+    assert repos.count("jesdga/Gemma-4-Basalt") == 3   # 26B A4B / 31B / 12B
     assert all(m["name"] for m in models)
     # repo 全体 (Qwen は 1 TB / 57 files) を落とさないよう既定 pack を include で指定する
     assert models[0]["include"] == ["Qwen3.8-FN-NVFP4-DQ6_K.basalt"]
     assert models[1]["include"] == ["DeepSeek-V4.1-Flash-1017-UD-IQ1_M.basalt"]
+    by_repo = {}
+    for m in models:
+        by_repo.setdefault(m["repo_id"], []).extend(m["include"])
+    assert by_repo["jesdga/Qwen4-35B-A3B-Basalt"] == ["Qwen4-35B-A3B-NVFP4.basalt"]
+    assert by_repo["jesdga/Qwen3.8-27B-Basalt"] == ["Qwen3.8-27B-QUASAR-NVFP4.basalt"]
+    assert by_repo["jesdga/Qwen3.6-35B-A3B-Basalt"] == ["Qwen3.6-35B-A3B-NVFP4.basalt"]
+    assert by_repo["jesdga/Hy4-flash-Basalt"] == ["Hy4-flash-NVFP4.basalt"]
+    assert by_repo["jesdga/Inkling-2-Mini-Basalt"] == ["Inkling-2-Mini-NVFP4-MX8.basalt"]
+    assert by_repo["florian862-art/ERNIE-5.5-Flash-Preview-Basalt"] == [
+        "ERNIE-5.5-Flash-Preview-MXFP4.basalt"]
+    assert by_repo["jesdga/Gemma-4-Basalt"] == [
+        "Gemma-4-26B-A4B-it-NVFP4-F8.basalt",
+        "Gemma-4-31B-it-NVFP4-F8.basalt",
+        "Gemma-4-12B-it-F8.basalt"]
 
 
 def test_context_and_kv_flow_into_config_not_argv():
@@ -362,16 +549,17 @@ def test_context_and_kv_flow_into_config_not_argv():
     b = backends.BACKENDS["basalt"]
     assert {"max_context", "kv"} <= {f["key"] for f in b["fields"]}
     prof = {"values": {"model": "m.basalt", "max_context": "32768", "kv": "int8",
-                       "parallel": "2", "gpu": "0",
+                       "max_running": "2", "gpu": "0", "gpu_mode": "peer",
                        "host": "127.0.0.1", "port": "8080"}, "on": None}
     entry = backends.basalt_config_for(prof, root=Path("/r"))["models"][0]
     assert entry["max-context"] == 32768
     assert entry["kv"] == "int8"
-    assert entry["parallel"] == 2
+    assert entry["max-running"] == 2
     # config モードでは CLI にモデル項目を送らない (engine flags need --model で落ちるため)
     prof["values"]["config"] = "/c.json"
     argv = backends.render_argv(b, prof, python="p", binary="/bin/basalt", root=Path("/r"))
-    for flag in ("--model", "--max-context", "--kv", "--parallel", "--gpu", "--vision"):
+    for flag in ("--model", "--max-context", "--kv", "--max-running", "--gpu",
+                 "--gpu-mode", "--vision"):
         assert flag not in argv
 
 
@@ -385,14 +573,14 @@ def test_profile_update_regenerates_generated_config(tmp_path: Path):
     prof = client.post("/api/profiles", json={
         "name": "B", "backend": "basalt",
         "values": {"model": "m.basalt", "host": "127.0.0.1", "port": "8090",
-                   "parallel": "1"}}).json()
+                   "max_running": "1"}}).json()
     path = Path(prof["values"]["config"])
-    assert json.loads(path.read_text())["models"][0]["parallel"] == 1
+    assert json.loads(path.read_text())["models"][0]["max-running"] == 1
     # 保存するだけで JSON が追従する (ボタンを押し直さなくてよい)
-    prof["values"].update({"max_context": "32768", "kv": "int8", "parallel": "4"})
+    prof["values"].update({"max_context": "32768", "kv": "int8", "max_running": "4"})
     assert client.put(f"/api/profiles/{prof['id']}", json=prof).status_code == 200
     entry = json.loads(path.read_text())["models"][0]
-    assert entry["max-context"] == 32768 and entry["kv"] == "int8" and entry["parallel"] == 4
+    assert entry["max-context"] == 32768 and entry["kv"] == "int8" and entry["max-running"] == 4
 
 
 def test_calibration_is_not_offered_for_basalt(tmp_path: Path):
@@ -420,17 +608,17 @@ def test_duplicated_profile_gets_its_own_config(tmp_path: Path):
     client = TestClient(app_mod.create_app(tmp_path))
     src = client.post("/api/profiles", json={
         "name": "B", "backend": "basalt",
-        "values": {"model": "m.basalt", "max_context": "32768", "parallel": "2",
+        "values": {"model": "m.basalt", "max_context": "32768", "max_running": "2",
                    "host": "127.0.0.1", "port": "8090"}}).json()
     dup = client.post("/api/profiles", json={**src, "name": src["name"] + " のコピー"}).json()
     assert dup["id"] != src["id"]
     assert dup["values"]["config"] != src["values"]["config"]
     assert Path(dup["values"]["config"]).is_file()
     # 片方の変更がもう片方の JSON へ漏れない
-    dup["values"]["parallel"] = "8"
+    dup["values"]["max_running"] = "8"
     assert client.put(f"/api/profiles/{dup['id']}", json=dup).status_code == 200
-    assert json.loads(Path(src["values"]["config"]).read_text())["models"][0]["parallel"] == 2
-    assert json.loads(Path(dup["values"]["config"]).read_text())["models"][0]["parallel"] == 8
+    assert json.loads(Path(src["values"]["config"]).read_text())["models"][0]["max-running"] == 2
+    assert json.loads(Path(dup["values"]["config"]).read_text())["models"][0]["max-running"] == 8
 
 
 # ------------------------------------------------------------ 見落とし修正の回帰
@@ -507,3 +695,112 @@ def test_generated_config_defaults_vision_dynamic():
     entry = backends.basalt_config_for({"values": {**base, "vision": "1"}, "on": None},
                                        root=Path("/r"))["models"][0]
     assert entry["vision"] == "1"
+
+
+# ------------------------------------------------- JSON 主体モード (2026-12-07 報告)
+# 「編集でパラメーターを json 化しても意味がない / JSON を直すと保存で元に戻る /
+#  保存するとコンテキスト長が 8192 になる / セットアップで作成しても起動できない」
+
+
+def _client(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from llm_launcher import app as app_mod
+
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    return TestClient(app_mod.create_app(tmp_path))
+
+
+def test_put_config_json_backfills_and_survives_later_save(tmp_path: Path):
+    """JSON を直接保存 → values へ逆写し → その後のフォーム「保存」で手編集が戻らない。"""
+    client = _client(tmp_path)
+    prof = client.post("/api/profiles", json={
+        "name": "B", "backend": "basalt",
+        "values": {"model": "m.basalt", "host": "0.0.0.0", "port": "1919",
+                   "max_context": "32768", "kv": "int8"}}).json()
+    doc = {"version": 2, "models": [{"model": "m.basalt", "max-context": 131072,
+                                     "kv": "k8v4", "ple-io": "ram"}]}
+    r = client.put(f"/api/profiles/{prof['id']}/config-json",
+                   json={"text": json.dumps(doc)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # JSON 側の値が values へ逆写しされ、on も ON 扱いになる (フォームが古い値で起動し直す事故を防ぐ)
+    assert body["synced"] and "max_context" in body["synced"] and "kv" in body["synced"]
+    assert body["values"]["max_context"] == "131072" and body["values"]["kv"] == "k8v4"
+    assert body["on"]["max_context"] is True and body["on"]["config"] is True
+    # values.config は生成物へ繋がり、host/port はフォーム値のまま (JSON の 0.0.0.0 で上書きしない)
+    saved = client.get("/api/profiles").json()
+    p = next(x for x in saved if x["id"] == prof["id"])
+    assert p["values"]["config"] == str(tmp_path / "data/launch" / f"basalt-{prof['id']}.json")
+    assert p["values"]["host"] == "0.0.0.0" and p["values"]["port"] == "1919"
+    # 手編集の印: この後フォームを保存しても自動再生成されず、JSON の 131072 が残る
+    p["values"]["max_context"] = "8192"
+    assert client.put(f"/api/profiles/{p['id']}", json=p).status_code == 200
+    assert json.loads(Path(p["values"]["config"]).read_text())["models"][0]["max-context"] == 131072
+    # 明示的な「フォーム値で作り直す」では再生成される (印が落ちる)
+    assert client.post(f"/api/profiles/{p['id']}/config-json").status_code == 201
+    assert json.loads(Path(p["values"]["config"]).read_text())["models"][0]["max-context"] == 8192
+
+
+def test_put_config_json_rejects_bad_doc(tmp_path: Path):
+    client = _client(tmp_path)
+    prof = client.post("/api/profiles", json={
+        "name": "B", "backend": "basalt",
+        "values": {"model": "m.basalt", "port": "1919"}}).json()
+    url = f"/api/profiles/{prof['id']}/config-json"
+    assert client.put(url, json={"text": "{"}).status_code == 400
+    assert client.put(url, json={"text": '{"version": 1, "models": []}'}).status_code == 400
+    assert client.put(url, json={"text": '{"version": 2, "models": [{}]}'}).status_code == 400
+    assert client.put(url, json={}).status_code == 400
+
+
+def test_get_config_json_follows_linked_file(tmp_path: Path):
+    """values.config が指すファイルを読む — 手書き JSON (data/launch 外) でも表示が実体に追従する。"""
+    client = _client(tmp_path)
+    prof = client.post("/api/profiles", json={
+        "name": "B", "backend": "basalt",
+        "values": {"model": "m.basalt", "port": "1919"}}).json()
+    mine = tmp_path / "hand.json"
+    mine.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt"}]}))
+    p = client.get("/api/profiles").json()
+    p = next(x for x in p if x["id"] == prof["id"])
+    p["values"]["config"] = str(mine)
+    client.put(f"/api/profiles/{prof['id']}", json=p)
+    r = client.get(f"/api/profiles/{prof['id']}/config-json").json()
+    assert r["exists"] is True and r["path"] == str(mine)
+    assert r["config"]["models"][0]["model"] == "m.basalt"
+
+
+def test_unlinked_basalt_profile_sends_cli_flags_without_engine_keys():
+    """on.config=false (解除) は --config を外して CLI フラグ主体に戻す。
+
+    --ple-io / --stall-seconds は serve CLI に無いエンジン側フラグなので、--config が
+    無い状態で送ると argparse の unrecognized で exit 2 になる (2026-12-07) — 送らない。
+    """
+    b = backends.BACKENDS["basalt"]
+    prof = {"values": {"model": "m.basalt", "port": "8090", "max_context": "32768",
+                       "kv": "int8", "ple_io": "ram", "stall_seconds": "120",
+                       "config": "data/launch/basalt-p.json"},
+            "on": {"config": False, "port": True, "model": True, "max_context": True,
+                   "kv": True, "ple_io": True, "stall_seconds": True}}
+    argv = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--config" not in argv
+    assert "--max-context" in argv and "--kv" in argv
+    assert "--ple-io" not in argv and "--stall-seconds" not in argv
+
+
+def test_partial_on_keeps_context_on_profile_save(tmp_path: Path):
+    """on 辞書に無いが値が入った項目は送信対象として生成する — on 欠落で
+    max-context が抜け、エンジン既定 8192 に化ける事故の回帰 (2026-12-07 報告:
+    編集を保存するとコンテキスト長が 8192 になってしまう)。"""
+    client = _client(tmp_path)
+    prof = client.post("/api/profiles", json={
+        "name": "B", "backend": "basalt",
+        "values": {"model": "m.basalt", "port": "1919", "max_context": "131072"}}).json()
+    path = Path(prof["values"]["config"])
+    assert json.loads(path.read_text())["models"][0]["max-context"] == 131072
+    # on を送っても max_context を載せない (改版前の on 辞書相当) で保存し直す
+    prof["on"] = {"model": True, "config": True, "port": True}
+    prof["values"]["max_context"] = "262144"
+    assert client.put(f"/api/profiles/{prof['id']}", json=prof).status_code == 200
+    assert json.loads(path.read_text())["models"][0]["max-context"] == 262144

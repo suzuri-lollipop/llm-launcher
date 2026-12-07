@@ -447,7 +447,8 @@ def test_strata_basalt_card_selection_changes_budget():
 def test_fork_expert_and_ple_placement_recommendations():
     """fork のエキスパート配置 / PLE 配置の推奨:
     - エキスパートは auto (エンジン判定: 離散 GPU → offload、統合メモリ → fused)
-    - PLE (約 48GiB) は RAM に余裕 (96GiB 以上) があれば pinned、無ければ既定 disk
+    - PLE は RAM に余裕 (96GiB 以上) があれば pinned、無ければ既定 disk。
+      テーブルサイズの目安は model.pleGiB (Qwen3.8-Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB)
     - VRAM 常駐 (gpu) は自動推奨しない (1 枚あたり約 48GiB の空きが必要な明示選択)
     - GPU 不明環境では環境ベースの推奨なし / fork 以外のバックエンドには出さない"""
     items = [
@@ -470,6 +471,31 @@ def test_fork_expert_and_ple_placement_recommendations():
     assert got["no_gpu"]["rec"]["ple"] is None
     assert got["sglang"]["rec"]["moe"] is None
     assert got["sglang"]["rec"]["ple"] is None
+
+
+def test_fork_ple_recommendation_uses_model_table_size():
+    """PLE 推奨の why はモデルのテーブルサイズ目安 (model.pleGiB) を使う:
+    Qwen4-35B-A3B (約19GiB) と Qwen3.8-Flash-Next (約48GiB) で数字が違う。
+    pleGiB が無ければ (家系不明) 従来どおり約48GiB。"""
+    qwen4 = {"name": "Qwen4-35B-A3B", "repo": "RadixArk/Qwen4-35B-A3B-NVFP4",
+             "ple": True, "pleGiB": 19, "inkling": False, "ernie": False, "known": True}
+    flash = {"name": "Qwen3.8-Flash-Next", "repo": "RadixArk/Qwen3.8-Flash-Next-NVFP4",
+             "ple": True, "pleGiB": 48, "inkling": False, "ernie": False, "known": True}
+    unknown = {"name": "", "repo": "someone/Unknown", "ple": False, "pleGiB": 0,
+               "inkling": False, "ernie": False, "known": False}
+    items = [
+        {"kind": "rec", "name": "qwen4", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)], ram_gib=128), "sel": _sel(), "engine": None, "model": qwen4},
+        {"kind": "rec", "name": "flash", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)], ram_gib=128), "sel": _sel(), "engine": None, "model": flash},
+        {"kind": "rec", "name": "unknown", "backend": "freetoken-fork",
+         "sys": _hw([_gpu(24, cc=12.0)], ram_gib=128), "sel": _sel(), "engine": None, "model": unknown},
+    ]
+    got = _run(items)
+    assert "約19GiB" in got["qwen4"]["why"]["ple"]
+    assert "約48GiB" in got["flash"]["why"]["ple"]
+    # 家系不明 (pleGiB 0) は従来どおり約48GiB の目安
+    assert "約48GiB" in got["unknown"]["why"]["ple"]
 
 
 # ---------------------------------------------------------------- GGUF ファイル単位の名前 / 家系判定
@@ -519,6 +545,8 @@ def test_gguf_text_bases_excludes_drafter_sidecars():
 def test_ft_model_info_family_detection():
     md = [{"name": "Inkling-2-Mini", "repo_id": "unsloth/Inkling-2-Mini-GGUF"},
           {"name": "Qwen3.8-Flash-Next", "repo_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4"},
+          {"name": "Qwen4-35B-A3B", "repo_id": "RadixArk/Qwen4-35B-A3B-NVFP4"},
+          {"name": "Qwen4-35B-A3B", "repo_id": "unsloth/Qwen4-35B-A3B-GGUF"},
           {"name": "ERNIE-5.5-Flash-Preview", "repo_id": "baidu/ERNIE-5.5-Flash-Preview"},
           {"name": "ERNIE-5.5-Flash-Preview", "repo_id": "baidu/ERNIE-5.5-Flash-Preview-FP8"}]
     got = _run([
@@ -526,6 +554,10 @@ def test_ft_model_info_family_detection():
          "dlReq": {"repo_id": "unsloth/Inkling-2-Mini-GGUF"}},
         {"kind": "ftmodel", "name": "qwen", "mdList": md,
          "dlReq": {"repo_id": "RadixArk/Qwen3.8-Flash-Next-NVFP4"}},
+        {"kind": "ftmodel", "name": "qwen4_nvfp4", "mdList": md,
+         "dlReq": {"repo_id": "RadixArk/Qwen4-35B-A3B-NVFP4"}},
+        {"kind": "ftmodel", "name": "qwen4_gguf", "mdList": md,
+         "dlReq": {"repo_id": "unsloth/Qwen4-35B-A3B-GGUF"}},
         {"kind": "ftmodel", "name": "ernie", "mdList": md,
          "dlReq": {"repo_id": "baidu/ERNIE-5.5-Flash-Preview"}},
         {"kind": "ftmodel", "name": "ernie_fp8", "mdList": md,
@@ -539,12 +571,17 @@ def test_ft_model_info_family_detection():
          "dlReq": {"repo_id": "org/Qwen3.8-Flash-Next-GGUF"}},
     ])
     assert got["inkling"]["mi"] == {"name": "Inkling-2-Mini", "repo": "unsloth/Inkling-2-Mini-GGUF",
-                                    "ple": False, "inkling": True, "ernie": False, "known": True}
+                                    "ple": False, "pleGiB": 0, "inkling": True, "ernie": False, "known": True}
+    # Qwen3.8-Flash-Next (qwen4_exp) と Qwen4-35B-A3B (qwen4_moe) は両方 PLE 搭載。
+    # テーブルサイズだけ違う (Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB) → pleGiB で出し分ける
     assert got["qwen"]["mi"]["ple"] is True and got["qwen"]["mi"]["inkling"] is False
+    assert got["qwen"]["mi"]["pleGiB"] == 48
+    assert got["qwen4_nvfp4"]["mi"]["ple"] is True and got["qwen4_nvfp4"]["mi"]["pleGiB"] == 19
+    assert got["qwen4_gguf"]["mi"]["ple"] is True and got["qwen4_gguf"]["mi"]["pleGiB"] == 19
     # ERNIE 5.5 (本家 / -FP8 兄弟) は ernie 家系 (KV bf16 固定・TP1 専用・投機非対応)
     assert got["ernie"]["mi"] == {"name": "ERNIE-5.5-Flash-Preview",
                                   "repo": "baidu/ERNIE-5.5-Flash-Preview",
-                                  "ple": False, "inkling": False, "ernie": True, "known": True}
+                                  "ple": False, "pleGiB": 0, "inkling": False, "ernie": True, "known": True}
     assert got["ernie_fp8"]["mi"]["ernie"] is True and got["ernie_fp8"]["mi"]["known"] is True
     # 表に無い repo は known=false (質問を絞らない保守側)。repo 名からの家系判定は効く
     assert got["unknown"]["mi"]["known"] is False

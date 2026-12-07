@@ -15,13 +15,18 @@ function defaultsFor(b) {
   });
   return v;
 }
+/* on 辞書を作る。保存済み on が無い (旧プロファイル / 新規) は値の有無から従来動作どおり
+   導出する。保存済み on があるのに on 辞書に載っていない項目は、後から項目として加わった
+   もの: 値が入っていれば送信する — 値があるのに黙って既定 OFF にすると、バックエンド改版で
+   新設した項目 (--parallel → --max-running など) の既存値が編集保存 1 回で消え、
+   コンテキスト長がエンジンの既定 8192 に化ける (2026-12-07 報告)。
+   _basalt_ready / render_argv の「on に無いが値がある」補完と同じ結論に揃える。 */
 function defaultsOn(b, savedValues, savedOn) {
   const on = {};
   (b?.fields || []).forEach(f => {
     if (f.type === "bool") return;
     if (savedOn && f.key in savedOn) on[f.key] = !!savedOn[f.key];
-    else if (savedOn === null) on[f.key] = String((savedValues||{})[f.key] ?? "").trim() !== "" || !!f.default_on; // 旧プロファイル: 従来動作
-    else on[f.key] = !!f.default_on;
+    else on[f.key] = String((savedValues||{})[f.key] ?? "").trim() !== "" || !!f.default_on;
   });
   return on;
 }
@@ -211,11 +216,21 @@ function renderEditor() {
     if (!fs.length) return "";
     return `<div class="sec-h">${esc(sec.label)} <span class="muted" style="font-weight:400">(${fs.length}項目)</span></div>` + fs.map(fieldHtml).join("");
   }).join("");
-  // 起動 JSON 主体モード (Strata 方式 / FreeToken 系): JSON がエンジン引数の正で、
+  // 起動 JSON 主体モード (Strata 方式 / FreeToken 系 / Basalt): JSON がエンジン引数の正で、
   // フォームはユーザー最小パラメータだけ。キャリブレーションの勝者も JSON へ自動記載される
   const launchCap = !!b?.launch_json;
   const cfgPath = String(d.values?.config || "").trim();
-  const minimalFields = ["port", "api_key"]
+  /* Basalt は JSON 駆動バックエンド: --config を繋いだら models / engine は JSON が正で
+     (CLI にはモデル項目を送らない)、フォーム側で値を直してもエンジンには届かない。
+     FreeToken 系と同じ JSON 主体モードで描き、解除も fork と同じ手法で表す —
+     解除 = JSON を一切使わない (on.config=false: --config を外し、フォーム項目が
+     再び CLI フラグとして飛ぶ。JSON ファイル自体は残る)。2026-12-07 報告:
+     「元々 JSON なのに編集で json 化ボタンを出すのは意味がない / JSON 使用中は
+     他のパラメータを非表示にせよ」 */
+  const basaltCap = b?.id === "basalt";
+  const basaltJson = basaltCap && !!cfgPath && !(d.on && d.on.config === false);
+  const basaltUnlinked = basaltCap && !!cfgPath && !!(d.on && d.on.config === false);
+  const minimalFields = (basaltCap ? ["host", "port"] : ["port", "api_key"])
     .map(k => (b?.fields || []).find(f => f.key === k)).filter(Boolean);
   const launchBlock = !launchCap ? "" : (cfgPath ? `
     <div class="sec-h">起動 JSON (Strata 方式) <span class="muted" style="font-weight:400">(エンジンパラメータは JSON 主体・キャリブ結果は自動記載)</span></div>
@@ -239,13 +254,29 @@ function renderEditor() {
       <button type="button" class="ghost" onclick="launchJsonExport()"><svg class=ic aria-hidden=true><use href=#i-file /></svg> 現在のパラメータから起動 JSON を作成 (Strata 方式へ切替)</button>
     </div>
   `);
-  // Basalt: フォームの値から basalt_config.json (v2) を生成し、プロファイルの --config に繋ぐ
-  const basaltBlock = (b?.id === "basalt") ? `
-    <div class="row" style="gap:8px;margin:2px 2px 10px">
-      <button type="button" class="ghost" onclick="basaltConfigExport()"><svg class=ic aria-hidden=true><use href=#i-file /></svg> 現在のパラメータから basalt_config.json を作成</button>
+  // Basalt: --config が有るときは JSON が正 — JSON 表示/編集だけ出し、他項目は非表示 (解除で全項目モードへ)
+  const basaltBlock = !basaltCap ? "" : (basaltJson ? `
+    <div class="sec-h">設定 JSON (basalt_config.json v2) <span class="muted" style="font-weight:400">(モデル / engine は JSON が正 — CLI には送りません)</span></div>
+    <div class="fitem"><label class="f" for="ed-config">設定 JSON パス</label>
+      <input type="text" id="ed-config" class="mono" data-fkey="config" value="${esc(cfgPath)}" readonly>
+      <div class="row" style="gap:8px;margin-top:6px">
+        <button type="button" class="ghost" onclick="basaltJsonShow()">JSON 表示 / 編集</button>
+        <button type="button" class="ghost" onclick="basaltConfigExport()">フォーム値で作り直す</button>
+        <button type="button" class="ghost" onclick="basaltJsonRelease()">解除 (JSON を使わない・全項目モードへ)</button>
+      </div>
+      <textarea id="ed-basalt-json" class="mono" hidden style="width:100%;min-height:240px;margin-top:6px"></textarea>
+      <button type="button" id="ed-basalt-save" class="ghost" onclick="basaltJsonSave()" hidden style="margin-top:6px">JSON を保存 (フォーム値も追従)</button>
     </div>
-    <div class="muted" style="font-size:11px;margin:0 2px 10px">※ --config を設定すると models / engine は JSON が正になります (--model / --gpu / --parallel などモデル項目は送りません)</div>` : "";
-  const paramsHtml = (launchCap && cfgPath) ? launchBlock : launchBlock + basaltBlock + fieldsHtml;
+    <div class="sec-h">接続 (CLI に送る項目) <span class="muted" style="font-weight:400">(モデル / engine は上の JSON が正)</span></div>
+    ${minimalFields.map(fieldHtml).join("")}
+  ` : `
+    <div class="row" style="gap:8px;margin:2px 2px 10px">
+      <button type="button" class="ghost" onclick="basaltConfigExport()"><svg class=ic aria-hidden=true><use href=#i-file /></svg> ${basaltUnlinked ? "フォーム値から basalt_config.json を作り直す (JSON 主体へ再接続)" : "現在のパラメータから basalt_config.json を作成"}</button>
+    </div>
+    ${basaltUnlinked ? `<div class="muted" style="font-size:11px;margin:0 2px 10px">※ 解除中です — ${esc(cfgPath)} は残っていますが使いません (上のフォーム値が CLI フラグとして飛びます)。JSON 主体へ戻すには上のボタンで作り直してください</div>` : `
+    <div class="muted" style="font-size:11px;margin:0 2px 10px">※ basalt は設定 JSON 駆動です — 「作成」で --config が繋がり、以降の編集は JSON 主体モード (モデル / engine は JSON 編集) になります</div>`}`);
+  const paramsHtml = ((launchCap && cfgPath) || basaltJson) ? launchBlock + basaltBlock
+                     : launchBlock + basaltBlock + fieldsHtml;
   const legacyExtra = String(d.extra_args || "").trim();
   sheet.innerHTML = `
     <h3>${d.id ? "プロファイル編集" : "新規プロファイル"}</h3>
@@ -355,6 +386,40 @@ async function basaltConfigExport() {
     await refresh(false);
     openEditorDom(d.id);   // 最新プロファイルで開き直す (同一 URL の go() では再構築されない)
   } catch (e) { toast("作成失敗: " + e.message); }
+}
+/* Basalt JSON 主体モード: 設定 JSON を見て編集する。保存するとサーバーが values へ
+   逆写し (解除して全項目モードに戻ったとき、フォームが古い値で起動し直す事故を防ぐ) */
+async function basaltJsonShow() {
+  const d = S.editing;
+  const ta = $("#ed-basalt-json"), sv = $("#ed-basalt-save");
+  if (!ta.hidden) { ta.hidden = true; sv.hidden = true; return; }
+  try {
+    const r = await api(`/api/profiles/${d.id}/config-json`);
+    ta.value = r.exists ? JSON.stringify(r.config, null, 2) : "";
+    ta.hidden = false; sv.hidden = false;
+  } catch (e) { toast("読めません: " + e.message); }
+}
+async function basaltJsonSave() {
+  const d = S.editing;
+  try {
+    const r = await api(`/api/profiles/${d.id}/config-json`,
+                        {method:"PUT", body:{text: $("#ed-basalt-json").value}});
+    /* サーバーが JSON から逆写しした項目だけ draft へ取り込む — 「保存」で
+       フォームの古い値が JSON を上書きしないため */
+    for (const k of (r.synced || [])) d.values[k] = r.values[k];
+    d.on = r.on;
+    toast("設定 JSON を保存しました — 「保存」で確定します (フォーム値も JSON に追従)");
+    renderEditor();
+    schedulePreview();
+  } catch (e) { toast("保存失敗: " + e.message); }
+}
+/* 解除 = JSON を一切使わない (FreeToken fork と同じ思想): on.config=false で
+   --config を外し、フォーム項目が再び CLI フラグとして飛ぶ。ファイルは残る。 */
+function basaltJsonRelease() {
+  S.editing.on = S.editing.on || {};
+  S.editing.on.config = false;
+  renderEditor();               // 全項目モード表示へ (保存して確定)
+  toast("解除しました — 「保存」で確定します (JSON ファイル自体は残ります)");
 }
 async function launchJsonShow(btn) {
   const d = S.editing;

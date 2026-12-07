@@ -63,6 +63,11 @@
   "help": "start the API unloaded (the engine and the vision encoder start with the first request)",
   "type": "bool"
  },
+ "--loop-direct-t1": {
+  "aliases": [],
+  "help": "looped adapter (opt-in): automatically run non-thinking requests (enable_thinking=false) with stock single-pass (loop_passes=1) unless the request explicitly sets loop_passes (also \"loop_direct_t1\": t",
+  "type": "bool"
+ },
  "--max-queue": {
   "aliases": [],
   "help": "maximum inference calls waiting beyond effective engine slots; 0 refuses overload",

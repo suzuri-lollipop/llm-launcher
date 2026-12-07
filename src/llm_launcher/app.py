@@ -26,7 +26,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from . import __version__
 from .auth import (COOKIE_NAME, REMEMBER_TTL, TOKEN_TTL, AuthError, AuthManager)
 from .backends import (SECTIONS_JA, BACKENDS, FORK_CLONE_DIRS, api_key_from_argv,
-                       backend_for, basalt_config_for, fork_dir, fork_model_root,
+                       backend_for, basalt_config_for, basalt_legacy_values,
+                       fork_dir, fork_model_root,
                        launch_json_path, port_from_argv, python_candidates, replace_arg,
                        resolve_port, sections_order, supported_models)
 from .process import VIA_SIMPLE, VIA_UI, ProcessManager, port_in_use
@@ -42,8 +43,8 @@ from .coding_eval import CodingEvalManager
 from .installer import (INSTALL_SPECS, ActiveJobError, InstallError, InstallManager,
                         cached_tags, clone_exists, current_ref, fork_tags, install_tool)
 from .models import (ModelError, build_inventory, classify_gguf_files, delete_entry,
-                     hf_hub_cache_dir, profile_cache_misses, scan_data_models,
-                     scan_hf_cache)
+                     hf_hub_cache_dir, profile_cache_misses, prune_orphan_hf_blobs,
+                     scan_data_models, scan_hf_cache)
 from . import datadir
 from . import maya_setup
 from . import oom
@@ -361,6 +362,9 @@ class ModelDeleteBody(BaseModel):
     id: str = Field(min_length=1, max_length=1024)
     # プロファイルが参照していても削除する (UI は参照一覧を見せて確認後に送る)
     force: bool = False
+    # GGUF 量子化 (エントリの gguf 一覧の name / 実ファイル)。空 = エントリ全体。
+    # GGUF repo は全量子化が 1 repo に入るため量子化単位の削除に使う
+    file: str = ""
 
 
 class PlaygroundChatBody(BaseModel):
@@ -1185,7 +1189,10 @@ def create_app(root: Path) -> FastAPI:
         # Basalt はモデルが入っていれば保存と同時に設定 JSON も作る (フォームの値をそのまま
         # 反映した v2 config)。モデル未設定 (mock 用途) は作らず、後から作成ボタンで補える。
         # 複製 / インポートで他プロファイルの生成 JSON を引き継いだ場合も、この ID 専用の
-        # パスへ作り直す (共有すると片方の変更がもう片方へ漏れる)。
+        # パスへ作り直す (共有すると片方の変更がもう片方へ漏れる) — 手編集の印も落として
+        # 再生成対象に戻す。
+        if data.get("backend") == "basalt":
+            data.get("values", {}).pop("config_manual", None)
         if data.get("backend") == "basalt" and _basalt_should_seed(data):
             try:
                 _path, rel, _cfg = _basalt_config_write(_basalt_ready(data))
@@ -1434,9 +1441,13 @@ def create_app(root: Path) -> FastAPI:
     def _basalt_ready(prof: dict[str, Any]) -> dict[str, Any]:
         """生成用のコピー: on に載っていない (= 呼び出し側が部分的な on を送った) 項目でも、
         値が入っていれば有効として扱う (render_argv の旧来動作と同じ)。明示 OFF は尊重する。
+
+        values は v0.6 以前のキー名 (parallel など) を現行キーへ寄せるため
+        basalt_legacy_values を通す — on の補完と basalt_config_for が同じキーを見る。
         """
         out = dict(prof)
-        vals = dict(out.get("values") or {})
+        vals = basalt_legacy_values(out.get("values"))
+        out["values"] = vals
         on = out.get("on")
         if isinstance(on, dict):
             on = dict(on)
@@ -1461,10 +1472,14 @@ def create_app(root: Path) -> FastAPI:
         """このランチャーが管理してよい設定 JSON か (未設定 or data/launch の生成物)。
 
         手書き JSON を指しているプロファイルや、config を明示 OFF にしたものは触らない
-        (保存のたびに上書きしてユーザーの編集を壊さないため)。
+        (保存のたびに上書きしてユーザーの編集を壊さないため)。config_manual は
+        「編集画面で JSON を直接保存した」印 — フォーム値の自動再生成だけは止まり、
+        JSON 主体モード (on.config=true) と編集画面の表示はそのまま続く。
         """
         v = prof.get("values") or {}
         cur = str(v.get("config") or "").strip()
+        if cur and str(v.get("config_manual") or "").strip():
+            return False
         on = prof.get("on")
         if isinstance(on, dict) and on.get("config") is False:
             return False
@@ -1489,10 +1504,14 @@ def create_app(root: Path) -> FastAPI:
     @app.get("/api/profiles/{profile_id}/config-json")
     async def get_config_json(profile_id: str) -> dict[str, Any]:
         prof = _basalt_config_profile(profile_id)
-        path = _basalt_config_path(profile_id)
+        # values.config が指すファイルを読む (data/launch 生成物以外 = 手書き JSON でも
+        # 表示が実体に追従する)。未設定ならこの ID 専用の生成予定パス。
+        cur = str((prof.get("values") or {}).get("config") or "").strip()
+        path = Path(os.path.expanduser(cur)) if cur else _basalt_config_path(profile_id)
+        if not path.is_absolute():
+            path = root / path
         if not path.is_file():
-            return {"ok": True, "exists": False, "path": str(path),
-                    "current": str((prof.get("values") or {}).get("config") or "")}
+            return {"ok": True, "exists": False, "path": str(path), "current": cur}
         try:
             doc = json.loads(path.read_text("utf-8"))
         except ValueError as e:
@@ -1505,7 +1524,9 @@ def create_app(root: Path) -> FastAPI:
         """現在のフォーム値から basalt の設定 JSON を作り直し、プロファイルの --config に繋ぐ。"""
         prof = _basalt_config_profile(profile_id)
         try:
-            path, rel, cfg = _basalt_config_write(prof)
+            # 呼び出し側 (ウィザード保存後の再生成) が部分的な on を送っても、値が入った
+            # 項目は生成に含める (_basalt_ready と同じ補完)。明示 OFF は尊重する。
+            path, rel, cfg = _basalt_config_write(_basalt_ready(prof))
         except ValueError as e:
             raise HTTPException(400, str(e))
 
@@ -1513,6 +1534,8 @@ def create_app(root: Path) -> FastAPI:
             for p in lst:
                 if p.get("id") == profile_id:
                     p.setdefault("values", {})["config"] = rel
+                    # 明示的な作り直しなので手編集の印を落とす (以後の保存は再生成対象)
+                    p["values"].pop("config_manual", None)
                     if not isinstance(p.get("on"), dict):
                         p["on"] = {}
                     p["on"]["config"] = True
@@ -1521,6 +1544,98 @@ def create_app(root: Path) -> FastAPI:
             return False
         profiles_store.mutate(_set)
         return {"ok": True, "path": str(path), "config": cfg}
+
+    def _basalt_backfill(prof: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+        """編集保存した設定 JSON の models[0] / server / engine をフォーム項目へ逆写しする。
+
+        basalt は --config 下で JSON が正 (CLI にモデル項目を送らない) なので、JSON 側が
+        フォームの値と食い違っても起動には現れない。編集ダイアログは JSON 主体モードでは
+        非 JSON 項目を描画しないが、解除 (全項目モード) した瞬間に古いフォーム値が正に
+        なってコンテキスト長が化ける — JSON を保存した時点でフォームを JSON に追従させる。
+        server の host / port と model はフォームの値を維持する (接続情報とモデルはフォーム側
+        が正で、host は 0.0.0.0 / 空の往復で空にならないよう保つ。JSON に無い項目は on を
+        立てない — 後からフォームで ON にできる)。
+        """
+        vals = dict(prof.get("values") or {})
+        on = prof.get("on")
+        on = dict(on) if isinstance(on, dict) else {}
+        touched: list[str] = []
+        models = cfg.get("models")
+        m = models[0] if isinstance(models, list) and models and isinstance(models[0], dict) else {}
+        srv = cfg.get("server") if isinstance(cfg.get("server"), dict) else {}
+        eng = cfg.get("engine") if isinstance(cfg.get("engine"), dict) else {}
+        fields = {f["key"]: f for f in BACKENDS["basalt"]["fields"]}
+        for name, val in {**srv, **eng, **m}.items():
+            key = name.replace("-", "_")
+            f = fields.get(key)
+            # host / port は --config でも CLI が運ぶ (CLI が JSON より優先) = フォームが正。
+            # model / config / api_key もフォーム側が正なので JSON 側では上書きしない。
+            if f is None or key in ("model", "config", "api_key", "host", "port") or val is None:
+                continue
+            if f["type"] == "bool":
+                vals[key] = bool(val)
+            else:
+                vals[key] = str(val)
+            on[key] = True
+            touched.append(key)
+        for key in ("host", "port"):
+            if str(vals.get(key) or "").strip():
+                on[key] = True
+        if str(vals.get("model") or "").strip():
+            on["model"] = True
+        return {"values": vals, "on": on, "synced": touched}
+
+    @app.put("/api/profiles/{profile_id}/config-json")
+    async def put_config_json(profile_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """編集した basalt 設定 JSON を保存し、--config に繋ぎ、values へ逆写しする。
+
+        作成 (POST) と違いフォームからの再生成ではないため、values に config_manual の印を
+        置いて update_profile の自動再生成だけ止める (on.config は true のまま = JSON 主体
+        モードは続く) — 「保存のたびにフォーム値で作り直し」はユーザーの手編集を黙って
+        捨てる (2026-12-07 報告: JSON を直しても編集保存で元に戻る)。
+        """
+        prof = _basalt_config_profile(profile_id)
+        raw = body.get("text")
+        if isinstance(raw, str):
+            try:
+                doc = json.loads(raw)
+            except ValueError as e:
+                raise HTTPException(400, f"JSON として解析できません: {e}")
+        elif isinstance(raw, dict):
+            doc = raw
+        else:
+            raise HTTPException(400, "text (JSON 文字列) を指定してください")
+        if not isinstance(doc, dict) or doc.get("version") != 2:
+            raise HTTPException(400, "basalt 設定 JSON は version: 2 のオブジェクトでありません")
+        models = doc.get("models")
+        if not isinstance(models, list) or not models or not isinstance(models[0], dict) \
+                or not str(models[0].get("model") or "").strip():
+            raise HTTPException(400, "models[0].model (モデルのパス) を指定してください")
+        path = _basalt_config_path(profile_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        rel = str(path)
+        back = _basalt_backfill(prof, doc)
+
+        def _set(lst: list) -> dict:
+            for i, p in enumerate(lst):
+                if p.get("id") != profile_id:
+                    continue
+                p.setdefault("values", {})["config"] = rel
+                # 手編集の印: 以後の「保存」でフォーム値の自動再生成を受け付けない
+                # (JSON 主体モード自体は on.config=true のまま続く)
+                p["values"]["config_manual"] = "1"
+                if not isinstance(p.get("on"), dict):
+                    p["on"] = {}
+                p["on"]["config"] = True
+                p["values"].update(back["values"])
+                p["on"].update(back["on"])
+                p["updated_at"] = now()
+                return p
+            raise HTTPException(404, "プロファイルが見つかりません")
+        prof = profiles_store.mutate(_set)
+        return {"ok": True, "path": str(path), "config": doc, "synced": back["synced"],
+                "values": prof["values"], "on": prof["on"]}
 
     # ------------------------------------- Strata / Maya の config args (ウィザード ③)
     # エンジン本体のノブ (コンテキスト長 / KV 形式 / TP) は strata-<model>.json /
@@ -2504,11 +2619,24 @@ def create_app(root: Path) -> FastAPI:
             models_cache_state["ts"] = time.monotonic()
         return models_cache_state["data"]
 
+    @app.post("/api/models/prune-orphans")
+    async def models_prune_orphans() -> dict[str, Any]:
+        """HF キャッシュの共有 blob のうち、どの snapshot からも参照されない
+        残骸を掃除する (モデルを消したときの実体残り / 中断された DL の後始末)。
+        権限はモデル削除と同じ install。ダウンロード中は走らせない。"""
+        if _models_busy_dirs():
+            return {"ok": True, "freed_bytes": 0,
+                    "note": "ダウンロード中のため孤立 blob の掃除はスキップしました"}
+        out = await asyncio.to_thread(prune_orphan_hf_blobs, root, profiles_store.load())
+        models_cache_state["data"] = None
+        hf_cache_state["data"] = None
+        return out
+
     @app.delete("/api/models")
     async def models_delete(body: ModelDeleteBody) -> dict[str, Any]:
         try:
             out = await asyncio.to_thread(
-                delete_entry, root, body.id, force=body.force,
+                delete_entry, root, body.id, force=body.force, file=body.file,
                 profiles=profiles_store.load(), sessions=list(manager.sessions.values()),
                 busy_dirs=_models_busy_dirs())
         except ModelError as e:
