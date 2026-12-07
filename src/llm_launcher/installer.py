@@ -794,11 +794,17 @@ class InstallManager:
                 raise InstallError("CUDA の nvcc が見つかりません (Basalt のエンジンビルドには "
                                    "CUDA 13 が必要です。CUDA をインストールし、PATH か "
                                    "CUDACXX / CUDA_HOME で場所を指定してください)")
+            # -DBASALT_MODELS は必須 (Basalt 0.6.0 の breaking change #731): 無いと configure が
+            # "BASALT_MODELS is not set" で止まる。"all" は cmake/models.cmake の
+            # BASALT_BUILTIN_MODELS を追うので、後からモデルが増えた build folder も取りこぼさない
+            # (リストを書くとそれを覚えたまま後から増えたモデルが抜ける)。release / CI / Docker image は
+            # すべて "all" を渡すので、launcher も同じ stance をとる — どの pack でも読める形にする。
             # 実行時点では clean で build/ が消えているかもしれないので、計画段階の実在チェック
             # では止めず cmake 側に再構築させる (構成は差分なし、ビルドは no-op で速い)
             steps.append({"name": "cmake",
                           "argv": ["cmake", "-S", ".", "-B", "build",
                                    "-DCMAKE_BUILD_TYPE=Release",
+                                   "-DBASALT_MODELS=all",
                                    f"-DCMAKE_CUDA_COMPILER={nvcc}"],
                           "cwd": str(module_dir)})
             steps.append({"name": "cmake-build",

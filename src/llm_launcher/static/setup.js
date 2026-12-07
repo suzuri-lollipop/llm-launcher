@@ -1452,7 +1452,16 @@ const CF_MOE_FT = [["auto", "auto", "既定"], ["offload", "offload", ""], ["fus
 /* PLE 配置 (--ple-backend): disk = 必要時にチェックポイントから読む (エンジン既定) /
    pinned = ピン留めホスト RAM に一括ロード / gpu = VRAM 常駐 (fork 独自)。 */
 const CF_PLE_FT = [["disk", "disk", "既定"], ["pinned", "RAM", ""], ["gpu", "VRAM", ""]];
+/* basalt の PLE 配置 (--ple-io): direct = pack を 4 KiB ランダム読みで行単位に読む
+   (エンジン既定・RAM 不要) / ram = 起動時に表ごと RAM へ取り込み行取得を RAM 読み速さにする。
+   FreeToken の --ple-backend (disk/pinned/gpu) とは別フラグで、VRAM 常駐は無い。
+   "" = 上流既定に任せる (JSON に書かない)。 */
+const CF_PLE_BS = [["", "SSD から読む (エンジン既定)", "既定"], ["ram", "RAM に取り込む", "推奨"]];
 const CF_PAR = [["1", "1", ""], ["2", "2", ""], ["4", "4", ""], ["8", "8", ""]];
+/* basalt v0.7.0 の --max-running は 1..64 (RUNNING_MAX)。CF_PAR (1-8) は他バックエンド
+   共有なので触らず、basalt の par 質問だけこちらの 1-64 を使う。 */
+const CF_PAR64 = [["1", "1", ""], ["2", "2", ""], ["4", "4", ""], ["8", "8", ""],
+                  ["16", "16", ""], ["32", "32", ""], ["64", "64", ""]];
 const CF_TP = [["1", "1", ""], ["2", "2", ""], ["4", "4", ""], ["8", "8", ""]];
 /* 最大出力トークン (max_tokens 省略時の生成上限)。コード生成は1応答が長くなりやすいので
    32K を推奨 (エンジン既定と同じ。ファイル丸ごとの生成にも十分で、KV予約的にも並列を落とさない)。
@@ -1539,6 +1548,83 @@ function ftModelInfo(dlReq, job, mdList, modelPath, localList) {
            inkling: /inkling/i.test(src), ernie: /ernie/i.test(src), known: !!ent };
 }
 
+/* basalt: 選択モデルのアーキテクチャ家系 (docs/models/index.md の表が正)。
+   --kv の受け入れ値と --max-context の上限は家系ごとに違い、エンジン起動時に不正値を
+   拒否する — Hy4-flash で --kv int8 は "--kv int8: the latent caches are fp16 (the
+   default) or fp8" で exit 2、Qwen3.8-27B の 512K は "beyond the model's 262144" で
+   同じく落ちる (2026-12-07 実測)。③ の選択肢を出し分けるために家系を判定する。 */
+const BS_KV = {
+  qwen4exp:   ["fp16", "int8", "q4_0", "nvfp4", "k8v4", "k8v5"],
+  qwen35:     ["fp16", "int8", "nvfp4", "k8v5"],
+  qwen35moe:  ["fp16", "int8", "nvfp4", "k8v5"],   /* Qwen3.6-35B-A3B (同じ検証経路) */
+  deepseek41: ["fp8", "fp16"],
+  hy4flash:   ["fp16", "fp8"],
+  inkling2:   ["fp16", "fp8", "int8", "nvfp4"],
+  gemma4:     ["fp16", "fp8"],
+  ernie55:    ["fp8", "fp16"],
+  glm5next:   ["fp16"],
+};
+/* trained 長 (これを超えると --rope-scaling yarn が要る = エンジンが拒否) */
+const BS_CTX_MAX = { qwen35: 262144, gemma4: 262144 };
+/* 家系ごとの gpu-mode 受け入れと最大枚数 (module/basalt docs/models/<家系>.md と
+   起動時検査が正 — 範囲外はエンジンが起動を拒否する)。peer = メインが全層を保持し
+   他カードが補助、split = 層を分割。メインが全エキスパートを持つ家系 (Qwen4-35B-A3B
+   など) は peer で 2 枚目が「would hold nothing」として落ちる (2026-12-07 実測:
+   ウィザード既定の all+peer で Qwen4-35B-A3B が exit 1)。出典の無い家系 (glm52b) と
+   家系不明は表に出さない = 単一カードのみ勧め、複数枚は明示選択に任せる。 */
+const BS_GPU_MODE = {
+  qwen4exp:   { peer: 4, split: 8 },
+  deepseek41: { peer: 5, split: 2 },
+  hy4flash:   { peer: 4, split: 2 },
+  qwen35:     { peer: 2, split: 8 },
+  inkling2:   { peer: 2, split: 2 },
+  ernie55:    { peer: 4, split: 2 },
+  glm5next:   { peer: 2, split: false },
+};
+/* PLE (Engram / n-gram) テーブルの目安 GiB — --ple-io ram が確保する RAM 量として推奨に出す。
+   表を持たない家系は質問自体を出さない (持たない家系に --ple-io を渡すとエンジンが
+   起動を拒否する — --kv の受け入れ値と同じ出し分け。--ple-io を parse するのは
+   qwen4exp / hy4flash / deepseek41 のアダプタだけ)。
+   載せるのはサイズを docs が示す家系だけ (Hy4-flash の Engram は pack 内に 63.4 GB
+   = 約59 GiB、Qwen3.8-Flash-Next の n-gram 表は約48 GiB、Qwen4-35B-A3B の IQ4_NL 表は
+   約19 GiB — 同一アーキ (qwen4exp) で表の大きさが違うので名前で分ける)。
+   DeepSeek-V4.1-Flash も --ple-io を受け付けるが表の大きさを示す出典が無いため
+   ③ では聞かない (編集画面の PLE フィールドで設定可)。 */
+function bsPleGiB(fam, src) {
+  const s = String(src || "");
+  if (fam === "hy4flash") return 59;
+  if (fam === "deepseek41") return 0;      // 対応するがサイズの出典なし → 聞かない
+  if (fam === "qwen4exp") return /qwen4-?35b/i.test(s) ? 19 : 48;
+  return 0;
+}
+function bsFamily(src) {
+  const s = String(src || "");
+  if (/qwen3[.-]?(8|6)/i.test(s))                       /* 27B = qwen35 / 3.6-35B = qwen35moe */
+    return /flash/i.test(s) ? "qwen4exp" : (/27b/i.test(s) ? "qwen35" : "qwen35moe");
+  if (/qwen4/i.test(s)) return "qwen4exp";
+  if (/deepseek/i.test(s)) return "deepseek41";
+  if (/hy4/i.test(s)) return "hy4flash";
+  if (/inkling/i.test(s)) return "inkling2";
+  if (/gemma/i.test(s)) return "gemma4";
+  if (/ernie/i.test(s)) return "ernie55";
+  if (/glm/i.test(s)) return "glm5next";
+  return "";
+}
+function bsModelInfo(dlReq, job, mdList, modelPath, localList) {
+  let repo = String((dlReq || {}).repo_id || (job || {}).repo_id || "");
+  if (!repo && modelPath) {
+    const hit = (localList || []).find(m => m.snapshot && String(modelPath).startsWith(String(m.snapshot)));
+    if (hit) repo = String(hit.repo_id || "");
+  }
+  const ent = (mdList || []).find(m => m.repo_id === repo);
+  const src = (ent ? String(ent.name) : "") || repo;
+  const fam = bsFamily(src);
+  const pleGiB = bsPleGiB(fam, src);
+  return { repo, name: ent ? String(ent.name) : "", family: fam,
+           kv: BS_KV[fam] || null, ctxMax: BS_CTX_MAX[fam] || 1048576,
+           pleGiB, known: !!ent };
+}
+
 /* backend + 環境 + 現在の選択 + Strata / Maya エンジン値 → 質問ごとの推奨 {v, why}。
    sel = {ctx, kv, tp, par, gpu} (ctx は freetoken では 1 人あたり)、
    engine = {parallel, recContext} (strata / maya の config 由来。無ければ null)。
@@ -1569,17 +1655,31 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
     rec.kv = { v: "auto", why: "ERNIE 5.5 の KV は bf16 固定 (HCA window + 全履歴 DSA slab) — KV 量子化 (--kv-cache-dtype) は非対応" };
   if (backend === "basalt")
     rec.vis = { v: "dynamic", why: "エンジンが必要時に読む — 常駐VRAMなし" };
+  /* basalt PLE 配置 (--ple-io): 表を SSD から 4 KiB ランダム読みすると、長いプロンプトの
+     PLE 層で disk 待ちが重なり stall 停止 (--stall-seconds 既定 60 秒) を招く実測あり
+     (Hy4-flash 278K prompt、layer 1 / 11 / 21 で 60 s 停止)。RAM に表分の空きが有れば
+     ram を推奨 (表は Hy4-flash 約59GiB / Flash-Next 約48GiB。エンジンが表の分を先に
+     確保し expert 階層を縮めるので、空きが足りない箱では推奨しない)。 */
+  if (backend === "basalt" && model && model.pleGiB && hw && hw.ramGiB) {
+    rec.ple = hw.ramGiB >= model.pleGiB + 64
+      ? { v: "ram", why: `PLE テーブル 約${model.pleGiB}GiB を RAM に取り込みます — 行読みが RAM 速度になり、長プロンプトの disk 待ち stall を避けられます (この PC の RAM ${Math.round(hw.ramGiB)}GiB)` }
+      : { v: "", why: `RAM ${Math.round(hw.ramGiB)}GiB では表 約${model.pleGiB}GiB を取り込めません — SSD 読みのまま据えます (長いプロンプトで stall するときは --stall-seconds を上げてください)` };
+  }
   if (!hw) return rec;   // GPU 不明 → 環境ベースの推奨は出さない (workload 推奨だけ)
 
   /* 使うカードの VRAM 合計: strata/basalt/maya はカード選択に従う。
      他は TP 数 n 枚分 (既定 1、大きいカード順)。同一構成想定で n × 最小 VRAM。 */
   let cards = hw.gpus;
   if (backend === "strata" || backend === "basalt" || backend === "maya") {
-    const g = String(sel.gpu ?? "auto").trim();
-    if (g && g !== "auto") {
+    const g = String(sel.gpu ?? "all").trim();
+    /* basalt v0.7.0 は gpu "auto" を拒否する (空 = GPU 0 単独 / all = 全カード)。
+       all (既定) は全カード、番号一覧は選ばれたカード、空は GPU 0 単独。 */
+    if (g && g !== "all") {
       const idx = g.split(",").map(s => s.trim());
       const picked = hw.gpus.filter(x => idx.includes(x.index));
       if (picked.length) cards = picked;
+    } else if (g === "" && backend === "basalt") {
+      cards = hw.gpus.slice(0, 1);   // 空 = GPU 0 単独
     }
   } else {
     const n = Math.max(1, Math.min(Number(sel.tp) || 1, hw.gpus.length));
@@ -1618,10 +1718,12 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
       ? `${budgetTxt} ÷ ${shared ? "共有KV" : parNow + "並列"} → ${CF_TOK(ctxV)} が収まる`
       : `${budgetTxt} — 最小でも収まらない見込み。コンテキスト短縮 / GPU分割増 / KV圧縮を検討` };
   const slot = ctxN * kvB / 2 ** 30;
-  const parFit = [1, 2, 4, 8].filter(p => (shared ? 1 : p) * slot <= budget);
+  /* basalt は 1〜64 (max-running)。他は 1〜8。 */
+  const parPool = shared ? [1, 2, 4, 8, 16, 32, 64] : [1, 2, 4, 8];
+  const parFit = parPool.filter(p => (shared ? 1 : p) * slot <= budget);
   let parV = parFit.length ? parFit[parFit.length - 1] : 1;
   let parWhy = shared
-    ? `${budgetTxt}。KVは全員で共有 — 並列数を増やしても総量は増えない`
+    ? `${budgetTxt}。KVは全員で共有 — 並列数を増やしても総量は増えない (1〜64 から選べます)`
     : `${budgetTxt} ÷ 1スロット約${slot.toFixed(1)}GB — ${CF_TOK(ctxN)} × ${sel.kv || "bf16"}`;
   if (shared) parV = vram >= 16 ? 4 : vram >= 8 ? 2 : 1;
   if (!shared && slot > budget) parWhy += " — 1スロットでも収まらない見込み";
@@ -1641,9 +1743,20 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
       : tight && ccMin >= 7.5
         ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減 — int8` }
         : { v: "auto", why: `${vramTxt} に余裕 → エンジンにまかせる` };
-  else if (backend === "strata" || backend === "maya" || backend === "basalt")
+  else if (backend === "strata" || backend === "maya")
     rec.kv = tight ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減` }
            : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先` };
+  else if (backend === "basalt")
+    /* 家系が受け付ける形式のみから選ぶ (不正値はエンジンが起動を拒否する)。
+       タイトなら圧縮形式を先頭に探す — Hy4-flash / Gemma 4 は fp8 が圧縮の受け口で
+       int8 は無いため、int8 優先で探すと選べない値を推奨してしまう。 */
+    rec.kv = (() => {
+      const ok = (model && model.kv) || ["fp16", "int8"];
+      const comp = ok.find(x => x !== "fp16") || ok[0];
+      return tight
+        ? { v: comp, why: `${vramTxt} はタイト → ${comp} で圧縮 (このモデルの選択肢: ${ok.join(" / ")})` }
+        : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先 (このモデルの選択肢: ${ok.join(" / ")})` };
+    })();
 
   /* エキスパート配置 / PLE 配置 (freetoken fork): エキスパートは auto = エンジン判定
      (離散 GPU → offload、統合メモリ → fused) に任せるのを推奨。PLE テーブルの目安は
@@ -1746,7 +1859,7 @@ function cfCtxList() {
    ユーザーの選択自体は動かさない (タグと根拠の表示だけ)。 */
 function cfApplyRec() {
   const cfg = W.cfgRendered || RUNCFG[W.backend] || {};
-  const recs = cfRecommend(W.backend, W.hw, cfSelNow(), W.cfgEngine, cfCtxList(), W.ftModel);
+  const recs = cfRecommend(W.backend, W.hw, cfSelNow(), W.cfgEngine, cfCtxList(), (W.backend === "basalt" ? W.bsModel : W.ftModel));
   for (const id of CF_ORDER) {
     const el = document.querySelector(`#cf-${id}`);
     if (!el || !cfg[id]) continue;
@@ -1794,6 +1907,14 @@ function cfSyncHints() {
     setInfo(`#cf-${id}-info`, info);
     hint.textContent = line;
     hint.classList.toggle("hidden", !line);
+  }
+  /* basalt の gpu-mode 補足 (カード選択の直後に出す質問) */
+  const gmSec = (cfg.tp || {}).gpuMode;
+  const gmHint = document.querySelector("#cf-gpumode-hint");
+  if (gmSec && gmHint) {
+    setInfo("#cf-gpumode-info", gmSec.hint || "");
+    gmHint.textContent = "";
+    gmHint.classList.add("hidden");
   }
 }
 /* 稼働設定 (③) の質問セット。画面の質問順は全バックエンド共通で
@@ -1897,20 +2018,31 @@ const RUNCFG = {
      FreeToken 基準の GPU 分割質問と同じ位置で gpu を聞く */
   "basalt": { regen: "config-json", model: "model",
     ctx: { key: "max_context", label: "コンテキスト長",
-           hint: "プロンプト+生成で共有します。並列数を増やすと 1 スロットあたりは コンテキスト÷並列 になります",
+           hint: "プロンプト+生成で 1 スロットが使う長さです。並列 (max-running) はこの長さを分割しません — KV はプールから各スロットへ必要量だけ配られます",
            opts: [["8192", "8K", "既定"], ["32768", "32K", ""],
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
     kv: { key: "kv", label: "KVキャッシュ形式",
-          hint: "fp16=品質優先 / int8=VRAM半減 / q4_0・k8v4=さらに圧縮",
+          hint: "fp16=品質優先 / int8=VRAM半減 / q4_0・k8v4=さらに圧縮。このモデルが受け付ける形式だけ出します (他家系の形式はエンジンが起動を拒否)",
           opts: [["fp16", "fp16", "既定"], ["int8", "int8", ""],
                  ["q4_0", "q4_0", ""], ["k8v4", "k8v4", ""]], cur: v => v },
     tp: { key: "gpu", label: "GPU の使い方", short: "GPU", gpusFrom: "system",
-          hint: "auto は全 Blackwell カード、番号はそのカードだけを使います。先頭がメインです。共有方式はエンジンが自動選択します",
-          opts: [], cur: v => v },
-    par: { key: "parallel", label: "並列推論数",
-           hint: "同時に処理するリクエスト数です。1〜8 から選びます。コンテキスト長はこの数で分割されます",
-           opts: CF_PAR, cur: CF_NUM },
+          hint: "番号はそのカードだけを使います。先頭がメインです。2 枚以上を指すときは gpu-mode (複数 GPU の共有方式) が必須です (auto は v0.7.0 で拒否される)",
+          opts: [], cur: v => v,
+          gpuMode: { key: "gpu_mode", label: "複数 GPU の共有方式",
+                     hint: "2 枚以上の GPU を使うときの共有方式です。peer=メインが全層を実行+他カードが補助 / split=層を分割。tensor は現行モデル未実装 (Qwen4 は peer≤4 / split≤8)",
+                     opts: [["peer", "peer — メイン+補助", ""], ["split", "split — 層を分割", ""]] },
+          },
+    par: { key: "max_running", label: "並列スロット数 (1-64)",
+           hint: "同時実行リクエスト数の上限です。1〜64 から選びます (超過は到着順に待機)。KV は全員で共有プールから配られる — 増やしても総 KV は増えません",
+           opts: CF_PAR64, cur: CF_NUM },
+    /* basalt の PLE 配置 (--ple-io)。家系で搭載が違う (Hy4-flash 約59GiB /
+       Qwen3.8-Flash-Next 約48GiB / Qwen4-35B 約19GiB) ので、② の選択から
+       搭載家系とサイズを判定して出す (bsPleGiB。非搭載家系は質問自体出さない —
+       エンジンが起動を拒否する)。 */
+    ple: { key: "ple_io", label: "PLE テーブル読み出し", short: "PLE",
+           hint: "PLE n-gram テーブルの読み出し方です。SSD から行単位に読むのが既定で RAM を使いません。長いプロンプトではこの表の行読みが SSD 待ちになって stall 停止 (no progress でエンジン停止) を招くことがあるため、RAM に余裕があれば RAM 取り込みを推奨します",
+           opts: CF_PLE_BS, cur: v => v },
     vis: { key: "vision", label: "画像入力",
            hint: "dynamic はエンジン内で読みます。常駐 VRAM は使いません。off にすると画像リクエストはエラーになります",
            opts: [["dynamic", "dynamic", ""], ["off", "off", ""], ["cpu", "cpu", ""]], cur: v => v } },
@@ -2088,8 +2220,15 @@ async function renderConfig() {
   // basalt の GPU の使い方: 選択肢は /api/system の検出結果から (2 枚以上のときだけ質問)
   if (cfg.tp && cfg.tp.gpusFrom === "system") {
     const idx = W.sysGpus.map(g => String(g.index));
-    const opts = [["auto", "auto", ""]];
-    idx.forEach(i => opts.push([i, `GPU ${i} のみ`, ""]));
+    /* v0.7.0 は gpu "auto" を拒否する (parse_gpu_spec は番号 / 一覧 / all だけ)。
+       既定は 1 枚 (GPU 0) — 複数カードはエンジンが gpu-mode を必須にし、家系ごとに
+       受け入れる方式 / 枚数が違う (Qwen4-35B-A3B は peer で 2 枚目が落ちるなど)。
+       既定を all+peer にすると 2 枚環境の Qwen4-35B-A3B がそのまま exit 1 になった
+       (2026-12-07 報告: セットアップで作成しても起動できない) ので、単一カードを
+       先頭 (既定) に置き、全カード / 一覧は明示選択にする。 */
+    const opts = idx.slice(0, 1).map(i => [i, `GPU ${i} のみ`, "既定"]);
+    idx.slice(1).forEach(i => opts.push([i, `GPU ${i} のみ`, ""]));
+    opts.push(["all", "全カード (all)", ""]);
     if (idx.length >= 2) opts.push([idx.join(","), `${idx.join(",")} — 先頭がメイン`, ""]);
     cfg.tp = { ...cfg.tp, opts };
   }
@@ -2148,6 +2287,55 @@ async function renderConfig() {
         hint: cfg.ctx.hint + "。ERNIE 5.5: DSA 層の全履歴 slab が約8.4KB/token (1M ≒ slab だけで 8.4GiB) — 長コンテキストは KV 総量 (--num-tokens) の予算取りが必要です" };
     }
   }
+  /* basalt: 家系ごとに --kv の受け入れ値と --max-context の上限が違う (エンジンは起動時に
+     不正値を拒否して「no model passed its checks」で落ちる)。② で選んだモデルから家系を
+     判定し、選択肢そのものを出し分ける — 選べるのに起動しない選択肢を残さない。 */
+  if (W.backend === "basalt") {
+    W.bsModel = bsModelInfo(W.dlReq, W.job, W.mdList, (p.values || {}).model, mdLocal);
+    const kvOk = W.bsModel.kv;
+    /* PLE 表を持たない家系 (Inkling / Gemma / ERNIE / Qwen3.8-27B / Qwen3.6 / GLM) と、
+       搭載だが表サイズの出典が無い家系 (DeepSeek-V4.1) は質問を出さない — 前者に
+       --ple-io を渡すとエンジンが起動を拒否する。家系不明 (手入力 repo) も聞かない。 */
+    if (cfg.ple && !W.bsModel.pleGiB) delete cfg.ple;
+    else if (cfg.ple) cfg.ple = { ...cfg.ple,
+      hint: `PLE n-gram テーブル (このモデル約${W.bsModel.pleGiB}GiB) の読み出し方です。`
+          + "SSD から行単位に読むのが既定で RAM を使いません。長いプロンプトではこの表の行読みが SSD 待ちになり、"
+          + "60 秒進まないと stall 停止 (エンジンの --stall-seconds) になる実測があります — "
+          + "RAM に表分の空きが有れば RAM 取り込みを推奨します (expert 階層がその分だけ縮みます)" };
+    if (cfg.kv && kvOk) {
+      /* ② で家系を乗り換えたときに残った不相応な保存値 (Hy4-flash に q4_0 等) は
+         「現在の値」として据え置かず、推奨へ戻す (エンジンが起動を拒否する値) */
+      cfg.kvBase = kvOk;
+      cfg.kv = { ...cfg.kv,
+        hint: `このモデル (${W.bsModel.family}) が受け付ける KV 形式: ${kvOk.join(" / ")} — `
+            + "fp16=品質優先 / 圧縮形式=VRAM節約。他家系の形式はエンジンが起動を拒否します",
+        opts: kvOk.map((x, i) => [x, x, i === 0 ? "既定" : ""]) };
+    }
+    if (cfg.ctx) {
+      const cap = W.bsModel.ctxMax || 1048576;
+      const fit = cfg.ctx.opts.filter(o => Number(o[0]) <= cap);
+      if (fit.length && fit.length !== cfg.ctx.opts.length) {
+        cfg.ctx = { ...cfg.ctx, opts: fit,
+          hint: cfg.ctx.hint + ` — このモデルの学習長は ${CF_TOK(String(cap))} まで (超える長さは --rope-scaling yarn が要り、エンジンが拒否します)` };
+      }
+    }
+    /* 家系が受け入れる gpu-mode だけ出す (範囲外はエンジンが起動を拒否する —
+       GLM-5.2B は split 拒否、Qwen4-35B-A3B は peer で 2 枚目が「would hold
+       nothing」で exit 1 になる実測 2026-12-07)。家系不明 (qwen35moe / gemma4 /
+       手入力 repo) は従来どおり両方式出す — 既定は単一カードなので間違って
+       選んでも明示選択になる。 */
+    if (cfg.tp && cfg.tp.gpuMode) {
+      const gm = BS_GPU_MODE[W.bsModel.family] || { peer: 8, split: 8 };
+      const gopts = [];
+      if (gm.peer) gopts.push(["peer", `peer — メイン+補助 (最大${gm.peer}枚)`, ""]);
+      if (gm.split) gopts.push(["split", `split — 層を分割 (最大${gm.split}枚)`, ""]);
+      cfg.tp = { ...cfg.tp,
+                 gpuMode: { ...cfg.tp.gpuMode, opts: gopts,
+                   hint: "2 枚以上の GPU を使うときの共有方式です (1 枚では使いません — エンジンが拒否)。"
+                       + "peer=メインが全層を実行+他カードが補助 / split=層を分割。"
+                       + `このモデル (${W.bsModel.family || "家系不明"}) の受け入れ: ${gopts.map(o => o[0]).join(" / ")}` } };
+    }
+  }
   /* 実際に描画する質問セットを記録する: 保存 (cf-go) / 推奨タグ / 補足は
      この出し分け込みの定義を使う (RUNCFG の静的定義だと Maya GLM で
      「GPU の使い方」の選択を --tp として書いてしまう) */
@@ -2195,10 +2383,14 @@ async function renderConfig() {
       const jp = (W.job || {}).result || {};
       return Number((W.cfgEngine || {}).parallel) || Number(jp.parallel) || 1;
     }
-    const r0 = cfRecommend(W.backend, W.hw, cfSelFrom(curs, 1), W.cfgEngine, cfCtxList(), W.ftModel);
+    const r0 = cfRecommend(W.backend, W.hw, cfSelFrom(curs, 1), W.cfgEngine, cfCtxList(), (W.backend === "basalt" ? W.bsModel : W.ftModel));
     return parseInt((r0.par || {}).v, 10) || parseInt((cfg.par.opts[0] || ["1"])[0], 10) || 1;
   })();
-  const recs = cfRecommend(W.backend, W.hw, cfSelFrom(curs, parInit), W.cfgEngine, cfCtxList(), W.ftModel);
+  const recs = cfRecommend(W.backend, W.hw, cfSelFrom(curs, parInit), W.cfgEngine, cfCtxList(), (W.backend === "basalt" ? W.bsModel : W.ftModel));
+  /* basalt: 保存値がこの家系の --kv 受け入れ値に無い (② で Hy4-flash 等に乗り換えた) ときは
+     推奨へ戻す。「現在の値」として残すとそのまま起動され、エンジンが拒否する */
+  if (cfg.kvBase && curs.kv && cfg.kvBase.indexOf(curs.kv) < 0)
+    curs.kv = String((recs.kv || {}).v || cfg.kvBase[0]);
   for (const id of ["ctx", "out", "kv", "moe", "ple", "kern", "tp", "par", "vis"]) {
     const sec = cfg[id]; if (!sec) continue;
     if (sec.flag === "gpu" && (W.cfgArgs.gpus || []).length < 2) continue;  // 純正同じく2枚以上でだけ聞く
@@ -2240,6 +2432,24 @@ async function renderConfig() {
       + `<div class="field sel-fixed"><select id="cf-${id}" data-name="${esc(id)}">${rows}</select>`
       + `<label for="cf-${id}">${esc(sec.label)} ${infoBtn(sec.hint || "", `cf-${id}-info`)}</label></div>`
       + `<div class="cf-hint" id="cf-${id}-hint"></div></div>`);
+    /* basalt: 2 枚以上の GPU を指すなら gpu-mode が必須 (エンジンは gpu-mode 無しで
+       複数カードを拒否する)。カード選択の直後に共有方式を聞く。
+       1 枚のカードを選ぶと gpu-mode はエンジンが拒否するため、保存時に書かない。 */
+    if (sec.gpuMode && (W.sysGpus || []).length >= 2) {
+      const gm = sec.gpuMode;
+      const gcur = String(v[gm.key] ?? "");
+      const gdef = gcur === "" ? ((gm.opts[0] || [""])[0]) : null;
+      const grows = gm.opts.map(o => {
+        const sel = gcur ? gcur === o[0] : o[0] === gdef;
+        return `<option value="${esc(o[0])}"${sel ? " selected" : ""}`
+          + ` data-t1="${esc(o[1])}" data-base="${esc(o[1])}" data-tag="${esc(o[2] || "")}">${esc(o[1])}`
+          + (o[2] ? ` · ${esc(o[2])}` : "") + "</option>";
+      }).join("");
+      parts.push(`<div class="cf-group">`
+        + `<div class="field sel-fixed"><select id="cf-gpumode" data-name="gpumode">${grows}</select>`
+        + `<label for="cf-gpumode">${esc(gm.label)} ${infoBtn(gm.hint || "", `cf-gpumode-info`)}</label></div>`
+        + `<div class="cf-hint" id="cf-gpumode-hint"></div></div>`);
+    }
   }
   $("#cf-groups").innerHTML = parts.join("");
   cfSyncHints();
@@ -2307,6 +2517,25 @@ $("#cf-go").addEventListener("click", async () => {
     vals[sec.key] = (sec.perUser && !raw && Number.isFinite(per)) ? String(per * par) : el.value;
     if (on) on[sec.key] = true;
     if (sec.config && sec.flag) updates[sec.flag] = vals[sec.key];
+    /* basalt: 2 枚以上の GPU を指したら gpu-mode を必ず書く (エンジンは gpu-mode 無しで
+       複数カードを拒否する)。1 枚のカードを選んだときは gpu-mode を書かない
+       (エンジンが「1 枚 + mode」を拒否するため)。 */
+    if (sec.gpuMode && (W.sysGpus || []).length >= 2) {
+      const gsel = String(vals[sec.key] || "").trim();
+      const ncards = gsel === "all" ? (W.sysGpus || []).length
+                 : (gsel ? gsel.split(",").filter(x => x.trim() !== "").length : 0);
+      const gmEl = document.querySelector("#cf-groups select#cf-gpumode");
+      const gmv = gmEl ? gmEl.value : "";
+      if (gmv && ncards >= 2) {
+        vals[sec.gpuMode.key] = gmv;
+        if (on) on[sec.gpuMode.key] = true;
+        chosen.push(sec.gpuMode.label.split(" ")[0] + " " + gmv);
+      } else {
+        // 1 枚 (または未選択) なら gpu-mode を残さない (エンジンが 1 枚+mode を拒否)
+        delete vals[sec.gpuMode.key];
+        if (on) delete on[sec.gpuMode.key];
+      }
+    }
     /* Maya DS4 / MM3-EXL3: --tp は GPU 選択から導出 (純正 maya.py と同じ min(2, 枚数))。
        auto = 現状のカード構成 (config の gpu、無ければ全 usable) を維持する。
        Hy4-Flash (tpAuto): 選択カード全部の --tp N (tensor parallel) を書く。auto を書くと

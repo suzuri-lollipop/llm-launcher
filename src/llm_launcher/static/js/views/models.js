@@ -13,6 +13,7 @@ VIEWS.models = `
       <h2 class="view-title" style="margin:0">モデル管理 <span class="muted">全バックエンドのモデルを一覧 / ダウンロード / 削除</span></h2>
       <div class="grow"></div>
       <button class="ghost" onclick="mmRefresh(true)"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg> 再スキャン</button>
+      <button class="ghost" onclick="mmPruneOrphans()" title="どのモデルからも参照されなくなった HF キャッシュの blob 実体を消す (容量だけを占める残骸)">孤立 blob を掃除</button>
       <button class="primary" onclick="mmToggleDl()"><svg class=ic aria-hidden=true><use href=#i-download /></svg> モデルをダウンロード</button>
     </div>
     <div class="muted" id="mm-summary" style="font-size:12.5px;margin-bottom:10px"></div>
@@ -113,6 +114,19 @@ async function mmRefresh(force = false) {
   }
 }
 
+/* HF キャッシュの孤立 blob を掃除する。モデル一覧から消しても共有 blob の実体が
+   残ることがある (HF 2.x は snapshots → repo blobs → hub/blobs の symlink 列)。
+   残っているモデルが参照する blob はサーバー側で守られる。 */
+async function mmPruneOrphans() {
+  if (!confirm("どのモデルからも参照されていない Hugging Face キャッシュの blob を削除します。\n残っているモデルが使う実体は残ります。続けますか？")) return;
+  try {
+    const r = await api("/api/models/prune-orphans", {method: "POST", body: {}});
+    toast(`孤立 blob を掃除しました: ${mmGB(r.freed_bytes || 0)} を解放`);
+    S.mm.ts = 0; S.hf = null;
+    mmRefresh(true);
+  } catch (e) { toast("孤立 blob の掃除に失敗: " + e.message); }
+}
+
 /* ---------------- 描画 ---------------- */
 const mmModels = () => (S.mm && S.mm.data && S.mm.data.models) || [];
 const mmBackends = () => (S.mm && S.mm.data && S.mm.data.backends) || [];
@@ -183,6 +197,14 @@ const mmQuantFormat = e => {
   /* 2) GGUF ファイル名から (unsloth repo: UD-Q4_K_M/Qwen4-...-UD-Q4_K_M-...gguf) */
   for (const g of (e.gguf || [])) {
     const m = String(g.name || "").match(MM_QUANT_RE);
+    if (m) return m[1].toUpperCase();
+  }
+  /* 2b) Basalt pack ファイル名から (Qwen4-35B-A3B-NVFP4.basalt → NVFP4)。
+      .basalt は Basalt 専用 pack で e.basalt に入り、e.name には repo 名
+      (jesdga/Qwen4-35B-A3B-Basalt) しか載らないため、ここで pack 名から
+      量子化を取る (2026-12-06 報告: NVFP4 pack が BF16 と表示された)。 */
+  for (const b of (e.basalt || [])) {
+    const m = String(b.name || "").match(MM_QUANT_RE);
     if (m) return m[1].toUpperCase();
   }
   /* 3) エントリ名の suffix (RadixArk--Qwen4-35B-A3B-NVFP4 → NVFP4) */

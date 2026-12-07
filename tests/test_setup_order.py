@@ -241,3 +241,81 @@ def test_wizard_download_list_greys_downloaded_models():
     assert "!!(selOpt && selOpt.disabled)" in WIZARD_JS
     # 表パネル (Strata / Maya) の既存グレーも維持 (Hy4-Flash の fits=false も選択不可)
     assert '${mdStFull(m) || unpub || nofit ? " disabled" : ""}' in WIZARD_JS
+
+
+def test_wizard_basalt_recommends_ple_ram_and_skips_it_without_a_table():
+    """③ の PLE 配置: 表を搭載する家系だけ質問し (持たない家系に --ple-io はエンジンが
+    起動を拒否する)、RAM に表分+64GiB の空きが有る環境だけ ram を推奨する
+    (2026-12-07 の Hy4-flash stall — Engram 層の 4 KiB ランダム読みが SSD 待ちで
+    --stall-seconds 60 s を超えた)。"""
+    assert "function bsPleGiB(fam, src)" in WIZARD_JS
+    assert "if (fam === \"hy4flash\") return 59;" in WIZARD_JS
+    assert "if (fam === \"deepseek41\") return 0;" in WIZARD_JS
+    assert "if (fam === \"qwen4exp\") return /qwen4-?35b/i.test(s) ? 19 : 48;" in WIZARD_JS
+    assert 'if (cfg.ple && !W.bsModel.pleGiB) delete cfg.ple;' in WIZARD_JS
+    assert 'rec.ple = hw.ramGiB >= model.pleGiB + 64' in WIZARD_JS
+    assert 'v: "ram"' in WIZARD_JS
+    # FreeToken の disk/pinned/gpu (--ple-backend) とは別リスト (basalt は VRAM 常駐なし)
+    assert 'const CF_PLE_BS = [["", "SSD から読む (エンジン既定)", "既定"]' in WIZARD_JS
+
+def test_wizard_basalt_filters_kv_and_context_by_family():
+    """Basalt の ③: --kv の受け入れ値と --max-context の上限はアーキテクチャ家系ごとに
+    違い、エンジンが起動時に不正値を拒否する (Hy4-flash に --kv int8 は "--kv int8: the
+    latent caches are fp16 (the default) or fp8"、Qwen3.8-27B の 512K は "beyond the
+    model's 262144" で exit 2 — 2026-12-07 実測)。② で選んだモデルから家系を判定して
+    選択肢そのものを出し分け、不相応な保存値は推奨へ戻す。"""
+    assert "function bsFamily(src)" in WIZARD_JS and "function bsModelInfo(" in WIZARD_JS
+    assert 'if (W.backend === "basalt") {' in WIZARD_JS
+    assert "W.bsModel = bsModelInfo(W.dlReq, W.job, W.mdList, (p.values || {}).model, mdLocal);" in WIZARD_JS
+    # 受け入れ値は clone の docs/models/index.md / adapter の検証と同じ集合
+    assert 'hy4flash:   ["fp16", "fp8"]' in WIZARD_JS
+    assert 'deepseek41: ["fp8", "fp16"]' in WIZARD_JS
+    assert 'qwen4exp:   ["fp16", "int8", "q4_0", "nvfp4", "k8v4", "k8v5"]' in WIZARD_JS
+    assert 'inkling2:   ["fp16", "fp8", "int8", "nvfp4"]' in WIZARD_JS
+    # 学習長を超えるコンテキスト選択肢は描画しない (超えは --rope-scaling yarn が要る)
+    assert "const BS_CTX_MAX = { qwen35: 262144, gemma4: 262144 };" in WIZARD_JS
+    assert "cfg.ctx.opts.filter(o => Number(o[0]) <= cap)" in WIZARD_JS
+    # ② で家系を乗り換えた残骸 (Hy4-flash に q4_0 等) は「現在の値」として据え置かない
+    assert "if (cfg.kvBase && curs.kv && cfg.kvBase.indexOf(curs.kv) < 0)" in WIZARD_JS
+    # 推奨も家系集合からだけ選ぶ (Hy4-flash に int8 を推奨しない)
+    assert "const ok = (model && model.kv) || [\"fp16\", \"int8\"];" in WIZARD_JS
+    assert 'else if (backend === "basalt")' in WIZARD_JS
+    assert 'backend === "strata" || backend === "maya" || backend === "basalt"' not in WIZARD_JS
+
+
+def test_wizard_basalt_gpu_defaults_to_one_card():
+    """セットアップ ③ の GPU 選択肢は単一カードを既定にする (2026-12-07 報告:
+    セットアップで作成しても起動できない)。v0.7.0 は gpu "auto" を拒否し、複数カードは
+    gpu-mode を必須にする上、家系ごとに受け入れが違う — Qwen4-35B-A3B は all+peer で
+    「GPU 1 ... would hold nothing: the main card holds every expert; use gpu 0」 exit 1。
+    全カード / 一覧は明示選択だけ。"""
+    assert 'cfg.tp.gpusFrom === "system"' in WIZARD_JS
+    assert 'const opts = idx.slice(0, 1).map(i => [i, `GPU ${i} のみ`, "既定"]);' in WIZARD_JS
+    assert 'opts.push(["all", "全カード (all)", ""]);' in WIZARD_JS
+    # 既定 all はもう置かない
+    assert '["all", "全カード", "既定"]' not in WIZARD_JS
+
+
+def test_wizard_basalt_gpu_mode_follows_the_family():
+    """gpu-mode の選択肢は ② の家系で出し分ける (範囲外はエンジンが起動を拒否する:
+    GLM-5.2B は split 非対応、Qwen4-35B-A3B は peer で 2 枚目が「would hold nothing」)。
+    家系不明は従来どおり両方式 (既定が単一カードなので明示選択になる)。"""
+    assert "const BS_GPU_MODE = {" in WIZARD_JS
+    assert "glm5next:   { peer: 2, split: false }," in WIZARD_JS
+    assert "qwen4exp:   { peer: 4, split: 8 }," in WIZARD_JS
+    assert "const gm = BS_GPU_MODE[W.bsModel.family] || { peer: 8, split: 8 };" in WIZARD_JS
+    # 家系判定 (W.bsModel 代入) より後に gpuMode の出し分けがなければならない
+    assert WIZARD_JS.index("W.bsModel = bsModelInfo(") < WIZARD_JS.index(
+        "const gm = BS_GPU_MODE[W.bsModel.family]")
+
+
+def test_editor_json_mode_hides_form_and_release_unlinks():
+    """編集画面の Basalt JSON 主体モード: --config が繋がっている間はフォーム項目を
+    隠し (二重の正を作らない)、解除は on.config=false で --config 自体を外す
+    (FreeToken fork の「解除 = JSON を使わない」と同じ作法)。"""
+    js = (ROOT / "src/llm_launcher/static/js/views/editor.js").read_text("utf-8")
+    assert "basaltJsonRelease" in js and "basaltJsonSave" in js
+    assert 'S.editing.on.config = false;' in js
+    # JSON 主体のときフォームは接続項目 (host/port) だけにする
+    assert 'minimalFields' in js
+    assert '"basalt"' in js

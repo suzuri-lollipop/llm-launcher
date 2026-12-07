@@ -57,30 +57,74 @@ import json, shutil, sys
 from pathlib import Path
 sys.path.insert(0, ".")
 import setup as S
+from strata_control import qwen4_family as QF, qwen4_fit as QFIT, hy4_gguf as HG, inkling_family as IK
 def m_entry(d):
     return {"about": str(d.get("about", "")), "label": str(d.get("label", "")),
             "download_gb": d.get("download_gb"), "ram_gb": d.get("ram_gb"),
             "vision": bool(d.get("vision")), "format": d.get("format")}
+def fdefault(f, *names, **kw):
+    # 家系の既定値 (vision / context 等) を安全に読む (無い家系は None / 既定)。
+    for n in names:
+        if hasattr(f, n):
+            return getattr(f, n)
+    return kw.get("default")
+def dl_strata(f, model, vision):
+    # 純正の files_of(build, vision) + size_of(name) の合計 GB。GGUF 家系は hy4_gguf /
+    # inkling_family / qwen4_family のファイル名解決が同じ contract (files_of + size_of)。
+    try:
+        files = f.files_of(model, vision)
+    except Exception:
+        return None
+    try:
+        return round(sum(f.size_of(n) or 0 for n in files) / 1e9, 1)
+    except Exception:
+        return None
+def dl_hy4_gguf(model, vision):
+    return HG.download_gb(model, vision)
+def dl_qwen4_gguf(model, vision):
+    # Qwen4 の Unsloth GGUF: qwen4_family.size_of は GGUF ファイル名を知らない (None) ので
+    # 純正 install menu と同じく qwen4_fit の見積り (shard1 + shard2 + mmproj) を使う。
+    # MTP は純正の GGUF ビルドでは install 時に組み立てる runtime (GGUF_MTP_BYTES) で、
+    # ダウンロードは shard1 + shard2 (+ mmproj) だけ — menu の download 行は mtp=False 側。
+    try:
+        n = (QFIT.gguf_trunk_bytes(model) + QFIT.gguf_ple_bytes(model)
+             + (QFIT.GGUF_MMPROJ_BYTES if vision else 0))
+        return round(n / 1e9, 1)
+    except Exception:
+        return None
+def dl_inkling(model, vision):
+    return dl_strata(IK, model, vision)
+def ctx_qwen4(model):
+    try:
+        return list(QFIT.contexts_for(model))
+    except Exception:
+        return []
+def ctx_hy4_gguf(model):
+    return list(HG.CONTEXTS)
+def ctx_inkling(model):
+    return list(IK.CONTEXTS)
 fams = {}
 for fid, f in getattr(S, "FAMILIES", {}).items():
     fams[fid] = {"title": str(f.get("title", fid)), "about": str(f.get("about", "")),
                  "tag": str(f.get("tag", "")), "arch": str(f.get("arch", "")),
                  "models": {m: m_entry(d) for m, d in S.MODELS.items()
                             if fid in d.get("families", ("qwen", "swift"))}}
-for src in ("PREVIEW_FAMILIES", "MULTI_FILE_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES"):
+for src in ("PREVIEW_FAMILIES", "MULTI_FILE_FAMILIES", "HY4_FAMILIES", "INKLING_FAMILIES",
+            "LING32_FAMILIES", "QWEN4_FAMILIES"):
     for fid, f in getattr(S, src, {}).items():
         ms = {m: m_entry(d) for m, d in (f.get("models") or {}).items()}
         if ms and fid not in fams:
             fams[fid] = {"title": str(f.get("title", fid)), "about": str(f.get("about", "")),
                          "tag": str(f.get("tag", "")), "arch": str(f.get("arch", "")),
                          "models": ms}
-# 0.2.19+ の独自エンジン家系 (strata-hy4 / strata-inkling): 純正メニューと同じく
-# ダウンロードソースが設定済みかローカルファイルが在るときだけ出す (offered ゲート)
-hy4 = getattr(S, "HY4_FAMILIES", {})
-ink = getattr(S, "INKLING_FAMILIES", {})
-for tbl, gate in ((hy4, "hy4_offered"), (ink, "inkling_offered")):
+# 0.2.19+ の独自エンジン家系 (strata-hy4 / strata-inkling / ling-3.2-air / qwen4-35b-a3b):
+# 純正メニューと同じくダウンロードソースが設定済みかローカルファイルが在るときだけ出す
+# (offered ゲート)。Qwen4 / Ling-3.2 は 0.2.27+ で純正メニューに出るが、旧 launcher の
+# dump は FAMILIES/PREVIEW/HY4/INKLING しか回さず表に出なかった (本次で列挙対象に追加)。
+for src, gate in (("HY4_FAMILIES", "hy4_offered"), ("INKLING_FAMILIES", "inkling_offered"),
+                  ("LING32_FAMILIES", "ling32_offered"), ("QWEN4_FAMILIES", "qwen4_offered")):
     g = getattr(S, gate, None)
-    for fid in tbl:
+    for fid in getattr(S, src, {}):
         try:
             offered = bool(g()) if callable(g) else True
         except Exception:
@@ -152,7 +196,8 @@ vram = pc.get("vram_gb") or 0.0
 #    純正メニューも 8K–1M)。旧い 262144 上限は trained の誤読だった。
 #  - own-path (Qwen3.6): このエンジンパスに rope scaling が無く trained 262144 が上限。
 #  - Hy4-Flash (0.2.19+): 純正メニューの 8K–128K がそのまま (hy4_family.CONTEXTS。
-#    既定 128K は owner 決定 2026-11-19)。
+#    既定 128K は owner 決定 2026-11-19)。GGUF ビルド (0.2.28+ の hy4_gguf) は
+#    純正が 16K を挟む (hy4_gguf.CONTEXTS) なのでビルド別に CONTEXTS を出す。
 #  - Inkling-2-Mini (0.2.19+): メニューは 256K 止まりだが "up to 1M supported"
 #    (明示 --context は検証されず素通り) なので 1M まで出す。既定 32K。
 #    0.2.20 / エンジン 0.1.66 で VRAM 配置が再設計された (Host KV Offload =
@@ -160,31 +205,71 @@ vram = pc.get("vram_gb") or 0.0
 #    ワークスペース予約 768MiB+DSpark 256MiB、inkling_fit の 4-tier 契約
 #    「32K–128K では OOM しない」)。大きい ctx は RAM 容量が導線になる
 #    (エンジンが自動で KV をホストへ退避 / 足りなければ ctx を自動縮小する)
+#  - Qwen4-35B-A3B (0.2.27+): .strata ビルド (Compact / Balanced / Ultra) は
+#    qwen4_fit.contexts_for (build 別、max 524288)、Unsloth GGUF ビルドは
+#    1M まで (qwen4_fit.contexts_for の GGUF 側)。既定 128K。
+#  - Ling-3.2-Air (0.2.27+): ling32_fit.CONTEXTS (8K–256K)。既定 128K。
 D = getattr(S, "dsv41_context", None)
 ds41_choices = list(getattr(D, "CHOICES", (8192, 32768, 65536, 131072, 262144, 524288, 1048576)))
 ctx_all = sorted(set(getattr(S, "CONTEXTS", []) or
                      [8192, 32768, 65536, 131072, 204800, 262144, 393216, 524288]) | {1048576})
+hy4 = getattr(S, "HY4_FAMILIES", {})
+ink = getattr(S, "INKLING_FAMILIES", {})
+ling = getattr(S, "LING32_FAMILIES", {})
+q4 = getattr(S, "QWEN4_FAMILIES", {})
 for fid, f in fams.items():
-    raw = getattr(S, "FAMILIES", {}).get(fid) or own.get(fid) or multi.get(fid) or hy4.get(fid) or ink.get(fid) or {}
-    if fid in hy4 or fid in ink:
-        # 独自エンジン家系: ファイル / 既定は strata_control の hy4_family / inkling_family
-        # (setup.py が import したものがそのまま乗っている)。重みは .strata ネイティブ
-        # (build + 共有 Engram / Vision shard)。vision は家系既定 (両家系とも ON)
-        HF = getattr(S, "hy4_family", None) if fid in hy4 else getattr(S, "inkling_family", None)
-        ctxs = [int(c) for c in (getattr(HF, "CONTEXTS", []) or [])]
-        if fid in ink:
-            ctxs = sorted(set(ctxs) | {524288, 1048576})
-        f["contexts"] = ctxs
-        f["max_context"] = max(ctxs) if ctxs else 262144
-        # hy4: 純正が単一 GPU 宣言 ("runs on one GPU so far")。inkling: 0.2.20 で
-        # 複数 GPU が修正された (_multi_gpu_cards が番号→辞書を解決。CUDA は 2〜4 枚の
-        # expert parallel / layer-split、HIP は 2 枚)。0.2.19 の install_inkling2
-        # AttributeError バグと、それに伴う launcher の単一 GPU 回避 (force_single_gpu)
-        # はここで撤去
-        f["multi_gpu"] = fid in ink
+    raw = (getattr(S, "FAMILIES", {}).get(fid) or own.get(fid) or multi.get(fid)
+           or hy4.get(fid) or ink.get(fid) or ling.get(fid) or q4.get(fid) or {})
+    if fid in hy4:
+        # Hy4-Flash: .strata ビルドは hy4_family (build + 共有 Engram / Vision)、
+        # GGUF ビルド (hy4_gguf) は hy4_gguf のファイル名解決 + download_gb。
+        # multi_gpu: .strata は 0.2.19+ で expert-parallel / layer-split (_multi_gpu_cards)、
+        # GGUF は 1 枚だけ ("Hy4-Flash GGUF uses one card") なのでビルド別。
+        HF = getattr(S, "hy4_family", None)
+        fctx = [int(c) for c in (getattr(HF, "CONTEXTS", []) or [])]
+        f["contexts"] = fctx
+        f["max_context"] = max(fctx) if fctx else 131072
+        # hy4 .strata は 0.2.19+ で expert-parallel / layer-split (_multi_gpu_cards、
+        # CUDA 2〜4 枚)。GGUF ビルドは 1 枚だけなので家系既定は True、GGUF は build 別で False。
+        f["multi_gpu"] = True
         for m, d in f["models"].items():
             d["vision"] = bool(raw.get("vision"))
-            if fid in ink and str(d.get("format") or "") == "gguf":
+            if str(d.get("format") or "") == "gguf":
+                d["contexts"] = ctx_hy4_gguf(m)
+                d["multi_gpu"] = False
+                try:
+                    d["rec_context"] = int(HG.DEFAULT_CONTEXT)
+                    files = HG.files_of(m, True)
+                    d["download_gb"] = dl_hy4_gguf(m, True)
+                    found = [n for n in files if n in idx]
+                    d["have"] = {"files": len(files), "found": len(found),
+                                 "gb": round(sum(idx[n] for n in found) / 2**30, 1)}
+                except Exception:
+                    pass
+            else:
+                d["multi_gpu"] = True
+                try:
+                    d["rec_context"] = int(fdefault(HF, "DEFAULT_CONTEXT", default=131072))
+                    files = HF.files_of(m, True)
+                    d["download_gb"] = dl_strata(HF, m, True)
+                    found = [n for n in files if n in idx]
+                    d["have"] = {"files": len(files), "found": len(found),
+                                 "gb": round(sum(idx[n] for n in found) / 2**30, 1)}
+                except Exception:
+                    pass
+        continue
+    if fid in ink:
+        # Inkling-2-Mini: 独自エンジン家系 (strata_control.inkling_family)。重みは
+        # .strata ネイティブ (build + Vision) と Unsloth GGUF。vision は家系既定 ON。
+        HF = getattr(S, "inkling_family", None)
+        ctxs = [int(c) for c in (getattr(HF, "CONTEXTS", []) or [])]
+        ctxs = sorted(set(ctxs) | {524288, 1048576})
+        f["contexts"] = ctxs
+        f["max_context"] = max(ctxs) if ctxs else 262144
+        f["multi_gpu"] = True     # 0.2.20 で複数 GPU が修正された (CUDA 2〜4 枚 EP / layer-split)
+        for m, d in f["models"].items():
+            d["vision"] = bool(raw.get("vision"))
+            if str(d.get("format") or "") == "gguf":
                 # エンジン 0.1.66 の GGUF + DSpark drafter は upstream バグ:
                 # GGUF ローダーの変換名 (layers.N.*) に dspark. プレフィックスが無く、
                 # CUDA ランタイムの検索 (dspark.layers.N.*) と不一致 → missing tensor
@@ -196,12 +281,40 @@ for fid, f in fams.items():
                                            "launcher は GGUF ビルドを drafter なしで起動します。"
                                            "DSpark を使う場合はネイティブ SQ ビルド (SQ-20 / SQ-15 / SQ-10) を選んでください")
             try:
-                d["rec_context"] = int(HF.DEFAULT_CONTEXT)
+                d["rec_context"] = int(fdefault(HF, "DEFAULT_CONTEXT", default=131072))
                 files = HF.files_of(m, True)      # vision ON 既定のダウンロードセット
-                d["download_gb"] = round(sum(HF.size_of(n) or 0 for n in files) / 1e9, 1)
+                d["download_gb"] = dl_inkling(m, True)
                 found = [n for n in files if n in idx]
                 d["have"] = {"files": len(files), "found": len(found),
                              "gb": round(sum(idx[n] for n in found) / 2**30, 1)}
+            except Exception:
+                pass
+        continue
+    if fid in ling or fid in q4:
+        # Ling-3.2-Air / Qwen4-35B-A3B (0.2.27+ の独自エンジン家系): 純正メニューには
+        # 出が ling32_offered / qwen4_offered (ソース設定済みかローカルファイル有)。
+        # multi_gpu: 両家系とも install が multi を読まず 1 枚構成 (gpus_asked は
+        # 単一カードの記録) なので False。vision は家系既定 ON。
+        LF = getattr(S, "ling32_family", None) if fid in ling else getattr(S, "qwen4_family", None)
+        ctxs = [int(c) for c in (fdefault(LF, "CONTEXTS", default=[]) or [])]
+        f["contexts"] = ctxs
+        f["max_context"] = max(ctxs) if ctxs else 262144
+        f["multi_gpu"] = False
+        for m, d in f["models"].items():
+            d["vision"] = bool(raw.get("vision"))
+            gguf = bool(LF and hasattr(LF, "is_gguf_build") and LF.is_gguf_build(m))
+            d["format"] = "gguf" if (gguf or d.get("format") == "gguf") else d.get("format")
+            try:
+                d["rec_context"] = int(fdefault(LF, "DEFAULT_CONTEXT", default=131072))
+                if gguf:
+                    d["contexts"] = ctx_qwen4(m)
+                    d["download_gb"] = dl_qwen4_gguf(m, True)
+                else:
+                    files = LF.files_of(m, True)
+                    d["download_gb"] = dl_strata(LF, m, True)
+                    found = [n for n in files if n in idx]
+                    d["have"] = {"files": len(files), "found": len(found),
+                                 "gb": round(sum(idx[n] for n in found) / 2**30, 1)}
             except Exception:
                 pass
         continue
