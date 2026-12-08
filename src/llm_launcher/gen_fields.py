@@ -375,6 +375,7 @@ def gen_basalt(root: Path) -> dict[str, Any]:
     table.pop("--engine-bin", None)
     for key, text in (
             ("temperature", "0 = greedy; higher is more random"),
+            ("thinking-temperature", "temperature for the thinking phase; the answer runs at temperature (0 = greedy)"),
             ("top-p", "nucleus cutoff, 0 < value <= 1 (1 = off)"),
             ("top-k", "keep the K likeliest tokens (0 = off: every token)"),
             ("min-p", "drop tokens less likely than this times the likeliest, 0..1 (0 = off)"),
