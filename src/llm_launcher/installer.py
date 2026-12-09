@@ -1430,6 +1430,13 @@ class InstallManager:
                 self.on_job_done(self._public(job))
 
     def cancel(self, jid: str, *, force: bool = False) -> dict[str, Any]:
+        # UI が「実行中」を指しているのに id を持っていないことがある
+        # (設定済みモデルを採用した仮ジョブ / ページ遷移直後の古い W.job)。
+        # 空 id のまま API を叩くと FastAPI が素の 404 "Not Found" を返し、
+        # 「中断ボタンを押しても not found と言われる」原因になる。
+        # 意図は明らかなので、その場合は現在実行中のジョブを中断する。
+        if not str(jid or "").strip():
+            jid = str(self.active_id or "")
         job = self.jobs.get(jid)
         if not job:
             raise KeyError(jid)

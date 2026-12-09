@@ -153,8 +153,19 @@ async function dlStart() {
   insPoll(true);
 }
 async function insCancel(id) {
+  // 呼び出し側の id が空 / 古い場合、実行中ジョブへフォールバックする。
+  // 空のまま /api/installs//cancel を叩くと FastAPI の 404 "Not Found" が
+  // 返り、中断ボタンが効かないように見える (ダウンロード開始直後に報告あり)。
+  id = String(id || "");
+  if (!id) id = String((S.ins || {}).active || "");
+  if (!id) {
+    const live = ((S.ins || {}).jobs || []).find(r =>
+      r.kind === "download" && (r.status === "running" || r.status === "queued"));
+    id = String((live || {}).id || "");
+  }
+  if (!id) { toast("中断できるジョブが見つかりません。画面を更新してください"); return; }
   if (!confirm(`セットアップジョブを中断しますか?\nインストール中の ${insToolLabel((S.ins || {}).tool)} / ダウンロードが中止されます`)) return;
-  try { await api(`/${insEp(id)}/${id}/cancel`, {method: "POST"}); toast("中断要求を送信しました"); insPoll(true); }
+  try { await api(`/${insEp(id)}/${encodeURIComponent(id)}/cancel`, {method: "POST"}); toast("中断要求を送信しました"); insPoll(true); }
   catch (e) { toast("失敗: " + e.message); }
 }
 async function insDelete(id) {
