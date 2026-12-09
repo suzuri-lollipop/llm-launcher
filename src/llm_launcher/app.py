@@ -3648,14 +3648,27 @@ def create_app(root: Path) -> FastAPI:
 
     @app.post("/api/installs/{jid}/cancel")
     async def cancel_install(jid: str, force: bool = False) -> dict[str, Any]:
-        """中断要求。force=true は猶予なしの SIGKILL (ダウンロードの「止まらない」対策)。"""
+        """中断要求。force=true は猶予なしの SIGKILL (ダウンロードの「止まらない」対策)。
+
+        jid が空 (UI の仮ジョブ等) のときは installer 側で実行中ジョブへ
+        フォールバックする。ジョブが見つからない場合は理由が分かる日本語を
+        返し、FastAPI の素の 404 "Not Found" を出さない。
+        """
         try:
             installs.cancel(jid, force=force)
         except KeyError:
+            if not str(jid or "").strip() and not installs.active_id:
+                raise HTTPException(409, "中断できるダウンロード / インストールがありません")
             raise HTTPException(404, "ジョブが見つかりません")
         except InstallError as e:
             raise HTTPException(409, str(e))
+        jid = str(jid or "").strip() or str(installs.active_id or "")
         return installs.get(jid) or {"ok": True}
+
+    @app.post("/api/installs/cancel")
+    async def cancel_active_install(force: bool = False) -> dict[str, Any]:
+        """id 指定なし = 実行中のジョブを中断 (UI の仮ジョブからの救済経路)。"""
+        return await cancel_install("", force=force)
 
     @app.get("/api/installs/{jid}/partial")
     async def install_partial(jid: str) -> dict[str, Any]:

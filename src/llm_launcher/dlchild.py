@@ -48,9 +48,21 @@ class _Throttle:
         self._lock = threading.Lock()
 
     def consume(self, n: int) -> None:
-        if n <= 0:
-            return
+        """受信バイトをバケットへ入れ、超過分が消えるまで待つ。
+
+        n < 0 は huggingface_hub が HTTP リトライ時に進捗バーへ戻す
+        ロールバック (http_get の `update(-resume_size)`)。バケットからも
+        差し引かないと、再試行を繰り返すほど「幽霊バイト」が溜まって
+        睡眠が際限なく伸び、ダウンロードが実質止まる。
+        """
         with self._lock:
+            if n < 0:
+                # 受け取っていない分としてバケットから戻す。待機中に消化済みの
+                # 分もあり得るので 0 未満にはしない。
+                self.received = max(0, self.received + n)
+                return
+            if n == 0:
+                return
             self.received += n
             # 超過分を返すまで次のチャンクを通さない。睡眠は長くても 2s に
             # 刻む (刻んでもロックは持ち続けるので worker 全体が止まる)。
@@ -65,12 +77,29 @@ class _Throttle:
 def _make_hook(throttle: "_Throttle | None", state: dict[str, Any]) -> type:
     """snapshot_download に渡す tqdm サブクラス (進捗 emit とスロットル)。
     disable=True で描画を殺す。huggingface_hub 2.x は集約バー
-    (name=...transfer) を先に作り子バーの update がそこへ流れるので、
-    集約バーが見えたらそこだけ数える (二重計数回避)。"""
+    (name=...transfer / desc="Downloading bytes") を先に作り、各ファイルの
+    転送分はそこへ集約される。転送バーのバイトだけを数えないと
+    再構成バー (ディスク書き込み) と二重計数になり、スロットルが
+    実バイトの 2 倍を見て長く眠る (= 速度制限時に転送が止まる) 原因になる。
+
+    huggingface_hub の `_create_progress_bar` は **hf 自前の tqdm サブクラス
+    にだけ `name=` を渡す** (vanilla tqdm は name を拒否するため落とす)。
+    したがって基底は可能なら hf の tqdm を使い、name が届かない
+    バージョンでも desc で転送バーを見分けられるようにしておく。
+    """
     from tqdm.auto import tqdm
+
+    base = tqdm
+    try:
+        from huggingface_hub.utils import tqdm as hf_tqdm
+        if isinstance(hf_tqdm, type) and issubclass(hf_tqdm, tqdm):
+            base = hf_tqdm  # type: ignore[assignment]
+    except Exception:  # noqa: BLE001 - hf 側の内部変更に落とさない
+        pass
 
     agg_name = "huggingface_hub.snapshot_download.transfer"
     rec_name = "huggingface_hub.snapshot_download"
+    transfer_desc = "Downloading bytes"
     skip_descs = ("Downloading bucket files",)  # xet の再構成側バー (受信量と重複する)
     last = [0.0]
 
@@ -81,14 +110,17 @@ def _make_hook(throttle: "_Throttle | None", state: dict[str, Any]) -> type:
         last[0] = t
         emit({"ev": "prog", **state})
 
-    class _Hook(tqdm):  # type: ignore[misc,valid-type]
+    class _Hook(base):  # type: ignore[misc,valid-type]
         _saw_agg = False  # クラス属性: 集約転送バーが登場したら True
 
         def __init__(self, *args: Any, **kw: Any) -> None:  # noqa: D107
             # disable=True だと unit/desc が未設定になるので引数から控えておく
             self._hook_unit = kw.get("unit", "it")
             self._hook_desc = kw.get("desc") or ""
-            self._hook_agg = (kw.get("name") or "") == agg_name
+            # hf の tqdm は name を pop するので super() より前に読む必要がある
+            self._hook_name = kw.get("name") or ""
+            self._hook_agg = (self._hook_name == agg_name
+                              or self._hook_desc == transfer_desc)
             if self._hook_agg:
                 type(self)._saw_agg = True
             kw["disable"] = True
@@ -98,27 +130,33 @@ def _make_hook(throttle: "_Throttle | None", state: dict[str, Any]) -> type:
             if self._hook_unit != "B":
                 return False
             if _Hook._saw_agg:
-                return self._hook_agg  # 集約バーのみ (子バーの転送分で二重計数しない)
+                return self._hook_agg  # 集約転送バーのみ (再構成分で二重計数しない)
             d = self._hook_desc
             return d not in skip_descs and not d.startswith("Reconstructing")
 
         def update(self, n: float = 1) -> None:  # noqa: D102
             super().update(n)
-            if self._counts() and n:
-                state["done"] += int(n)
-                if throttle:
-                    throttle.consume(int(n))
-                if self.total:
-                    state["file_total"] = int(self.total)
-                state["file"] = getattr(self, "desc", "") or self._hook_desc
-                push()
+            if not self._counts() or not n:
+                return
+            inc = int(n)
+            state["done"] = max(0, state["done"] + inc)
+            if throttle:
+                throttle.consume(inc)   # n<0 (HTTP リトライの rollback) も処理する
+            if self.total:
+                state["file_total"] = int(self.total)
+            state["file"] = self._hook_desc or self._hook_name or getattr(self, "desc", "")
+            push()
 
         def set_description(self, desc: str = "", refresh: bool = True) -> None:  # noqa: D102
             self._hook_desc = desc or ""
+            self._hook_agg = (self._hook_name == agg_name
+                              or self._hook_desc == transfer_desc)
+            if self._hook_agg:
+                type(self)._saw_agg = True
 
         def close(self) -> None:  # noqa: D102
-            if not getattr(self, "_hook_counted", False) and self._hook_unit == "B" \
-                    and not self._hook_agg and self._hook_desc != rec_name:
+            if (not getattr(self, "_hook_counted", False) and self._hook_unit == "B"
+                    and not self._hook_agg and self._hook_name != rec_name):
                 self._hook_counted = True
                 state["files_done"] += 1
             super().close()
@@ -142,6 +180,14 @@ def main(argv: list[str]) -> int:
             # しか効かないので刻みを落とし、バーストを実速の 1 秒分に近づける
             import huggingface_hub.constants as _hfc
             _hfc.DOWNLOAD_CHUNK_SIZE = max(4096, min(262144, kb * 1024))
+            # Xet を落として HTTP 経路へ寄せた分以上に、hf の 50GB ガードが
+            # 大型モデル pack (このリポジトリには 100GiB 超もある) を拒否する。
+            # Range 対応 CDN なので HTTP でも分割取得は可能 — 速度制限を
+            # かけたときだけ「大きすぎてダウンロードできない」を回避する。
+            _hfc.MAX_HTTP_DOWNLOAD_SIZE = 10 ** 15  # 1 PB (事実上無制限)
+            sys.stderr.write("速度制限: HTTP 経路 (Xet 無効) を使用 — "
+                             "50GB 超のファイルも分割取得します\n")
+            sys.stderr.flush()
     except Exception as e:  # noqa: BLE001
         emit({"ev": "err", "msg": f"huggingface_hub が使えません: {e}"})
         return 1
