@@ -644,9 +644,13 @@ function offerRetry(label) {
 }
 $("#pg-cancel").addEventListener("click", async () => {
   if (!W.job) return;
+  // 仮ジョブ (id 空) のときに /api/installs//cancel を叩くと 404 "Not Found"
+  // になって中断できない。実行中ジョブを解決してから送る。
+  const id = W.kind === "cal" ? (W.job.id || "") : (dlCancelId() || W.job.id || "");
+  if (!id) { alert("中断できるジョブが見つかりません。画面を更新してください。"); return; }
   if (!confirm("実行中のジョブを中断しますか?")) return;
   try {
-    await api(`/${W.kind === "cal" ? "api/calibrations" : "api/installs"}/${W.job.id}/cancel`, { method: "POST" });
+    await api(`/${W.kind === "cal" ? "api/calibrations" : "api/installs"}/${encodeURIComponent(id)}/cancel`, { method: "POST" });
   } catch (e) { alert("中断できませんでした: " + e.message); }
 });
 $("#dl-retry").addEventListener("click", () => { renderModel(); go("s-model"); });
@@ -1346,20 +1350,36 @@ function renderDownload() {
   $("#dl-retry").hidden = !bad;
   $("#dl-next").classList.toggle("hidden", r.status !== "done");
 }
+/* 中断するジョブ ID を解決する。W.job は「ダウンロード済みモデルを採用した」
+   仮ジョブ (id が空) のことがあり、そのまま URL にすると /api/installs//cancel
+   になり FastAPI の素の 404 "Not Found" が返って「中断できない」に見える。
+   実行中ジョブはダッシュボード側の S.ins にも載っているのでそこから拾う。 */
+function dlCancelId() {
+  const id = (W.job || {}).id;
+  if (id) return String(id);
+  const jobs = (window.S && S.ins && S.ins.jobs) || [];
+  const live = jobs.find(r => r.kind === "download" && (r.status === "running" || r.status === "queued"));
+  return (live && live.id) || (window.S && S.ins && S.ins.active) || "";
+}
 $("#dl-cancel").addEventListener("click", async () => {
   if (!W.job || W.cancelAt) return;
+  const id = dlCancelId();
+  if (!id) { alert("中断できるダウンロードが見つかりません。画面を更新してください。"); return; }
   if (!confirm("ダウンロードを中断しますか?\n転送プロセスを停止し、途中ファイルを掃除する確認に進みます。")) return;
   try {
-    await api(`/api/installs/${W.job.id}/cancel`, { method: "POST" });
+    await api(`/api/installs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+    W.job.id = id;                    // 次以降のポーリング / 強制停止で同じ ID を使う
     W.cancelAt = Date.now();
   } catch (e) { alert("中断できませんでした: " + e.message); }
 });
 $("#dl-force").addEventListener("click", async () => {
   if (!W.job) return;
+  const id = dlCancelId();
+  if (!id) { alert("中断できるダウンロードが見つかりません。画面を更新してください。"); return; }
   if (!confirm("それでも停止しません。強制停止を実行しますか?\n転送中のデータは途中で止まります。破損ファイルは次の掃除画面で削除できます。")) return;
   $("#dl-force").disabled = true;
   $("#dl-force").textContent = "強制停止中…";
-  try { await api(`/api/installs/${W.job.id}/cancel?force=true`, { method: "POST" }); }
+  try { await api(`/api/installs/${encodeURIComponent(id)}/cancel?force=true`, { method: "POST" }); }
   catch (e) { alert("強制停止できませんでした: " + e.message); }
   $("#dl-force").disabled = false;
   $("#dl-force").textContent = "強制停止";
