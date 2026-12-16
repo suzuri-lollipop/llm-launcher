@@ -712,10 +712,13 @@ def test_rbac_maps_models_to_install():
     assert rbac.required_cap("GET", "/api/models") == "install"
     assert rbac.required_cap("DELETE", "/api/models") == "install"
     assert rbac.required_cap("POST", "/api/models/prune-orphans") == "install"
-    # モデル管理の DL フォームが GGUF 量子化選択に使うファイル一覧 API も
-    # 同じ install 権限 (プロファイル編集ウィザードでも profiles.edit を持つ
-    # ロールは通る)
-    assert rbac.required_cap("GET", "/api/hf-repo-files") == "install"
+    # モデル管理の DL フォームが GGUF 量子化選択に使うファイル一覧 API は
+    # install または profiles.edit のどちらを持つロールでも通る
+    cap = rbac.required_cap("GET", "/api/hf-repo-files")
+    assert cap == "install|profiles.edit"
+    assert rbac.can("maintainer", cap, {"install": True, "profiles.edit": False})
+    assert rbac.can("maintainer", cap, {"install": False, "profiles.edit": True})
+    assert not rbac.can("maintainer", cap, {"install": False, "profiles.edit": False})
 
 
 # ------------------------------------------------------------------ UI 配線

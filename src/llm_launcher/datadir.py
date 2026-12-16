@@ -128,8 +128,13 @@ def _move_dir(src: Path, dst: Path) -> bool:
             continue
         if target.exists() or target.is_symlink():
             try:
-                ss, ds = child.stat(), target.stat()
-                same = ss.st_size == ds.st_size and int(ss.st_mtime) == int(ds.st_mtime)
+                if child.is_symlink() and target.is_symlink():
+                    same = os.readlink(child) == os.readlink(target)
+                elif child.is_symlink() != target.is_symlink():
+                    same = False
+                else:
+                    ss, ds = child.stat(), target.stat()
+                    same = ss.st_size == ds.st_size and int(ss.st_mtime) == int(ds.st_mtime)
             except OSError:
                 same = False
             if same:
@@ -140,7 +145,10 @@ def _move_dir(src: Path, dst: Path) -> bool:
             try:
                 os.rename(child, target)
             except OSError:
-                shutil.copy2(child, target)
+                if child.is_symlink():
+                    os.symlink(os.readlink(child), target)
+                else:
+                    shutil.copy2(child, target)
                 child.unlink()
             moved = True
     try:

@@ -1320,6 +1320,9 @@ class CalibrationManager:
         try:
             sess = await self._ft_start(job, clone)
         except Exception as e:  # noqa: BLE001
+            if tmp_cfg is not None:
+                with contextlib.suppress(OSError):
+                    tmp_cfg.unlink()
             return {"ok": False, "error": str(e)[:200]}
         sid = sess["id"]
         try:
@@ -1709,6 +1712,9 @@ class CalibrationManager:
         try:
             sess = await self._ft_start(job, clone)
         except Exception as e:  # noqa: BLE001
+            if tmp_cfg is not None:
+                with contextlib.suppress(OSError):
+                    tmp_cfg.unlink()
             return {"ok": False, "error": str(e)[:200]}
         sid = sess["id"]
         try:
@@ -1729,7 +1735,7 @@ class CalibrationManager:
 
     async def _strata_profiles(self, python: str, module_dir: Path) -> list[dict[str, Any]]:
         """保存済み Strata profile の一覧 (JSON)。"""
-        rc, raw = await self._exec([python, str(self.root / "module" / "strata" / "strata.py"),
+        rc, raw = await self._exec([python, str(module_dir / "strata.py"),
                                     "profile", "list", "--output", "json"], module_dir)
         payload = self._parse_json(raw)
         if rc != 0:
@@ -1843,7 +1849,7 @@ class CalibrationManager:
                             default=-1)
                     if i < 0:
                         break
-                    seg, sep = carry[:i], carry[i + 1:]
+                    seg, sep = carry[:i], carry[i:i + 1]
                     carry = carry[i + 1:]
                     text = seg.decode("utf-8", "replace")
                     if sep == b"\n" or time.monotonic() >= prog_next:
@@ -1861,6 +1867,7 @@ class CalibrationManager:
                 out.append(text + "\n")
             rc = proc.returncode if proc.returncode is not None else await proc.wait()
         finally:
+            protect.cancel()
             self._procs.pop(job["id"], None)
         return rc or 0, "".join(out)
 
@@ -1872,7 +1879,7 @@ class CalibrationManager:
         cfg = self.manager.oom_cfg() if hasattr(self.manager, "oom_cfg") else {"score_adj": -700}
         score = cfg.get("score_adj", -700)
         while pid_alive(root_pid):
-            apply_score(root_pid, score)
+            await asyncio.to_thread(apply_score, root_pid, score)
             await asyncio.sleep(interval)
 
     @staticmethod
