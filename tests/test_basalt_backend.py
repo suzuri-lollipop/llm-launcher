@@ -41,6 +41,7 @@ def test_table_is_generated_from_serve_config_argparse():
     assert "--engine-bin" not in table
     # ループ生成の sampling 系は gen_basalt が静的タプルから補う
     assert table["--temperature"]["type"] == "float"
+    assert table["--thinking-temperature"]["type"] == "float"
     assert table["--seed"]["type"] == "int"
     # サーバー CLI に無いエンジン本体フラグは出さない (本体設定は basalt_config.json 側)
     assert "--max-context" not in table
@@ -92,6 +93,32 @@ def test_render_argv_requires_engine_binary():
     with pytest.raises(ValueError, match="basalt が見つかりません"):
         backends.render_argv(b, {"values": {"host": "0.0.0.0", "port": "8080"}},
                              python="py", binary="", root=Path("/r"))
+
+
+def test_render_argv_sends_temperature_flag_without_config():
+    """--config が無い運用では sampling 既定も CLI フラグで送る (--temperature 0.1)。"""
+    b = backends.BACKENDS["basalt"]
+    profile = {"values": {"model": "models/Q.basalt", "host": "0.0.0.0",
+                          "port": "8090", "temperature": "0.1",
+                          "thinking_temperature": "1.0"},
+               "on": None}
+    argv = backends.render_argv(b, profile, python="py",
+                                binary="/r/module/basalt/bin/basalt", root=Path("/r"))
+    assert argv[argv.index("--temperature") + 1] == "0.1"
+    assert argv[argv.index("--thinking-temperature") + 1] == "1.0"
+
+
+def test_render_argv_omits_temperature_when_config_active():
+    """--config が有効なときは models[] が正 → CLI に送らない (二重指定防止)。"""
+    b = backends.BACKENDS["basalt"]
+    profile = {"values": {"model": "models/Q.basalt", "host": "0.0.0.0", "port": "8090",
+                          "config": "/r/data/launch/basalt-x.json", "temperature": "0.1",
+                          "thinking_temperature": "1.0"},
+               "on": {"config": True}}
+    argv = backends.render_argv(b, profile, python="py",
+                                binary="/r/module/basalt/bin/basalt", root=Path("/r"))
+    assert "--temperature" not in argv
+    assert "--thinking-temperature" not in argv
 
 
 # ------------------------------------------------------------------ セットアップタブ
@@ -213,7 +240,7 @@ def test_config_json_maps_each_section():
     prof = _profile(model="models/Q.basalt", host="0.0.0.0", port="8080", gpu="0,1",
                     gpu_mode="peer", max_running="4", vision="dynamic",
                     alias="qwen", lazy="on", max_payload_mib="64", idle_sleep="600",
-                    api_key="secret")
+                    temperature="0.1", thinking_temperature="1.0", api_key="secret")
     cfg = backends.basalt_config_for(prof, root=Path("/r"))
     assert cfg["version"] == 2
     entry = cfg["models"][0]
@@ -227,6 +254,10 @@ def test_config_json_maps_each_section():
     assert entry["vision"] == "dynamic"
     assert entry["alias"] == "qwen"
     assert entry["idle-sleep"] == 600.0
+    # --temperature も MODEL_OPTIONS 所属 = models[] に入る (float として)
+    assert entry["temperature"] == 0.1
+    # --thinking-temperature も同じく models[] (basalt の thinking_temperature)
+    assert entry["thinking-temperature"] == 1.0
     # host / port / --lazy / --max-payload-mib はサーバー共有の設定
     assert cfg["server"] == {"host": "0.0.0.0", "port": "8080",
                              "lazy": True, "max-payload-mib": 64}
@@ -255,7 +286,8 @@ def test_generated_config_passes_basalt_own_parser(tmp_path: Path):
                               capture_output=True, text=True, timeout=60)
 
     prof = _profile(model="models/Q.basalt", gpu="0,1", host="0.0.0.0", port="8080",
-                    max_running="4", kv="int8", max_context="32768", gpu_mode="peer")
+                    max_running="4", kv="int8", max_context="32768", gpu_mode="peer",
+                    temperature="0.1")
     cfg = backends.basalt_config_for(prof, root=tmp_path)
     r = load(cfg)
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr

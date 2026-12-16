@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
@@ -407,6 +408,9 @@ def build_llamacpp() -> dict[str, Any]:
         F("--jinja", "Jinjaテンプレートエンジン"),
         F("--reasoning", "reasoning出力"),
         F("--lora", "LoRAアダプタ (任意)", placeholder=".gguf LoRAパス"),
+        F("--mmproj", "ビジョン射影塔 (mmproj GGUF)", placeholder="例: ~/models/mmproj-BF16.gguf",
+          help="画像入力に使う多モーダル射影塔。llama.cpp はローカル GGUF の隣を自動探索しないため、"
+               "画像を使うなら必ず指定する (--hf-repo からのダウンロード時は自動で取られる)"),
         # common/arg.cpp に実在する multi-GPU ノブ (正表の型が弱い項目はここで明示)
         F("--device", "使用デバイス", section="parallel", ftype="str", placeholder="例: CUDA0,CUDA1 (空=自動)"),
         F("--split-mode", "GPU分割モード", section="parallel", ftype="select",
@@ -511,6 +515,10 @@ def build_freetoken(bid: str = "freetoken") -> dict[str, Any]:
         # fork ソース (suzuri/develop) の server/args.py に実在する fork 独自の追加項目。
         # 型・choices・既定値は fields/freetoken-fork.json 正表 (gen_fields 生成) から解決される。
         fields += [
+            F("--mmproj", "ビジョン射影塔 (mmproj GGUF)", placeholder="例: ~/.local/share/Freetoken-data/models/…/mmproj-BF16.gguf",
+              help="GGUF モデルのビジョン射影塔。省略時はモデルファイルと同じフォルダの *mmproj*.gguf を"
+                   "自動探索 (BF16 > F32 > F16)。量子化がサブフォルダ・mmproj がルートの repo"
+                   " (Qwen4-35B-A3B 等) では自動探索されないため、Wizard は DL 時に --mmproj を自動設定する"),
             F("--image-max-tokens", "画像最大トークン", placeholder="自動"),
             F("--image-min-tokens", "画像最小トークン", placeholder="自動"),
             F("--kv-cache-dtype", "KVキャッシュ量子化", section="cache",
@@ -738,6 +746,18 @@ def build_basalt() -> dict[str, Any]:
                "Qwen3.8-Flash-Next / Qwen4-35B = fp16,int8,q4_0,nvfp4,k8v4,k8v5 / "
                "Qwen3.8-27B・Qwen3.6-35B = fp16,int8,nvfp4,k8v5 / Hy4-flash・Gemma 4 = fp16,fp8 / "
                "DeepSeek-V4.1・ERNIE 5.5 = fp8,fp16 / Inkling-2-Mini = fp16,fp8,int8,nvfp4"),
+        F("--temperature", "既定 temperature (サンプリング)", section="model", ftype="float",
+          placeholder="空=モデルファイルの既定",
+          help="リクエストが temperature を書かないときの既定値 — モデルファイルの metadata より "
+               "この値が優先される (serve/config.py の sampling ループ)。0 = greedy。日本語生成で "
+               "中国語・韓国語・アラビア文字の混入や JSON パースミスが軽減する (2026-12-08 A/B 実測: "
+               "混入率 30%→11%)。設定 JSON の models にはいる"),
+        F("--thinking-temperature", "思考時 temperature (thinking)", section="model", ftype="float",
+          placeholder="空=temperature と同じ",
+          help="思考 (thinking) 中にだけ使う temperature — 最初の回答トークンでパスが切り替わり、"
+               "回答は temperature を使う (basalt の thinking_temperature)。高温で思考のループを避け、"
+               "回答は低温で言語混入を防ぐ。未設定 / temperature と同値 / thinking オフでは無効。"
+               "設定 JSON の models にはいる"),
         F("--ple-io", "PLE テーブル読み出し (n-gram / Engram)", section="model", default_on=False,
           choices=["direct", "ram"],
           help="direct=既定。pack を 4 KiB ランダム読みで行単位に読む (RAM 不要) / ram=起動時に表ごと RAM へ取り込み、"
@@ -1391,6 +1411,7 @@ _BASALT_SERVER_KEYS = frozenset({
 _BASALT_MODEL_KEYS = frozenset({
     "alias", "gpu", "gpu_mode", "vision", "max_running", "idle_sleep",
     "idle_unload", "min_free_vram_mib", "fit_max_tokens", "max_context", "kv",
+    "temperature", "thinking_temperature",
 })
 # 純正パーサが "engine" にしか許さないエンジンフラグ (serve/config.py load_config_file:
 # サーバー / モデル項目を engine に書く方向和逆方向ともに拒否される。--ple-io /
@@ -1398,7 +1419,7 @@ _BASALT_MODEL_KEYS = frozenset({
 _BASALT_ENGINE_KEYS = frozenset({"ple_io", "stall_seconds"})
 _BASALT_INT_KEYS = frozenset({"max_running", "min_free_vram_mib", "max_payload_mib",
                               "max_context", "stall_seconds"})
-_BASALT_FLOAT_KEYS = frozenset({"idle_unload", "idle_sleep"})
+_BASALT_FLOAT_KEYS = frozenset({"idle_unload", "idle_sleep", "temperature", "thinking_temperature"})
 _BASALT_LIST_KEYS = frozenset({"allowed_host", "cors_origin", "image_url_host", "image_dir"})
 _BASALT_PATH_KEYS = frozenset({"model", "tokenizer", "image_dir"})
 # 値が空でも JSON に焼き込む既定 (上流既定と意図的に違うものだけ — vision は

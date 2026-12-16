@@ -289,6 +289,11 @@
   "metavar": "N",
   "type": "str"
  },
+ "--thinking-temperature": {
+  "aliases": [],
+  "help": "default thinking_temperature for requests that leave it out: temperature for the thinking phase; the answer runs at temperature (0 = greedy)",
+  "type": "float"
+ },
  "--tokenizer": {
   "aliases": [],
   "help": "tokenizer directory for the mock engine (a byte tokenizer if absent)",
@@ -326,6 +331,12 @@
   "default": "off",
   "help": "image input: off (default), dynamic (inside the engine: it borrows expert-cache slots on the main GPU while it reads an image, no standing VRAM), cpu (no VRAM, slow) or a GPU number, as nvidia-smi num",
   "metavar": "MODE|GPU",
+  "type": "str"
+ },
+ "--vision-exe": {
+  "aliases": [],
+  "help": "custom path to the basalt-vision executable for a sidecar --vision (cpu or a GPU number); default: basalt-vision beside the engine binary",
+  "metavar": "PATH",
   "type": "str"
  }
 }
