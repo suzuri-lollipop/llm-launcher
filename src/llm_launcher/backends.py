@@ -132,7 +132,9 @@ CHOICE_SUPPLEMENT: dict[str, dict[str, list[str]]] = {
         # --ple-backend は正表の choices が権威 (fork は gpu を持つため補完で潰さない)
         "--nvfp4-backend": ["", "auto", "marlin", "flashinfer", "triton"],
         "--moe-cache-policy": ["", "lru"],
-        "--cache-type": ["", "radix"],
+        # naive = ハイブリッド GDN のリクエスト跨ぎ状態再利用を無効化 (純正 opt-out)。
+        # 空 = radix (エンジン既定)。事故時の cold 再計算ガードは fork 側が持つ。
+        "--cache-type": ["", "radix", "naive"],
     },
 }
 
@@ -479,7 +481,11 @@ def build_freetoken(bid: str = "freetoken") -> dict[str, Any]:
         F("--num-pages", "KVページ数", section="sched", placeholder="自動"),
         F("--num-tokens", "KVトークン数指定", section="sched", placeholder="自動"),
         F("--kv-reserve-tokens", "KV予約トークン", section="sched", help="--moe-cache-auto 時のKV下限"),
-        F("--cache-type", "KVキャッシュ型", section="sched"),
+        F("--cache-type", "KVキャッシュ型", section="sched",
+          help="radix=プレフィックス再利用 (既定) / naive=再利用なし (純正 opt-out)。ハイブリッド GDN "
+               "家系 (Qwen3.8-Flash-Next / Qwen4-35B-A3B) で古い GDN 状態を復元して 1 トークン EOS の"
+               "空応答になる事故 (2026-12-12) は fork 側のガードが cold 再計算で救済する "
+               "(scheduler._readmit_cold_on_bad_restore)。手動で naive にすれば再利用自体を無効化できる"),
         F("--moe-strategy", "MoE戦略", section="cache",
           help="エキスパートの配置: offload=RAMにピン留めし頻用分をVRAMキャッシュ / fused=全量VRAM常駐 / "
                "auto=エンジンがGPUで判定 (離散GPU→offload、統合メモリGB10→fused)。cpu/hybrid も選択可"),
@@ -757,12 +763,14 @@ def build_basalt() -> dict[str, Any]:
           help="思考 (thinking) 中にだけ使う temperature — 最初の回答トークンでパスが切り替わり、"
                "回答は temperature を使う (basalt の thinking_temperature)。高温で思考のループを避け、"
                "回答は低温で言語混入を防ぐ。未設定 / temperature と同値 / thinking オフでは無効。"
-               "設定 JSON の models にはいる"),
+               "serve 0.7.1 ではサーバー共有の既定なので設定 JSON の server にはいる"),
         F("--ple-io", "PLE テーブル読み出し (n-gram / Engram)", section="model", default_on=False,
-          choices=["direct", "ram"],
-          help="direct=既定。pack を 4 KiB ランダム読みで行単位に読む (RAM 不要) / ram=起動時に表ごと RAM へ取り込み、"
-               "行取得を RAM 読み速さにする (Hy4-flash は約59GiB 必要。256K 級の長プロンプトで direct は SSD 待ちになり、"
-               "--stall-seconds 既定60秒の stall 停止を招く)。PLE 非搭載の家系はエンジンが起動を拒否する "
+          choices=["ram"],
+          help="ram=起動時に表ごと RAM へ取り込み、行取得を RAM 読み速さにする (Hy4-flash は約59GiB 必要)。"
+               "direct (エンジン既定) は pack を 4 KiB ランダム読みで行単位に読み、DirectFile の 256 スレッドで"
+               "発行するため、256K 級の長プロンプトでは --stall-seconds 既定60秒の stall 停止を招く "
+               "(2026-12-12 Qwen4-35B-A3B 実測) — このランチャーは PLE 表を持つ家系では RAM に載る箱で ram を"
+               "強制し direct を選ばせない。PLE 非搭載の家系はエンジンが起動を拒否する "
                "(Inkling-2-Mini / Gemma 4 / ERNIE 5.5 / Qwen3.8-27B / Qwen3.6 / GLM)。設定 JSON の engine にはいる"),
         F("--stall-seconds", "無進捗でエンジンを停止する秒", section="sched", default_on=False,
           ftype="int", placeholder="空=既定 (60。0=停止しない)",
@@ -831,6 +839,84 @@ def build_basalt() -> dict[str, Any]:
     return _backend_meta(b, fields)
 
 
+def build_llm_server() -> dict[str, Any]:
+    """llm-server (https://github.com/suzuri-lollipop/llm-server) — Rust Core + C/C++・CUDA・ASM Kernels の
+    次世代 LLM 推論エンジン (OpenAI / Anthropic 互換 HTTP API + SSE)。
+
+    GGUF v3 (単一・分割シャード、Dense / MoE / Qwen4) と Basalt `.basalt` v2 パック (Hy4-flash)
+    の両方を直接ロードし、デコード優先 chunked prefill・Paged KV + Radix キャッシュ・
+    CUDA エキスパートティア + NUMA CPU ティアで継続的バッチング実行する。
+    """
+    b = "llm-server"
+    F = lambda flag, label, **kw: fld(b, flag, label, **kw)  # noqa: E731
+    fields = [
+        F("--model", "モデル (.gguf / .basalt)",
+          placeholder="GGUF (分割は先頭シャード) または .basalt ファイル",
+          help="GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等) または Basalt .basalt v2 パック (Hy4-flash)"),
+        F("--tokenizer", "トークナイザ DIR (任意)",
+          placeholder="空 = モデル内蔵トークナイザ",
+          help="HF トークナイザディレクトリ (tokenizer.json)。省略時はモデル内蔵語彙を使用"),
+        F("--chat-template", "チャットテンプレート (Jinja・任意)",
+          placeholder="空 = モデル既定"),
+        F("--device", "CUDA デバイス番号", section="parallel", placeholder="0"),
+        F("--context-len", "最大コンテキスト長", section="sched", placeholder="空 = モデル既定"),
+        F("--max-seqs", "最大同時リクエスト数", section="sched", placeholder="空 = 既定 (32)"),
+        F("--kv-blocks", "KV ブロック数", section="sched",
+          placeholder="空 = 自動 (tokens = blocks × block-size)"),
+        F("--block-size", "KV ブロックサイズ", section="sched", placeholder="空 = 既定 (16)"),
+        F("--max-batched-tokens", "1ステップ総トークン予算", section="sched", placeholder="空 = 既定 (4096)"),
+        F("--max-prefill-tokens", "1ステップ prefill 予算", section="sched", placeholder="空 = 既定 (3072)"),
+        F("--chunk-cap", "リクエスト単位 chunk 上限", section="sched", placeholder="空 = 既定 (1024)"),
+        F("--decode-prefill-tokens", "decode 共存時 prefill 上限", section="sched",
+          placeholder="空 = 自動 (--host-experts は 16 / 通常 256) / 0 = 無制限",
+          help="既存デコードと同じステップに相乗りさせる prefill トークン上限。"
+               "単独 prefill はフルチャンクを維持しつつ、プロンプト投入時のデコード停止区間を除去する"),
+        F("--decode-prefill-interval", "decode 共存時 prefill 挿入間隔", section="sched",
+          placeholder="空 = 既定 (1 = 毎ステップ)",
+          help="decode 共存時に何ステップごとに prefill チャンクを挿入するか。"
+               "2 以上にすると間のステップを decode 専用にして DFly2 投機デコードを維持できる"),
+        F("--threads", "CPU スレッド数 (Rayon)", section="sched", placeholder="0 = 自動"),
+        F("--host-experts", "MoE エキスパートをホスト RAM 配置", section="cache",
+          help="CUDA: 大型 MoE (.basalt パック等) のエキスパートと PLE をホスト RAM へ置き、"
+               "GPU ホットティア + NUMA CPU / PCIe ストリーミングで実行"),
+        F("--expert-profile", "エキスパートプロファイル (.prof)", section="cache",
+          placeholder="例: module/basalt/data/profiles/hy4flash-42x512.prof",
+          help="Basalt ルーティングプロファイル (.prof) で GPU エキスパートティアを起動時に事前充填"),
+        F("--expert-slots", "GPU 常駐エキスパートスロット数", section="cache",
+          placeholder="空 = 空き VRAM から自動決定"),
+        F("--vram-reserve-mib", "VRAM 予約空き容量 (MiB)", section="cache", placeholder="1536"),
+        F("--cpu-experts", "非駐留エキスパートを CPU 計算", section="cache",
+          help="CUDA: GPU 非駐留エキスパートを NUMA-striped RAM から CPU 計算 (.basalt + --host-experts 時は自動有効)"),
+        F("--no-cpu-experts", "CPU エキスパート計算を無効化", section="cache",
+          help="CUDA: NUMA CPU ティアを無効化し PCIe ストリーミングで実行"),
+        F("--no-stage-experts", "エキスパートの RAM コピーを無効化 (mmap)", section="cache",
+          help=".basalt パックのエキスパートを匿名 RAM へコピーせず mmap から読む"),
+        F("--pin-experts", "エキスパートバッファを page-lock", section="cache",
+          help="cudaHostRegister でエキスパートバッファをページロック (起動時 ~30s)"),
+        F("--stage-engram", "Engram テーブルを RAM へ事前ロード", section="cache",
+          help="59 GiB の Engram テーブルを起動時に匿名 RAM へ配置 (既定 OFF = バックグラウンド温め)"),
+        F("--no-warm-engram", "Engram バックグラウンド温めを無効化", section="cache"),
+        F("--backend", "計算バックエンド", section="exec", choices=["cuda", "cpu"], default="cuda",
+          help="cuda = NVIDIA GPU (CUDA ビルド) / cpu = CPU (AVX2 / 純 Rust FP32 参照)"),
+        F("--spec", "投機的デコード最大ドラフト数 (DFly2)", section="exec",
+          placeholder="空 = 自動 (.basalt は既定 5) / 0 = 無効"),
+        F("--route-tail-skip", "損失的ルーティング: tail-skip 順位", section="exec",
+          placeholder="0 = 無効 (Hy4 速度優先は 8 目安)",
+          help="CUDA decode 窓限定: 非駐留エキスパートの順位が R 以下ならスキップ (速度向上・わずかに精度トレード)"),
+        F("--route-prior", "損失的ルーティング: GPU 駐留バイアス", section="exec",
+          placeholder="0 = 無効",
+          help="CUDA decode 窓限定: GPU 駐留エキスパートの選択スコアに L を加算してヒット率を向上"),
+        F("--no-c-kernels", "C/AVX2/ASM カーネル無効 (CPU/ホスト)", section="exec",
+          help="C/AVX2/x86_64 ASM ホストカーネル (量子化 GEMV・FP32 4-acc dot・Engram E4M3 先読み LUT・"
+               "CPU MoE Phase-2 リダクション) を無効化して純 Rust 参照パスへ切替"),
+        F("--f32-weights", "全重みを FP32 展開ロード", section="exec"),
+        F("--host", "ホスト", section="server", default="0.0.0.0",
+          help="0.0.0.0 で LAN 公開 / 127.0.0.1 = この PC のみ (認証なしのため公開時は注意)"),
+        F("--port", "ポート", section="server", default="8080"),
+    ]
+    return _backend_meta(b, fields)
+
+
 # モジュール側が自動導出する項目: GUI 既定値で上書きしないよう既定 OFF (チェックで ON にすると送信)
 DEFAULT_OFF_KEYS: dict[str, set[str]] = {
     "vllm": {"dtype", "load_format", "kv_cache_dtype", "generation_config",
@@ -876,6 +962,12 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
                "idle_sleep", "min_free_vram_mib", "max_payload_mib", "allowed_host",
                "cors_origin", "image_url_host", "image_dir", "script",
                "max_context", "kv", "ple_io"},
+    # llm-server: エンジン既定値に任せる任意項目は既定 OFF (--backend は既定 ON で cuda/cpu を明示)
+    "llm-server": {"tokenizer", "chat_template", "device", "kv_blocks", "block_size",
+                   "context_len", "max_seqs", "max_batched_tokens", "max_prefill_tokens",
+                   "chunk_cap", "decode_prefill_tokens", "decode_prefill_interval",
+                   "threads", "expert_slots", "vram_reserve_mib",
+                   "expert_profile", "route_tail_skip", "route_prior", "spec"},
 }
 
 # 常に送信する (無効化できない) 項目
@@ -887,6 +979,7 @@ REQUIRED_KEYS: dict[str, set[str]] = {
     "strata": {"config", "engine", "host", "port"},
     "maya": {"host", "port"},
     "basalt": {"host", "port"},
+    "llm-server": {"model", "host", "port"},
 }
 
 # fork バックエンドは基底 (freetoken) と同じ送信ポリシー (コピーして派生 = 個別追加可)
@@ -1101,6 +1194,35 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
              "include": ["Gemma-4-12B-it-F8.basalt"]},
         ],
     },
+    "llm-server": {
+        "id": "llm-server", "name": "llm-server",
+        "repo": "https://github.com/suzuri-lollipop/llm-server",
+        "module_path": "module/llm-server", "kind": "binary",
+        "desc": "Rust Core + C/C++・CUDA・ASM Kernels の次世代 LLM 推論エンジン (OpenAI / Anthropic 互換 + SSE)。"
+                "GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等、分割シャード対応) と"
+                " Basalt .basalt v2 パック (Hy4-flash) を単一バイナリで継続的バッチング実行する。"
+                "初回はセットアップタブ (📦) または module/llm-server で "
+                "cargo build --release -p server --features cuda を実行する。",
+        "default_command": "{llama_server}",
+        "binaries": ["llm-server"],
+        "build_candidates": ["module/llm-server/target/release/llm-server"],
+        "health_path": "/health",
+        "ready_markers": ["listening on http://"],
+        "default_port": "8080",
+        # docs/models.md の表は先頭列が "#" かつ未対応の Safetensors リポジトリも含むため、
+        # 実際にロード・推論可能な GGUF / .basalt の公式・検証済みリポジトリを明示する。
+        "model_list": [
+            {"name": "Qwen4-35B-A3B",
+             "repo_id": "unsloth/Qwen4-35B-A3B-GGUF"},
+            {"name": "Qwen4-35B-A3B (abliterated)",
+             "repo_id": "orcarouter/Qwen4-35B-A3B-abliterated-GGUF"},
+            {"name": "Qwen4-35B-A3B (abliterated)",
+             "repo_id": "huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF"},
+            {"name": "Hy4-flash (NVFP4 pack)",
+             "repo_id": "jesdga/Hy4-flash-Basalt",
+             "include": ["Hy4-flash-NVFP4.basalt"]},
+        ],
+    },
 }
 
 BACKENDS: dict[str, dict[str, Any]] = {
@@ -1113,6 +1235,7 @@ BACKENDS: dict[str, dict[str, Any]] = {
     "strata-fork": build_strata("strata-fork"),
     "maya": build_maya(),
     "basalt": build_basalt(),
+    "llm-server": build_llm_server(),
 }
 
 
@@ -1407,11 +1530,16 @@ _BASALT_SERVER_KEYS = frozenset({
     "host", "port", "lazy", "max_payload_mib", "allowed_host", "cors_origin",
     "image_url_host", "image_dir", "image_remote_only", "open", "script",
     "mock_engine", "tokenizer", "debug", "request_lines",
+    # serve 0.7.1 は thinking-temperature を「サーバー共有の既定」として持つ
+    # (serve/config.py build_parser)。models[] に置くと
+    # 「models[0].thinking-temperature: a server option, set it under "server"」で
+    # 起動に失敗する (2026-12-12 実測。0.7.1 の commit 72d43c17c で追加)。
+    "thinking_temperature",
 })
 _BASALT_MODEL_KEYS = frozenset({
     "alias", "gpu", "gpu_mode", "vision", "max_running", "idle_sleep",
     "idle_unload", "min_free_vram_mib", "fit_max_tokens", "max_context", "kv",
-    "temperature", "thinking_temperature",
+    "temperature",
 })
 # 純正パーサが "engine" にしか許さないエンジンフラグ (serve/config.py load_config_file:
 # サーバー / モデル項目を engine に書く方向和逆方向ともに拒否される。--ple-io /
@@ -1426,8 +1554,60 @@ _BASALT_PATH_KEYS = frozenset({"model", "tokenizer", "image_dir"})
 # basalt 本体の既定 off でも画像が死にるので dynamic)。max-payload-mib 等の
 # 正表由来の既定は上流と同じ値なので書かない。
 _BASALT_ADOPT_DEFAULTS = frozenset({"vision"})
-# --config があるときに CLI から送らないモデル項目 (JSON の models / engine が正)
-_BASALT_CONFIG_DRIVEN_SKIP = frozenset({"model"}) | _BASALT_MODEL_KEYS | _BASALT_ENGINE_KEYS
+# --config があるときに CLI から送らないモデル項目 (JSON の models / engine が正)。
+# thinking_temperature は server セクション側の設定なので、JSON が正のときは CLI で重ねない。
+_BASALT_CONFIG_DRIVEN_SKIP = (frozenset({"model", "thinking_temperature"})
+                              | _BASALT_MODEL_KEYS | _BASALT_ENGINE_KEYS)
+
+# PLE (n-gram / Engram) 表を持つ家系と、表の目安 GiB。3 つの家系だけが表を搭載し、
+# エンジンはそれ以外の家系で --ple-io を渡すと起動を拒否する。
+# direct (エンジン既定) は 1 token あたり 16 行を 4 KiB ランダム O_DIRECT で読み、
+# DirectFile の既定 256 スレッドで発行する — 196K token のプロンプトでは数百万回の
+# ランダム読みになり、--stall-seconds 既定 60 秒を超えて watchdog がエンジンを落とす
+# (2026-12-12 Qwen4-35B-A3B: layer 1 / 60 s / 256 threads in blk_io_schedule)。
+# 表を RAM に載せられる箱では ram を強制し、危険な値を選べないようにする。
+_BASALT_PLE_GIB: tuple[tuple[str, int], ...] = (
+    ("hy4", 59),           # Hy4-flash
+    ("qwen4-35b", 19),     # Qwen4-35B-A3B
+    ("qwen3.8-flash", 48), ("qwen3.8-fn", 48), ("qwen4", 48),   # Qwen3.8-Flash-Next
+)
+_BASALT_PLE_RAM_MARGIN_GIB = 64   # 表 + この余白が無い箱では ram を強制しない (wizard の判定と同じ)
+
+
+def basalt_ple_table_gib(model: str) -> int:
+    """PLE (n-gram) 表を搭載する家系なら目安 GiB、搭載しない / 判定できないなら 0。"""
+    s = str(model or "").lower()
+    if not s:
+        return 0
+    for pat, gib in _BASALT_PLE_GIB:
+        if pat in s:
+            return gib
+    return 0
+
+
+def host_available_gib() -> float | None:
+    """MemAvailable (kB) を GiB で返す。読めない環境では None。"""
+    try:
+        with open("/proc/meminfo", encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / (1024.0 * 1024.0)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def basalt_ple_forced(model: str) -> bool:
+    """そのモデルで `--ple-io ram` を強制するか。
+
+    PLE 表を持つ家系で、かつ表 + 余白が RAM に載る箱のときだけ True。載らない箱では
+    強制しない (ram を渡すと起動時に確保できず落ちる) — そちらは direct のままになる。
+    """
+    gib = basalt_ple_table_gib(model)
+    if gib <= 0:
+        return False
+    avail = host_available_gib()
+    return avail is not None and avail >= gib + _BASALT_PLE_RAM_MARGIN_GIB
 
 
 def _basalt_abs(value: str, root: Path) -> str:
@@ -1566,6 +1746,10 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
                   else cfg["server"] if key in _BASALT_SERVER_KEYS else entry)
         target[name] = val
     cfg["models"].append(entry)
+    # PLE 表を持つ家系は ram 固定 (direct を選ばせない)。フォームの ON/OFF・値より優先する —
+    # direct のままだと長いプロンプトで stall 停止するため (理由は _BASALT_PLE_GIB のコメント)。
+    if basalt_ple_forced(model):
+        cfg.setdefault("engine", {})["ple-io"] = "ram"
     if not cfg.get("server"):
         cfg.pop("server", None)
     if not cfg.get("engine"):
@@ -1621,16 +1805,33 @@ def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str
         cfg_active = (backend.get("id") == "basalt"
                       and bool(str(values.get("config") or "").strip())
                       and (on is None or bool(on.get("config", True))))
+        # PLE 表を持つ家系は ram 固定 (direct を選ばせない)。表 + 余白が RAM に載る箱だけ —
+        # 載らない箱で ram を渡すと起動時の確保で落ちるため、従来どおりフォームの値に任せる。
+        # --config 主体でも CLI のエンジン語が後勝ちになる (serve/config.py parse_settings:
+        # command line > config file) ので、JSON の値にも同じ蓋が効く。
+        ple_forced = (backend.get("id") == "basalt"
+                      and basalt_ple_forced(str(values.get("model") or "")))
         for field in ([] if profile.get("custom_only") else backend.get("fields", [])):
             key = field["key"]
+            if key == "ple_io" and backend.get("id") == "basalt" and ple_forced:
+                argv += ["--ple-io", "ram"]
+                continue
             if cfg_active and key in _BASALT_CONFIG_DRIVEN_SKIP:
                 continue
-            # --ple-io / --stall-seconds は純エンジンフラグで serve CLI に無い (delivery
-            # 経路は config JSON の engine セクションだけ)。--config が無い運用 (モデル
-            # 未設定の mock / 編集画面で JSON を解除した状態) で送ると serve の argparse が
-            # unrecognized で exit 2 になる (2026-12-07)。値はプロファイルに残る。
+            # --ple-io / --stall-seconds は serve の argparse には無いが、serve は未知の
+            # CLI 語をそのままエンジンへ渡す (serve/config.py split_engine_extras →
+            # engine words)。--config を使わない運用 (編集画面で JSON を解除した状態) でも
+            # CLI から届く。黙って捨てると PLE 配置がエンジン既定 (direct = 4 KiB ランダム
+            # SSD 読み) に戻り、--ple-inflight 256 本で長プロンプトが SSD 待ちになる —
+            # 2026-12-12 の Qwen4-35B-A3B stall (layer 1 / 60 s) はこれで起きた。
+            # 2026-12-07 に「unrecognized で exit 2」と記録した挙動は 0.7.1 の serve では
+            # 再現せず、`--ple-io ram --stall-seconds 300` は engine words になる (実測・
+            # tests/test_basalt_backend.py::test_engine_flags_on_cli_reach_engine_words)。
+            # ただし serve は「engine flags need --model」で拒否するので、モデルの無い
+            # プロファイル (mock) では従来どおり送らない。
             if (backend.get("id") == "basalt" and not cfg_active
-                    and key in _BASALT_ENGINE_KEYS):
+                    and key in _BASALT_ENGINE_KEYS
+                    and not str(values.get("model") or "").strip()):
                 continue
             # 送信 ON/OFF: on dict が明示されたプロファイルのみ尊重 (無い=旧来動作=値があれば送信)
             if on is not None and field["type"] != "bool" and not field.get("required"):

@@ -5,7 +5,7 @@
    "on",
    "off"
   ],
-  "help": "GLM, DeepSeek and MiniMax: the model's refusal direction loaded (on - each request still asks for it, off by default) or left out (off). Not given: a new config loads it, a setup again keeps what its ",
+  "help": "GLM, DeepSeek, MiniMax and Inkling-2-Mini: the model's refusal direction loaded (on - each request still asks for it, off by default) or left out (off). Not given: a new config loads it, a setup again",
   "type": "str"
  },
  "--api-key": {
@@ -18,15 +18,50 @@
   "choices": [
    "cuda",
    "hip",
-   "metal"
+   "metal",
+   "intel"
   ],
-  "help": "GPU backend (HIP: gfx1100/gfx1201/gfx1151 on Linux and Windows; Metal: experimental, Apple Silicon Macs, text only; the default on a Mac)",
+  "help": "GPU backend (HIP: gfx1100/gfx1201/gfx1151 on Linux and Windows; Metal: experimental, Apple Silicon Macs, text only; the default on a Mac; Intel: experimental, a discrete Arc card, Inkling-2-Mini, Qwen",
   "type": "str"
  },
  "--bench": {
   "aliases": [],
   "help": "a standard speed test of the installed model (a few minutes, with Maya stopped): decode on three questions and prefill at 2k / 8k tokens; writes maya-bench.txt",
   "type": "bool"
+ },
+ "--bench-lock-ok": {
+  "aliases": [],
+  "help": "--bench: accept a GPU lock that is already held (one you took by hand for this run; also MAYA_BENCH_LOCK_OK=1) - by default a held lock stops the benchmark",
+  "type": "bool"
+ },
+ "--bench-rounds": {
+  "aliases": [],
+  "default": 2,
+  "help": "--bench --compare: rounds a build (default 2)",
+  "type": "int"
+ },
+ "--bench-smoke": {
+  "aliases": [],
+  "help": "--bench: the short run - two short answers and no 2K / 8K prompts: does the model load and answer (not a speed number, no result line)",
+  "type": "bool"
+ },
+ "--bench-text-ref": {
+  "aliases": [],
+  "help": "--bench: cut the 2K / 8K prompts from the docs of this git ref instead of today's (the same prompts on every build)",
+  "metavar": "REF",
+  "type": "str"
+ },
+ "--bench-tokens": {
+  "aliases": [],
+  "help": "--bench: also write every request's greedy tokens to this JSON file (tools/maya_golden.py: saved answers)",
+  "metavar": "FILE",
+  "type": "str"
+ },
+ "--bench-wait": {
+  "aliases": [],
+  "default": 10.0,
+  "help": "--bench: minutes to wait for a quiet machine before refusing (default 10; 0 = refuse at once)",
+  "type": "float"
  },
  "--calibrate": {
   "aliases": [],
@@ -36,6 +71,12 @@
   "aliases": [],
   "help": "only check this PC and exit",
   "type": "bool"
+ },
+ "--compare": {
+  "aliases": [],
+  "help": "with --bench: an A/B against another build - a Maya folder (its engine built) or a git ref (checked out and built once in .bench-builds) - on the same model files, config and learned files, alternated",
+  "metavar": "BUILD",
+  "type": "str"
  },
  "--config": {
   "aliases": [],
@@ -103,6 +144,11 @@
  "--force-fit": {
   "aliases": [],
   "help": "GLM-5.3-Flash: set up a quant even where the setup works out that it cannot start on this PC's one NVIDIA card, not even with its experts on the CPU (it then warns instead of stopping before the downl",
+  "type": "bool"
+ },
+ "--full-build-output": {
+  "aliases": [],
+  "help": "every line of the compilers on the screen (default: one progress line per compile step, the rest in build-engine.log / build-vision.log; MAYA_BUILD_OUTPUT=full does the same)",
   "type": "bool"
  },
  "--gguf-dir": {
@@ -200,7 +246,7 @@
  },
  "--parallel": {
   "aliases": [],
-  "help": "GLM-5.3-Flash, DeepSeek-V4.1-Flash and MiniMax-M3.1-Flash: answer up to N requests at once (1-8, default 1), kept in the config: they are decoded together, more tokens per second in all; each extra co",
+  "help": "GLM-5.3-Flash, DeepSeek-V4.1-Flash, MiniMax-M3.1-Flash and Inkling 2 Mini: answer up to N requests at once (1-8, default 1), kept in the config: they are decoded together, more tokens per second in al",
   "metavar": "N",
   "type": "int"
  },
@@ -215,6 +261,29 @@
   "type": "int"
  },
  "--qwen-quant": {
+  "aliases": [],
+  "type": "str"
+ },
+ "--qwen4moe-engram": {
+  "aliases": [],
+  "metavar": "TABLE",
+  "type": "str"
+ },
+ "--qwen4moe-kv": {
+  "aliases": [],
+  "metavar": "FORMAT",
+  "type": "str"
+ },
+ "--qwen4moe-mtp": {
+  "aliases": [],
+  "type": "str"
+ },
+ "--qwen4moe-quant": {
+  "aliases": [],
+  "metavar": "QUANT",
+  "type": "str"
+ },
+ "--qwen4moe-vision": {
   "aliases": [],
   "type": "str"
  },

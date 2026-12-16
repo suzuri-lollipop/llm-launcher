@@ -91,6 +91,7 @@ async function api(path, opts = {}) {
 const INS_STEPS = { clone: "リポジトリを取得", branch: "ブランチ切替", venv: "実行環境を作成",
                     precheck: "インストール内容を確認", cmake: "エンジンを設定",
                     "cmake-build": "エンジンをビルド",
+                    "cargo-build": "Rust / CUDA エンジンをビルド (cargo)",
                     tools: "依存パッケージを導入 (純正セットアップ経由)",
                     model: "モデルを準備", verify: "動作確認" };
 const CAL_STEPS = { prepare: "調整の準備", auto: "最適構成を自動で探す", lookup: "キャッシュを引く",
@@ -464,19 +465,23 @@ function renderReview() {
   const rows = [
     ["ソフト", `${esc(sp.name)} <span class="mono">${esc(sp.module_path)}</span>`],
     ["バージョン", W.ref ? esc(refLabel(sp, W.ref)) : "既定"],
-    ["実行内容", `1. リポジトリを取得<br>2. 実行環境を作成<br>`
-      + (sp.tools_step ? `3. ${sp.tools_label || "依存パッケージを導入 (純正セットアップ経由)"}` : "3. 依存パッケージを導入")
-      + (sp.cmake ? "<br>4. ネイティブエンジンをビルド" : "")],
+    ["実行内容", sp.cargo
+      ? "1. リポジトリを取得<br>2. Rust / CUDA エンジンをビルド (cargo)<br>3. バイナリ動作確認"
+      : (`1. リポジトリを取得<br>2. 実行環境を作成<br>`
+        + (sp.tools_step ? `3. ${sp.tools_label || "依存パッケージを導入 (純正セットアップ経由)"}` : "3. 依存パッケージを導入")
+        + (sp.cmake ? "<br>4. ネイティブエンジンをビルド" : ""))],
     ["この後の予定", doing],
   ];
   if (sp.tools_step) rows.push(["エンジンビルド",
     `② のモデル設定で家系別に実行 ${infoBtn("初回は 10〜30 分かかります。導入済みならスキップされます。")}`]);
   $("#rv-rows").innerHTML = rows.map(([k, v]) =>
     `<div class="row-item"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
-  $("#rv-preview").textContent = `git clone → .venv → `
-    + (sp.tools_step ? (sp.tools_label || "純正セットアップ経由で依存パッケージを導入")
-       : (sp.requirements ? `${toolLabel(sp)} -r ${sp.requirements}` : `${toolLabel(sp)} -e ".[${sp.extras || "accel"}]"`))
-    + (sp.cmake ? " → cmake configure + build" : "");
+  $("#rv-preview").textContent = sp.cargo
+    ? "git clone → cargo build --release -p server (--features cuda)"
+    : (`git clone → .venv → `
+      + (sp.tools_step ? (sp.tools_label || "純正セットアップ経由で依存パッケージを導入")
+         : (sp.requirements ? `${toolLabel(sp)} -r ${sp.requirements}` : `${toolLabel(sp)} -e ".[${sp.extras || "accel"}]"`))
+      + (sp.cmake ? " → cmake configure + build" : ""));
   $("#rv-start").disabled = false;
   $("#rv-start").textContent = "インストール";
   go("s-review");
@@ -692,8 +697,10 @@ async function mdFetchRepoFiles(repo) {
       $("#md-gguf").innerHTML = d.groups.map((g, i) =>
         `<option value="${i}">${esc(g.name)} — ${fmtSize(g.size)}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""}</option>`).join("");
       $("#md-gguf-field").classList.remove("hidden");
-      $("#md-gguf-mmproj-row").classList.toggle("hidden", !(d.mmproj || []).length);
-      if ((d.mmproj || []).length)
+      const showMm = W.backend !== "llm-server" && !!(d.mmproj || []).length;
+      $("#md-gguf-mmproj-row").classList.toggle("hidden", !showMm);
+      $("#md-gguf-mmproj").checked = showMm;
+      if (showMm)
         $("#md-gguf-mmproj-row .lab").textContent = `mmproj も取得 (${d.mmproj[0].path} — 画像入力)`;
       note.textContent = "GGUF リポジトリ: 選択した量子化だけ取得します (repo 全体は全量子化入りで巨大)。";
     } else if (d.ok) {
@@ -1019,16 +1026,20 @@ async function renderModel() {
        (basalt = .basalt pack / llama.cpp = gguf / 他は汎用重みディレクトリ)。
        has_weights は .basalt を含まない (API 側で basalt 専用 pack と分離済み) なので、
        basalt pack だけが中身の repo は FreeToken 等の一覧には出ない */
-    const shape = W.backend === "basalt" ? "basalt" : (W.backend === "llamacpp" ? "gguf" : "");
+    const shape = W.backend === "basalt" ? "basalt"
+      : (W.backend === "llamacpp" ? "gguf"
+        : (W.backend === "llm-server" ? "gguf+basalt" : ""));
     mdLocal = (hm.models || []).filter(m => m.repo_id && (
       shape === "basalt" ? (m.basalt || []).length
       : shape === "gguf" ? ((m.gguf || []).length || m.has_weights)
+      : shape === "gguf+basalt" ? ((m.gguf || []).length || (m.basalt || []).length)
       : m.has_weights));
   } catch { mdLocal = []; }
-  /* GGUF をファイルで読むバックエンド (FreeToken 系 / llama.cpp) はファイル単位に展開:
-     repo DIR をそのまま --model-path に渡すとエンジンが config.json を探して落ちる。
+  /* GGUF / .basalt をファイルで読むバックエンド (FreeToken 系 / llama.cpp / llm-server) はファイル単位に展開:
+     repo DIR をそのまま --model-path / --model に渡すと起動が落ちる。
      量子化が複数あればユーザーが選ぶ (value は snapshot パス = 一意) */
-  if (W.backend === "freetoken" || W.backend === "freetoken-fork" || W.backend === "llamacpp")
+  if (W.backend === "freetoken" || W.backend === "freetoken-fork"
+      || W.backend === "llamacpp" || W.backend === "llm-server")
     mdLocal = mdLocal.flatMap(m => {
       /* drafter sidecar (dspark-* / mtp-*) は単体では起動できない companions なので
          モデル択に出さない (本文量子化の選択と混同するため) */
@@ -1036,6 +1047,10 @@ async function renderModel() {
         .filter(g => !/^(dspark|mtp)-/i.test(String(g.name).split("/").pop()))
         .map(g => ({ ...m, snapshot: `${m.snapshot}/${g.name}`,
           ggufFile: g.name + (g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : "") }));
+      const packs = W.backend === "llm-server"
+        ? (m.basalt || []).map(g => ({ ...m, snapshot: `${m.snapshot}/${g.name}`, basaltFile: g.name }))
+        : [];
+      if (W.backend === "llm-server") return [...files, ...packs];
       // safetensors 等 DIR 正体の重みもあれば DIR 指定を残す (NVFP4 + GGUF 併存 repo)
       const dirOk = m.dir_weights || (!(m.gguf || []).length && m.has_weights);
       return dirOk ? [...files, m] : (files.length ? files : [m]);
@@ -1055,6 +1070,7 @@ async function renderModel() {
     ? mdLocal.map((m, i) => `<option value="${esc(m.snapshot)}"${i === 0 ? " selected" : ""}>`
         + `${esc(m.repo_id)}`
         + (m.ggufFile ? ` · ${esc(m.ggufFile)}` : "")
+        + (m.basaltFile ? ` · ${esc(m.basaltFile)}` : "")
         + (W.backend === "basalt" && (m.basalt || []).length ? ` · ${esc(m.basalt[0].name)}` : "")
         + `${m.source === "data" && !m.ggufFile ? " — 導入済みモデルフォルダ" : ""}</option>`).join("")
     : '<option value="">このバックエンドで使えるダウンロード済みモデルが見つかりません</option>';
@@ -1251,9 +1267,10 @@ $("#md-start").addEventListener("click", async () => {
        一意のときのみファイル単位にする (dspark-* / mtp-* sidecar は除外) */
     const bs = ggufTextBases(m.gguf);
     const gguf = m.ggufFile ? ggufBase(m.snapshot) : (bs.length === 1 ? bs[0] : "");
+    const modelLabel = gguf || (m.basaltFile ? String(m.basaltFile).replace(/\.basalt$/i, "") : "");
     W.kind = "download";
     W.job = { id: "", kind: "download", status: "done", backend: W.backend,
-              repo_id: m.repo_id, gguf,
+              repo_id: m.repo_id, gguf: modelLabel,
               result: { path: m.snapshot }, local_dir: m.snapshot };
     W.preJob = false; W.modelSkipped = false;
     W.cfgProfId = null; W.cfgProfNew = false;
@@ -1723,14 +1740,14 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
 
   /* ctx / par: basalt は KV を全員で共有 (総量 = ctx、並列で割る)。
      それ以外は 1 スロットあたり ctx × 並列数 が総 KV。 */
-  const shared = backend === "basalt";
-  /* 選択肢は CF_CTX (32K〜1M) と揃える。basalt だけ 8K (既定) も持つ。
+  const shared = backend === "basalt" || backend === "llm-server";
+  /* 選択肢は CF_CTX (32K〜1M) と揃える。basalt / llm-server は 8K (既定) も持つ。
      呼び出し側が描画済みの選択肢 (家系ホワイトリスト等) を渡したらその中で推奨する
      — 一覧に無い値を推奨タグしても選べない / ジョブが拒否するため */
   const ctxOpts = (ctxList && ctxList.length)
     ? ctxList.map(Number).filter(n => Number.isFinite(n) && n > 0).sort((a, b) => a - b)
     : [32768, 131072, 262144, 524288, 1048576];
-  if (backend === "basalt" && !(ctxList && ctxList.length)) ctxOpts.unshift(8192);
+  if (shared && !(ctxList && ctxList.length)) ctxOpts.unshift(8192);
   const ctxFit = ctxOpts.filter(c => (shared ? 1 : parNow) * c * kvB / 2 ** 30 <= budget);
   const ctxV = ctxFit.length ? ctxFit[ctxFit.length - 1] : ctxOpts[0];
   rec.ctx = { v: String(ctxV),
@@ -2066,6 +2083,18 @@ const RUNCFG = {
     vis: { key: "vision", label: "画像入力",
            hint: "dynamic はエンジン内で読みます。常駐 VRAM は使いません。off にすると画像リクエストはエラーになります",
            opts: [["dynamic", "dynamic", ""], ["off", "off", ""], ["cpu", "cpu", ""]], cur: v => v } },
+  /* llm-server: Rust Core + C/CUDA エンジン。GGUF / .basalt を --model で直接指定。
+     コンテキスト長 (--context-len) と最大同時系列数 (--max-seqs) をウィザードで設定する。 */
+  "llm-server": { regen: false, model: "model",
+    ctx: { key: "context_len", label: "最大コンテキスト長",
+           hint: "1 リクエストが受け付ける最大コンテキスト長です (8K〜1M)。KV は共有ブロックプールから割り当てられ、未指定の --kv-blocks は選択した長さに合わせて自動設定されます",
+           opts: [["8192", "8K", "既定"], ["32768", "32K", ""],
+                  ["131072", "128K", ""], ["262144", "256K", ""],
+                  ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
+    par: { key: "max_seqs", label: "最大同時リクエスト数",
+           hint: "継続的バッチングで同時に処理するリクエスト数の上限です (Hy4-flash は 8 目安)",
+           opts: [["1", "1", ""], ["2", "2", ""], ["4", "4", ""],
+                  ["8", "8", ""], ["16", "16", ""], ["32", "32", ""]], cur: CF_NUM } },
 };
 /* 設定先行フローのプロファイル名既定: ② の選択から (config 名 / repo 名)。
    ジョブの成果物がまだ無いので、予測される config 名を使う */
@@ -2317,11 +2346,21 @@ async function renderConfig() {
        搭載だが表サイズの出典が無い家系 (DeepSeek-V4.1) は質問を出さない — 前者に
        --ple-io を渡すとエンジンが起動を拒否する。家系不明 (手入力 repo) も聞かない。 */
     if (cfg.ple && !W.bsModel.pleGiB) delete cfg.ple;
-    else if (cfg.ple) cfg.ple = { ...cfg.ple,
-      hint: `PLE n-gram テーブル (このモデル約${W.bsModel.pleGiB}GiB) の読み出し方です。`
-          + "SSD から行単位に読むのが既定で RAM を使いません。長いプロンプトではこの表の行読みが SSD 待ちになり、"
-          + "60 秒進まないと stall 停止 (エンジンの --stall-seconds) になる実測があります — "
-          + "RAM に表分の空きが有れば RAM 取り込みを推奨します (expert 階層がその分だけ縮みます)" };
+    else if (cfg.ple) {
+      /* 表 + 64GiB 余白が RAM に載る PC では ram を強制し、SSD (direct) を選ばせない —
+         direct は 4 KiB ランダム読みを 256 スレッドで発行し、長いプロンプトで
+         --stall-seconds 60 秒に掛かって stall 停止する実測がある (2026-12-12 Qwen4-35B-A3B)。
+         載らない PC では ram を渡すと起動時に確保できず落ちるので、従来どおり両方出す。 */
+      const pleRam = !!(W.hw && W.hw.ramGiB >= W.bsModel.pleGiB + 64);
+      cfg.ple = { ...cfg.ple,
+        opts: pleRam ? [["ram", "RAM に取り込む", "推奨"]] : CF_PLE_BS,
+        hint: `PLE n-gram テーブル (このモデル約${W.bsModel.pleGiB}GiB) の読み出し方です。`
+            + (pleRam
+              ? "この PC は表を RAM に載せられるため RAM 取り込みに固定します (SSD からの 4 KiB ランダム読みは"
+                + "長いプロンプトで 60 秒 stall 停止を招くため選択できません)"
+              : "RAM に表分の空きが無いため、SSD から行単位に読む既定のままでも構いません"
+                + " (長いプロンプトで stall するときは --stall-seconds を上げてください)") };
+    }
     if (cfg.kv && kvOk) {
       /* ② で家系を乗り換えたときに残った不相応な保存値 (Hy4-flash に q4_0 等) は
          「現在の値」として据え置かず、推奨へ戻す (エンジンが起動を拒否する値) */
@@ -2610,6 +2649,7 @@ $("#cf-go").addEventListener("click", async () => {
       } catch { /* 履歴が取れなければ空のまま */ }
     }
     mp = await resolveBasaltPack(mp, (W.job || {}).repo_id);
+    mp = (await resolveGgufFile(mp, (W.job || {}).allow_patterns)).path;
     if (mp) {
       vals[modelKey] = mp;
       if (on) on[modelKey] = true;
@@ -2626,6 +2666,9 @@ $("#cf-go").addEventListener("click", async () => {
   if (W.backend === "strata" && !String(vals.engine || "").trim()) {
     vals.engine = "strata";
     if (on) on.engine = true;
+  }
+  if (W.backend === "llm-server") {
+    applyLlmServerDefaults(vals, on, String(vals.model || ""));
   }
   // プロファイル名 (既定はモデル名で既に入力済み。空なら元の name を維持)
   const nmEl = $("#cf-name");
@@ -2807,11 +2850,41 @@ const profBody = (p, vals, on, name) => ({
   extra_args: p.extra_args || "", env: p.env || {}, cwd: p.cwd || "", command: p.command || "",
   custom_only: !!p.custom_only, note: p.note || "", simple_visible: !!p.simple_visible });
 
-/* basalt: HF ダウンロードの result.path はスナップショット DIR。--model は .basalt
+/* llm-server: CUDA が使える環境では --backend cuda を既定にし、選択した --context-len に
+   合わせて --kv-blocks (未指定時) を自動設定する。.basalt パック (Hy4-flash 等) は CUDA 実行に
+   必須の --host-experts と (存在すれば) ルーティングプロファイル --expert-profile も自動でセットする。 */
+function applyLlmServerDefaults(vals, on, mp) {
+  if (!String(vals.backend || "").trim()) {
+    vals.backend = (W.hw && W.hw.gpus && W.hw.gpus.length) ? "cuda" : "cpu";
+    if (on) on.backend = true;
+  }
+  const ctxN = parseInt(String(vals.context_len || ""), 10);
+  if (Number.isFinite(ctxN) && ctxN > 0 && !String(vals.kv_blocks || "").trim()) {
+    const bs = parseInt(String(vals.block_size || ""), 10) || 16;
+    vals.kv_blocks = String(Math.ceil(ctxN / bs));
+    if (on) on.kv_blocks = true;
+  }
+  if (mp && /\.basalt$/i.test(mp)) {
+    if (!vals.host_experts) vals.host_experts = true;
+    if (!String(vals.decode_prefill_tokens || "").trim()) {
+      vals.decode_prefill_tokens = "16";
+      if (on) on.decode_prefill_tokens = true;
+    }
+    if (/hy4/i.test(mp) && !String(vals.expert_profile || "").trim()) {
+      const prof = (spec("llm-server") || {}).hy4_profile || "";
+      if (prof) {
+        vals.expert_profile = prof;
+        if (on) on.expert_profile = true;
+      }
+    }
+  }
+}
+
+/* basalt / llm-server: HF ダウンロードの result.path はスナップショット DIR。--model は .basalt
    ファイル正体なので、一覧の include (既定 pack) かキャッシュスキャンでファイルへ
-   解決する (解決できなければ DIR のまま = 起動時に正直なエラー) */
+   解決する (解決できなければ DIR のまま = 後続の GGUF 解決か起動時の正直なエラー) */
 async function resolveBasaltPack(mp, repoId) {
-  if (!mp || W.backend !== "basalt" || mp.endsWith(".basalt")) return mp;
+  if (!mp || (W.backend !== "basalt" && W.backend !== "llm-server") || /\.(basalt|gguf)$/i.test(mp)) return mp;
   const ent = (W.mdList || []).find(m => m.repo_id === String(repoId || ""));
   const want = (ent && ent.include && ent.include[0]) || "";
   let files = [];
@@ -2820,7 +2893,7 @@ async function resolveBasaltPack(mp, repoId) {
     const snap = (hm.models || []).find(m => m.snapshot === mp);
     files = ((snap && snap.basalt) || []).map(f => f.name);
   } catch { /* スキャン失敗は include で */ }
-  const fname = files.includes(want) ? want : (files[0] || want);
+  const fname = files.includes(want) ? want : (files[0] || (/\.basalt$/i.test(want) ? want : ""));
   return fname ? mp.replace(/\/+$/, "") + "/" + fname : mp;
 }
 
@@ -2853,7 +2926,8 @@ async function bindSetupResult(r) {
    DIR のまま渡すとエンジンが config.json を探して起動が落ちる */
 async function resolveGgufFile(mp, patterns) {
   if (!mp || /\.(gguf|basalt)$/i.test(mp)) return { path: mp, many: false };
-  if (!(W.backend === "freetoken" || W.backend === "freetoken-fork" || W.backend === "llamacpp"))
+  if (!(W.backend === "freetoken" || W.backend === "freetoken-fork"
+        || W.backend === "llamacpp" || W.backend === "llm-server"))
     return { path: mp, many: false };
   let files = [];
   try {
@@ -2885,6 +2959,7 @@ async function bindDownloadResult(r) {
     const gg = await resolveGgufFile(mp, r.allow_patterns);
     mp = gg.path;
     if (mp) { vals[modelKey] = mp; if (on) on[modelKey] = true; }
+    if (W.backend === "llm-server") applyLlmServerDefaults(vals, on, mp);
     await api(`/api/profiles/${p.id}`, { method: "PUT", body: profBody(p, vals, on) });
     if (cfg.regen && cfg.regen !== "config-args") {
       await api(`/api/profiles/${p.id}/${cfg.regen === "config-json" ? "config-json" : "launch-json"}`,
