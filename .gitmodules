@@ -19,3 +19,6 @@
 [submodule "module/basalt"]
 	path = module/basalt
 	url = https://github.com/jesdga95/basalt
+[submodule "module/llm-server"]
+	path = module/llm-server
+	url = https://github.com/suzuri-lollipop/llm-server.git

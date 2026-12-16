@@ -179,6 +179,20 @@ INSTALL_SPECS: dict[str, dict[str, Any]] = {
         "check_files": [".venv/.strata-pip.json",
                         "third_party/llama.cpp/ggml/CMakeLists.txt"],
     },
+    # llm-server (https://github.com/suzuri-lollipop/llm-server): Rust Core + C/CUDA Kernels の
+    # 単一バイナリサーバー。Python .venv は不要で、cargo build --release -p server [--features cuda]
+    # で target/release/llm-server をビルドする (nvcc が見つかれば --features cuda を自動付与)。
+    "llm-server": {
+        "clone": "https://github.com/suzuri-lollipop/llm-server",
+        "ref": "",
+        "refs": [],
+        "fork_name": "",
+        "module_path": "module/llm-server",
+        "check": "",
+        "extras": "",
+        "cargo": True,
+        "engine_bin": "target/release/llm-server",
+    },
 }
 
 _EXTRAS_RE = re.compile(r"^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$")
@@ -283,6 +297,34 @@ def find_nvcc() -> str:
     return ""
 
 
+_CARGO_FALLBACK_DIRS = ("~/.cargo/bin", "/usr/local/bin", "/usr/bin")
+
+
+def _cargo_candidates() -> list[Path]:
+    """cargo 実行ファイルの候補パス (テストから差し替え可)。"""
+    out: list[Path] = []
+    for var in ("LLM_LAUNCHER_CARGO", "CARGO"):
+        cfg = (os.environ.get(var) or "").strip()
+        if cfg:
+            out.append(Path(cfg).expanduser())
+    found = shutil.which("cargo")
+    if found:
+        out.append(Path(found))
+    out += [Path(d).expanduser() / "cargo" for d in _CARGO_FALLBACK_DIRS]
+    return out
+
+
+def find_cargo() -> str:
+    """Rust の cargo の絶対パス (見つからなければ "")。"""
+    for cand in _cargo_candidates():
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+        except OSError:
+            continue
+    return ""
+
+
 def install_tool() -> str:
     """依存インストールに使うツール表示 (既定は uv pip、uv が本当に無い環境だけ venv の pip)。
 
@@ -329,8 +371,9 @@ def proxy_log_line() -> str:
             + ", ".join(f"{k.upper()}={_mask_proxy_val(v)}" for k, v in sorted(prox.items())))
 
 
-def install_env(*, environ: dict[str, str] | None = None) -> dict[str, str]:
-    """git / uv venv / uv pip へ渡す環境: 現環境 + プロキシの大文字小文字対 + pip 静穏化。"""
+def install_env(*, environ: dict[str, str] | None = None,
+                extra_bins: list[str] | None = None) -> dict[str, str]:
+    """git / uv venv / uv pip / cargo へ渡す環境: 現環境 + プロキシの大文字小文字対 + pip 静穏化。"""
     env = dict(os.environ if environ is None else environ)
     for low, val in proxy_from_env(env).items():
         env[low] = val
@@ -339,11 +382,16 @@ def install_env(*, environ: dict[str, str] | None = None) -> dict[str, str]:
     # nvcc のディレクトリを PATH に足す (BASALT の cmake だけでなく、エンジンビルドが
     # 呼ぶ cicc / ptxas 等も同じ bin にある)。既に PATH にある環境は触らない。
     nvcc = find_nvcc()
-    if nvcc:
-        bin_dir = str(Path(nvcc).parent)
+    add_dirs = [str(Path(nvcc).parent)] if nvcc else []
+    for d in (extra_bins or []):
+        if d:
+            add_dirs.append(d)
+    if add_dirs:
         parts = [p for p in (env.get("PATH") or "").split(os.pathsep) if p]
-        if bin_dir not in parts:
-            env["PATH"] = os.pathsep.join(parts + [bin_dir])
+        for bin_dir in add_dirs:
+            if bin_dir not in parts:
+                parts.append(bin_dir)
+        env["PATH"] = os.pathsep.join(parts)
     return env
 
 
@@ -710,8 +758,9 @@ class InstallManager:
             if is_tag_ref(spec, want) and want not in cached_tags(spec):
                 await asyncio.to_thread(fork_tags, spec, force=True)
         branch = resolve_ref(spec, ref)
+        is_cargo = bool(spec.get("cargo"))
         check = spec["check"]
-        if not _MODULE_RE.match(check):
+        if not is_cargo and not _MODULE_RE.match(check):
             raise InstallError("内部設定エラー: check が不正です")
         module_rel = _module_rel(self.root, spec)
         # root が相対パスだと argv[0] が subprocess の新 cwd 基準で解決されて 127 になる
@@ -726,28 +775,7 @@ class InstallManager:
 
         if needs_clone and not spec["clone"]:
             raise InstallError(f"{module_rel} がありません")
-        # venv_pip spec (Strata) は uv が在っても標準 venv+pip で作る: upstream の pip_install が
-        # `.venv/bin/python -m pip` を前提にするため、uv_path を空にして venv 作成・install・
-        # 表示 (job["tool"]) をまとめて pip に寄せる (表示と実行が同じ判定から出ることは崩さない)
-        venv_pip = bool(spec.get("venv_pip"))
-        uv_path = "" if venv_pip else find_uv()
-        tool = "uv" if uv_path else "pip"
-        venvpy = str(work_dir / ".venv" / "bin" / "python")
-        # engine_bin を持つ spec (Basalt) は verify でもネイティブエンジンの実在を要求する。
-        # precheck が通らない = 依存 or エンジンのどれかが欠けている、ということで
-        # install / cmake が必ず走る (pip の再実行はほぼキャッシュで素通しになる)。
-        # check_files (Maya / Strata) は導入の stamp / llama.cpp ソースのような「ファイル実在」
-        # 条件。serve.server の import は依存が無くても通る (遅延 import) ので、これが実質の
-        # 完了判定。エンジンは Strata / Maya とも ② の純正セットアップが入れる (① では見ない)。
         engine_bin = str(spec.get("engine_bin") or "")
-        conds = ([f"_os.access({engine_bin!r}, _os.X_OK)"] if engine_bin else [])
-        conds += [f"_os.path.isfile({rel!r})" for rel in (spec.get("check_files") or [])]
-        engine_check = ("; import os as _os, sys as _sys;"
-                        f" _sys.exit(0 if ({' and '.join(conds)}) else 1)"
-                        if conds else "")
-        verify_argv = [venvpy, "-c",
-                       f"import {check}, sys; print('{check}', getattr({check}, '__version__', '?'),"
-                       f" 'py', sys.version.split()[0])" + engine_check]
         steps: list[dict[str, Any]] = []
         if needs_clone:
             argv = ["git", "clone", "--depth", "1"]
@@ -758,66 +786,109 @@ class InstallManager:
         elif branch:
             # clone 済みでも「選んだブランチ」に寄せる (venv / インストールより前に置く)
             steps.append({"name": "branch"})
-        steps.append({"name": "venv"})
-        steps.append({"name": "precheck", "argv": verify_argv, "cwd": str(work_dir)})
-        if spec.get("tools_step"):
-            # Maya / Strata: パッケージ導入は純正のインストーラ関数を薄い driver から呼ぶ
-            # (Maya = tools_step: PY_PACKAGES + llama.cpp ソース / Strata = pip_install:
-            # pinned requirements + textual)。requirements のパスやエンジンの置き場は純正が
-            # 知る — launcher は upstream の内部レイアウト (0.2.16 の terminal/ 等) を持たない。
-            # エンジンビルド / 受信は ② のモデル構成 (純正 setup) の仕事
-            driver = str(spec.get("tools_driver") or "maya_tools.py")
-            steps.append({"name": "tools",
-                          "argv": [venvpy, str(Path(__file__).parent / driver)],
-                          "cwd": str(work_dir)})
-        else:
-            req = str(spec.get("requirements") or "")
-            if req:
-                # 非 packaging リポジトリ (pyproject の無い Basalt など): requirements.txt 直指定
-                spec_args = ["-r", req]
-            else:
-                spec_args = ["-e", f".[{extras_str}]" if extras_str else "."]
-            if uv_path:
-                # 絶対パスのまま argv[0] に置く — 子プロセスの PATH が短くても解る
-                install_argv = [uv_path, "pip", "install", "--python", venvpy, *spec_args]
-            else:
-                install_argv = [venvpy, "-m", "pip", "install", "--progress-bar", "off", *spec_args]
-            steps.append({"name": "install", "argv": install_argv, "cwd": str(work_dir)})
-        if spec.get("cmake"):
-            if not shutil.which("cmake"):
-                raise InstallError("cmake が見つかりません (Basalt のエンジンビルドに必要です。"
-                                   "CMake 3.24+ をインストールしてから実行してください)")
-            # cmake の CUDA コンパイラ検出は PATH 依存で、systemd / デスクトップ起動の
-            # launcher には /usr/local/cuda/bin が無いことが多い → 見つけた nvcc を明示する
+
+        if is_cargo:
+            cargo_path = find_cargo()
+            if not cargo_path:
+                raise InstallError("cargo が見つかりません (llm-server のビルドに Rust ツールチェーンが必要です。"
+                                   "rustup をインストールし、PATH または ~/.cargo/bin に配置してから実行してください)")
             nvcc = find_nvcc()
-            if not nvcc:
-                raise InstallError("CUDA の nvcc が見つかりません (Basalt のエンジンビルドには "
-                                   "CUDA 13 が必要です。CUDA をインストールし、PATH か "
-                                   "CUDACXX / CUDA_HOME で場所を指定してください)")
-            # -DBASALT_MODELS は必須 (Basalt 0.6.0 の breaking change #731): 無いと configure が
-            # "BASALT_MODELS is not set" で止まる。"all" は cmake/models.cmake の
-            # BASALT_BUILTIN_MODELS を追うので、後からモデルが増えた build folder も取りこぼさない
-            # (リストを書くとそれを覚えたまま後から増えたモデルが抜ける)。release / CI / Docker image は
-            # すべて "all" を渡すので、launcher も同じ stance をとる — どの pack でも読める形にする。
-            # 実行時点では clean で build/ が消えているかもしれないので、計画段階の実在チェック
-            # では止めず cmake 側に再構築させる (構成は差分なし、ビルドは no-op で速い)
-            steps.append({"name": "cmake",
-                          "argv": ["cmake", "-S", ".", "-B", "build",
-                                   "-DCMAKE_BUILD_TYPE=Release",
-                                   "-DBASALT_MODELS=all",
-                                   f"-DCMAKE_CUDA_COMPILER={nvcc}"],
-                          "cwd": str(module_dir)})
-            steps.append({"name": "cmake-build",
-                          "argv": ["cmake", "--build", "build",
-                                   "--parallel", str(os.cpu_count() or 4)],
-                          "cwd": str(module_dir)})
-        steps.append({"name": "verify", "argv": verify_argv, "cwd": str(work_dir)})
+            tool = "cargo"
+            uv_path = ""
+            bin_path = str(module_dir / engine_bin)
+            verify_argv = [bin_path, "--help"]
+            build_argv = [cargo_path, "build", "--release", "-p", "server"]
+            if nvcc:
+                build_argv += ["--features", "cuda"]
+            steps.append({"name": "precheck", "argv": verify_argv, "cwd": str(module_dir)})
+            steps.append({"name": "cargo-build", "argv": build_argv, "cwd": str(module_dir),
+                          "extra_bins": [str(Path(cargo_path).parent)]})
+            steps.append({"name": "verify", "argv": verify_argv, "cwd": str(module_dir)})
+            cuda_path = nvcc
+        else:
+            # venv_pip spec (Strata) は uv が在っても標準 venv+pip で作る: upstream の pip_install が
+            # `.venv/bin/python -m pip` を前提にするため、uv_path を空にして venv 作成・install・
+            # 表示 (job["tool"]) をまとめて pip に寄せる (表示と実行が同じ判定から出ることは崩さない)
+            venv_pip = bool(spec.get("venv_pip"))
+            uv_path = "" if venv_pip else find_uv()
+            tool = "uv" if uv_path else "pip"
+            venvpy = str(work_dir / ".venv" / "bin" / "python")
+            # engine_bin を持つ spec (Basalt) は verify でもネイティブエンジンの実在を要求する。
+            # precheck が通らない = 依存 or エンジンのどれかが欠けている、ということで
+            # install / cmake が必ず走る (pip の再実行はほぼキャッシュで素通しになる)。
+            # check_files (Maya / Strata) は導入の stamp / llama.cpp ソースのような「ファイル実在」
+            # 条件。serve.server の import は依存が無くても通る (遅延 import) ので、これが実質の
+            # 完了判定。エンジンは Strata / Maya とも ② の純正セットアップが入れる (① では見ない)。
+            conds = ([f"_os.access({engine_bin!r}, _os.X_OK)"] if engine_bin else [])
+            conds += [f"_os.path.isfile({rel!r})" for rel in (spec.get("check_files") or [])]
+            engine_check = ("; import os as _os, sys as _sys;"
+                            f" _sys.exit(0 if ({' and '.join(conds)}) else 1)"
+                            if conds else "")
+            verify_argv = [venvpy, "-c",
+                           f"import {check}, sys; print('{check}', getattr({check}, '__version__', '?'),"
+                           f" 'py', sys.version.split()[0])" + engine_check]
+            steps.append({"name": "venv"})
+            steps.append({"name": "precheck", "argv": verify_argv, "cwd": str(work_dir)})
+            if spec.get("tools_step"):
+                # Maya / Strata: パッケージ導入は純正のインストーラ関数を薄い driver から呼ぶ
+                # (Maya = tools_step: PY_PACKAGES + llama.cpp ソース / Strata = pip_install:
+                # pinned requirements + textual)。requirements のパスやエンジンの置き場は純正が
+                # 知る — launcher は upstream の内部レイアウト (0.2.16 の terminal/ 等) を持たない。
+                # エンジンビルド / 受信は ② のモデル構成 (純正 setup) の仕事
+                driver = str(spec.get("tools_driver") or "maya_tools.py")
+                steps.append({"name": "tools",
+                              "argv": [venvpy, str(Path(__file__).parent / driver)],
+                              "cwd": str(work_dir)})
+            else:
+                req = str(spec.get("requirements") or "")
+                if req:
+                    # 非 packaging リポジトリ (pyproject の無い Basalt など): requirements.txt 直指定
+                    spec_args = ["-r", req]
+                else:
+                    spec_args = ["-e", f".[{extras_str}]" if extras_str else "."]
+                if uv_path:
+                    # 絶対パスのまま argv[0] に置く — 子プロセスの PATH が短くても解る
+                    install_argv = [uv_path, "pip", "install", "--python", venvpy, *spec_args]
+                else:
+                    install_argv = [venvpy, "-m", "pip", "install", "--progress-bar", "off", *spec_args]
+                steps.append({"name": "install", "argv": install_argv, "cwd": str(work_dir)})
+            cuda_path = ""
+            if spec.get("cmake"):
+                if not shutil.which("cmake"):
+                    raise InstallError("cmake が見つかりません (Basalt のエンジンビルドに必要です。"
+                                       "CMake 3.24+ をインストールしてから実行してください)")
+                # cmake の CUDA コンパイラ検出は PATH 依存で、systemd / デスクトップ起動の
+                # launcher には /usr/local/cuda/bin が無いことが多い → 見つけた nvcc を明示する
+                nvcc = find_nvcc()
+                if not nvcc:
+                    raise InstallError("CUDA の nvcc が見つかりません (Basalt のエンジンビルドには "
+                                       "CUDA 13 が必要です。CUDA をインストールし、PATH か "
+                                       "CUDACXX / CUDA_HOME で場所を指定してください)")
+                cuda_path = nvcc
+                # -DBASALT_MODELS は必須 (Basalt 0.6.0 の breaking change #731): 無いと configure が
+                # "BASALT_MODELS is not set" で止まる。"all" は cmake/models.cmake の
+                # BASALT_BUILTIN_MODELS を追うので、後からモデルが増えた build folder も取りこぼさない
+                # (リストを書くとそれを覚えたまま後から増えたモデルが抜ける)。release / CI / Docker image は
+                # すべて "all" を渡すので、launcher も同じ stance をとる — どの pack でも読める形にする。
+                # 実行時点では clean で build/ が消えているかもしれないので、計画段階の実在チェック
+                # では止めず cmake 側に再構築させる (構成は差分なし、ビルドは no-op で速い)
+                steps.append({"name": "cmake",
+                              "argv": ["cmake", "-S", ".", "-B", "build",
+                                       "-DCMAKE_BUILD_TYPE=Release",
+                                       "-DBASALT_MODELS=all",
+                                       f"-DCMAKE_CUDA_COMPILER={nvcc}"],
+                              "cwd": str(module_dir)})
+                steps.append({"name": "cmake-build",
+                              "argv": ["cmake", "--build", "build",
+                                       "--parallel", str(os.cpu_count() or 4)],
+                              "cwd": str(module_dir)})
+            steps.append({"name": "verify", "argv": verify_argv, "cwd": str(work_dir)})
 
         job = self._new_job("install", actor, backend=backend_id,
                             backend_name=BACKENDS.get(backend_id, {}).get("name", backend_id),
                             module_path=module_rel, tool=tool, uv_path=uv_path,
                             extras=extras_str, clean=bool(clean), needs_clone=needs_clone,
-                            ref=branch, cuda=(find_nvcc() if spec.get("cmake") else ""))
+                            ref=branch, cuda=cuda_path)
         job["steps"] = [s["name"] for s in steps]
         self._tasks[job["id"]] = asyncio.create_task(self._run_install(job, spec, steps))
         return self._public(job)
@@ -1101,7 +1172,12 @@ class InstallManager:
             ver = await asyncio.to_thread(_uv_version, str(job["uv_path"]))
             self._append_log(job, f"uv: {job['uv_path']} ({ver or '--version 取得できず'})")
         if job.get("cuda"):
-            self._append_log(job, f"CUDA: {job['cuda']} (CMAKE_CUDA_COMPILER として明示)")
+            if spec.get("cargo"):
+                self._append_log(job, f"CUDA: {job['cuda']} (--features cuda を有効化してビルド)")
+            else:
+                self._append_log(job, f"CUDA: {job['cuda']} (CMAKE_CUDA_COMPILER として明示)")
+        elif spec.get("cargo"):
+            self._append_log(job, "CUDA 未検出 — CPU バックエンドのみでビルドします")
         switched = False   # ブランチ切替が起きたら依存を入れ直す (precheck スキップを効かせない)
         is_strata = job.get("backend") == "strata"
         work_dir = strata_setup.setup_dir(module_dir) if is_strata else module_dir
@@ -1119,6 +1195,9 @@ class InstallManager:
             if job.get("clean") and spec.get("cmake") and (module_dir / "build").exists():
                 self._append_log(job, "クリーン再インストール: build/ を削除します")
                 await asyncio.to_thread(shutil.rmtree, module_dir / "build")
+            if job.get("clean") and spec.get("cargo") and (module_dir / "target").exists():
+                self._append_log(job, "クリーン再ビルド: target/ を削除します")
+                await asyncio.to_thread(shutil.rmtree, module_dir / "target")
             for step in steps:
                 if job["id"] in self._cancel:
                     raise _Cancelled()
@@ -1315,7 +1394,7 @@ class InstallManager:
         cfg = {"repo_id": job["repo_id"], "revision": job["revision"],
                "allow_patterns": job["allow_patterns"], "local_dir": job["local_dir"],
                "max_kbps": int(job.get("max_kbps") or 0)}
-        env = install_env()
+        env = install_env(extra_bins=step.get("extra_bins"))
         if cfg["max_kbps"] > 0:
             env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
             env["HF_HUB_DISABLE_XET"] = "1"
@@ -1591,7 +1670,7 @@ class InstallManager:
         job["step"] = step["name"]
         self._append_log(job, f"===== {step['name']} {time.strftime('%F %T')} =====")
         self._append_log(job, shlex.join(step["argv"]))
-        env = install_env()
+        env = install_env(extra_bins=step.get("extra_bins"))
         try:
             proc = await asyncio.create_subprocess_exec(
                 *step["argv"], cwd=step["cwd"], env=env,

@@ -666,8 +666,9 @@ def create_app(root: Path) -> FastAPI:
                 info["detail"] = f"未検出 ({b['check_module']} import 不可)。試行: {' | '.join(tried) or '利用可能な python なし'}"
         else:
             binary = manager.resolve_binary(backend_id)
+            bin_name = (b.get("binaries") or ["バイナリ"])[0]
             info["installed"] = bool(binary)
-            info["detail"] = binary or "llama-server 未検出 (ビルド or バックエンド設定でパス指定)"
+            info["detail"] = binary or f"{bin_name} 未検出 (ビルド or バックエンド設定でパス指定)"
         detect_cache[backend_id] = (time.monotonic(), info)
         return info
 
@@ -3526,9 +3527,15 @@ def create_app(root: Path) -> FastAPI:
                  # (Strata / Maya) は uv が在っても pip を使うので、UI の手順名をジョブ実体と揃える
                  "requirements": spec.get("requirements", ""),
                  "cmake": bool(spec.get("cmake")),
+                 "cargo": bool(spec.get("cargo")),
+                 "hy4_profile": ("module/basalt/data/profiles/hy4flash-42x512.prof"
+                                 if bid == "llm-server"
+                                 and (root / "module/basalt/data/profiles/hy4flash-42x512.prof").is_file()
+                                 else ""),
                  "tools_step": bool(spec.get("tools_step")),
                  "tools_label": spec.get("tools_label", ""),
-                 "tool": "pip" if spec.get("venv_pip") else install_tool(),
+                 "tool": ("cargo" if spec.get("cargo")
+                          else ("pip" if spec.get("venv_pip") else install_tool())),
                  "model_data": (str(fork_model_root(root, BACKENDS[bid]))
                                 if BACKENDS[bid].get("model_data") else ""),
                  # 対応モデル一覧: clone 内の docs/models.md (model_list_doc) を読んだ既知の正常構成。

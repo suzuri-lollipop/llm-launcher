@@ -24,6 +24,7 @@ const INS_ST = {queued: ["info", "待機"], running: ["warn", "実行中"], done
                 failed: ["err", "失敗"], cancelled: ["", "中断"], lost: ["err", "launcher 再起動で中断"]};
 const INS_STEPS = {clone: "clone", branch: "ブランチ切替", venv: "venv 作成", precheck: "確認",
                    install: "uv pip install", cmake: "cmake 設定", "cmake-build": "cmake ビルド",
+                   "cargo-build": "cargo ビルド",
                    tools: "依存導入 (純正)",
                    model: "モデル準備", verify: "import 確認"};
 /* install ステップの実体は uv があれば uv pip、無い環境だけ venv の pip。
@@ -36,6 +37,7 @@ const insStepName = (name, job) => {
     const sp = ((S.ins || {}).installable || []).find(x => x.id === (job || {}).backend);
     return (sp && sp.tools_label) || INS_STEPS.tools;
   }
+  if (name === "verify" && (job || {}).tool === "cargo") return "バイナリ確認";
   return INS_STEPS[name] || name;
 };
 /* セットアップ画面で走るジョブ = インストール / DL とキャリブレーションの両方 */
@@ -102,12 +104,14 @@ async function insStart() {
   if (S.ins.active) { toast("別のセットアップジョブが実行中です"); return; }
   if (calBusy()) return toast("キャリブレーション実行中は開始できません (GPU 独占 / 同時に 1 件)");
   const nm = insName(bid), sp = insSpec(bid), ref = insRef(bid);
-  const tl = sp && sp.tools_step ? "純正 tools_step (pip + llama.cpp ソース)"
-                                 : insToolLabel((sp && sp.tool) || S.ins.tool);
-  const what = !ref ? `clone / .venv 作成 / ${tl}`
-    : (!sp || !sp.cloned ? `${ref} を clone → .venv 作成 → ${tl}`
-      : (sp.current_ref === ref ? `既存 clone (${ref}) のまま .venv 作成 / ${tl}`
-        : `ブランチを ${sp.current_ref || "?"} → ${ref} に切り替えて .venv 作成 / ${tl}`));
+  const tl = sp && sp.cargo ? "cargo build --release -p server"
+    : (sp && sp.tools_step ? "純正 tools_step (pip + llama.cpp ソース)"
+                           : insToolLabel((sp && sp.tool) || S.ins.tool));
+  const what = sp && sp.cargo ? `clone / ${tl}`
+    : (!ref ? `clone / .venv 作成 / ${tl}`
+      : (!sp || !sp.cloned ? `${ref} を clone → .venv 作成 → ${tl}`
+        : (sp.current_ref === ref ? `既存 clone (${ref}) のまま .venv 作成 / ${tl}`
+          : `ブランチを ${sp.current_ref || "?"} → ${ref} に切り替えて .venv 作成 / ${tl}`)));
   const calloc = calUiOn() && $("#ins-cal").checked === true && !!sp && calSupports(sp.id);
   if (!confirm(`${nm} をインストールしますか?\n${what} を実行します (初回は数 GB をダウンロード)`
     + (calloc ? "\n\n完了後、このバックエンドのプロファイルがあれば キャリブレーション を自動で続けます"
@@ -383,17 +387,20 @@ function renderSetup() {
      tools_step 系 (Maya = 純正 tools_step: pip + llama.cpp ソース / Strata = 純正
      pip_install) は純正のパッケージ導入 → import + stamp 確認。エンジンビルド / 受信は
      どちらも ② のモデル構成の中。packaging 系は従来どおり -e ".[extras]" */
-  const tail = sp.tools_step
-    ? `${sp.tools_label || "純正 tools_step"} → import + 導入確認`
-    : (sp.requirements
-      ? `${tl} -r ${sp.requirements}`
-        + (sp.cmake ? " → cmake configure + build (bin) → import + エンジン確認" : "")
-      : `${tl} -e ".[${sp.extras}]"`);
+  const tail = sp && sp.cargo
+    ? "cargo build --release -p server (--features cuda) → バイナリ確認"
+    : (sp.tools_step
+      ? `${sp.tools_label || "純正 tools_step"} → import + 導入確認`
+      : (sp.requirements
+        ? `${tl} -r ${sp.requirements}`
+          + (sp.cmake ? " → cmake configure + build (bin) → import + エンジン確認" : "")
+        : `${tl} -e ".[${sp.extras}]"`));
+  const mid = sp && sp.cargo ? "" : ".venv 作成 → ";
   $("#ins-preview").textContent = !sp ? "" : (!sp.cloned
-    ? `git clone --depth 1 ${ref ? "-b " + ref + " " : ""}${sp.repo} ${sp.module_path} → .venv 作成 → ${tail}`
+    ? `git clone --depth 1 ${ref ? "-b " + ref + " " : ""}${sp.repo} ${sp.module_path} → ${mid}${tail}`
     : (sp.current_ref === ref
-        ? `既存 clone (${ref}) → .venv 作成 → ${tail}`
-        : `git fetch + checkout ${ref} → .venv 作成 → ${tail}`));
+        ? `既存 clone (${ref || "既定"}) → ${mid}${tail}`
+        : `git fetch + checkout ${ref} → ${mid}${tail}`));
   const busy = insLock || S.ins.busy;
   renderSetupCal(busy);
   const active = (S.ins.jobs || []).find(r => r.id === S.ins.active) || null;

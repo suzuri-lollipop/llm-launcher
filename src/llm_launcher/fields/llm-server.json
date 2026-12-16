@@ -1,0 +1,174 @@
+{
+ "--backend": {
+  "aliases": [],
+  "default": "cpu",
+  "help": "cpu or cuda.",
+  "type": "str"
+ },
+ "--block-size": {
+  "aliases": [],
+  "help": "Tokens per KV block.",
+  "type": "int"
+ },
+ "--chat-template": {
+  "aliases": [],
+  "help": "Override the chat template (Jinja).",
+  "type": "str"
+ },
+ "--chunk-cap": {
+  "aliases": [],
+  "help": "Per-request chunk cap.",
+  "type": "int"
+ },
+ "--context-len": {
+  "aliases": [],
+  "help": "Maximum context length.",
+  "type": "int"
+ },
+ "--cpu-experts": {
+  "aliases": [],
+  "help": "CUDA: the CPU computes the experts that are not GPU-resident (from NUMA-striped RAM) instead of streaming them over PCIe. Auto-enabled for `.basalt` models with `--host-experts` unless `--no-cpu-exper",
+  "type": "bool"
+ },
+ "--decode-prefill-interval": {
+  "aliases": [],
+  "help": "Steps between piggybacked prefill chunks while decode is active (1 = every step; >= 2 reserves intervening steps for decode + DFly2).",
+  "type": "int"
+ },
+ "--decode-prefill-tokens": {
+  "aliases": [],
+  "help": "Prefill token cap when sharing a step with active decode sequences (0 = uncapped; defaults to 16 with --host-experts, else 256).",
+  "type": "int"
+ },
+ "--device": {
+  "aliases": [],
+  "default": 0,
+  "help": "CUDA device index.",
+  "type": "int"
+ },
+ "--expert-profile": {
+  "aliases": [],
+  "help": "Basalt routing profile (.prof) to warm the expert tier with.",
+  "type": "str"
+ },
+ "--expert-slots": {
+  "aliases": [],
+  "help": "GPU slots for resident experts (default: all that fit above the reserve).",
+  "type": "int"
+ },
+ "--f32-weights": {
+  "aliases": [],
+  "help": "Dequantize all weights to FP32 at load.",
+  "type": "bool"
+ },
+ "--host": {
+  "aliases": [],
+  "default": "127.0.0.1",
+  "type": "str"
+ },
+ "--host-experts": {
+  "aliases": [],
+  "help": "CUDA: keep MoE experts and the PLE table in host memory (streamed)",
+  "type": "bool"
+ },
+ "--kv-blocks": {
+  "aliases": [],
+  "help": "KV blocks (tokens = blocks * block-size).",
+  "type": "int"
+ },
+ "--max-batched-tokens": {
+  "aliases": [],
+  "help": "Total token budget per step (chunked prefill).",
+  "type": "int"
+ },
+ "--max-prefill-tokens": {
+  "aliases": [],
+  "help": "Prefill budget per step.",
+  "type": "int"
+ },
+ "--max-seqs": {
+  "aliases": [],
+  "help": "Max concurrent sequences.",
+  "type": "int"
+ },
+ "--model": {
+  "aliases": [],
+  "help": "GGUF model file.",
+  "type": "str"
+ },
+ "--no-c-kernels": {
+  "aliases": [],
+  "help": "Disable the C/AVX2/ASM host kernels (CPU GEMV, FP32 dot, Engram E4M3, CPU MoE reduction).",
+  "type": "bool"
+ },
+ "--no-cpu-experts": {
+  "aliases": [],
+  "help": "CUDA: disable the NUMA CPU expert tier (stream misses over PCIe instead).",
+  "type": "bool"
+ },
+ "--no-stage-experts": {
+  "aliases": [],
+  "help": "Do not copy a pack's experts into RAM (read from mmap instead).",
+  "type": "bool"
+ },
+ "--no-warm-engram": {
+  "aliases": [],
+  "help": "Disable background page-cache warming of the 59 GiB Engram table.",
+  "type": "bool"
+ },
+ "--overlap": {
+  "aliases": [],
+  "default": true,
+  "help": "Run forwards on a dedicated stream thread (overlap scheduler).",
+  "type": "bool"
+ },
+ "--pin-experts": {
+  "aliases": [],
+  "help": "Page-lock the full 78 GiB experts buffer with cudaHostRegister at startup (off by default to avoid a ~30s startup stall).",
+  "type": "bool"
+ },
+ "--port": {
+  "aliases": [],
+  "default": 8080,
+  "type": "int"
+ },
+ "--route-prior": {
+  "aliases": [],
+  "default": 0.0,
+  "help": "CUDA: lossy decode routing (Basalt --route-prior L). Add L to the selection score of GPU-resident experts so top-k prefers them (higher tier hit rate); weights stay the router's own. 0 = off. Decode w",
+  "type": "float"
+ },
+ "--route-tail-skip": {
+  "aliases": [],
+  "default": 0,
+  "help": "CUDA: lossy decode routing (Basalt --route-tail-skip R). Skip a non-resident expert when every window entry naming it ranks R or lower by router weight (0-based of top-k). Fewer missed experts -> fast",
+  "type": "int"
+ },
+ "--spec": {
+  "aliases": [],
+  "help": "Maximum DFly2 speculative draft tokens per round (default: 5 when the `.basalt` pack includes a DFly2 drafter; pass `--spec 0` to disable).",
+  "type": "int"
+ },
+ "--stage-engram": {
+  "aliases": [],
+  "help": "Stage the 59 GiB Engram table into anonymous RAM at startup (default: off — warms asynchronously into page cache in the background when RAM allows).",
+  "type": "bool"
+ },
+ "--threads": {
+  "aliases": [],
+  "default": 0,
+  "help": "Rayon threads for the CPU backend.",
+  "type": "int"
+ },
+ "--tokenizer": {
+  "aliases": [],
+  "help": "HF tokenizer directory (tokenizer.json); defaults to the GGUF vocabulary.",
+  "type": "str"
+ },
+ "--vram-reserve-mib": {
+  "aliases": [],
+  "default": 1536,
+  "help": "MiB of GPU memory to leave free when sizing the expert tier.",
+  "type": "int"
+ }
+}

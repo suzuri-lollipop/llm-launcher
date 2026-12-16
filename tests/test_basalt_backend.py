@@ -41,6 +41,7 @@ def test_table_is_generated_from_serve_config_argparse():
     assert "--engine-bin" not in table
     # ループ生成の sampling 系は gen_basalt が静的タプルから補う
     assert table["--temperature"]["type"] == "float"
+    assert table["--thinking-temperature"]["type"] == "float"
     assert table["--seed"]["type"] == "int"
     # サーバー CLI に無いエンジン本体フラグは出さない (本体設定は basalt_config.json 側)
     assert "--max-context" not in table
@@ -92,6 +93,32 @@ def test_render_argv_requires_engine_binary():
     with pytest.raises(ValueError, match="basalt が見つかりません"):
         backends.render_argv(b, {"values": {"host": "0.0.0.0", "port": "8080"}},
                              python="py", binary="", root=Path("/r"))
+
+
+def test_render_argv_sends_temperature_flag_without_config():
+    """--config が無い運用では sampling 既定も CLI フラグで送る (--temperature 0.1)。"""
+    b = backends.BACKENDS["basalt"]
+    profile = {"values": {"model": "models/Q.basalt", "host": "0.0.0.0",
+                          "port": "8090", "temperature": "0.1",
+                          "thinking_temperature": "1.0"},
+               "on": None}
+    argv = backends.render_argv(b, profile, python="py",
+                                binary="/r/module/basalt/bin/basalt", root=Path("/r"))
+    assert argv[argv.index("--temperature") + 1] == "0.1"
+    assert argv[argv.index("--thinking-temperature") + 1] == "1.0"
+
+
+def test_render_argv_omits_temperature_when_config_active():
+    """--config が有効なときは models[] が正 → CLI に送らない (二重指定防止)。"""
+    b = backends.BACKENDS["basalt"]
+    profile = {"values": {"model": "models/Q.basalt", "host": "0.0.0.0", "port": "8090",
+                          "config": "/r/data/launch/basalt-x.json", "temperature": "0.1",
+                          "thinking_temperature": "1.0"},
+               "on": {"config": True}}
+    argv = backends.render_argv(b, profile, python="py",
+                                binary="/r/module/basalt/bin/basalt", root=Path("/r"))
+    assert "--temperature" not in argv
+    assert "--thinking-temperature" not in argv
 
 
 # ------------------------------------------------------------------ セットアップタブ
@@ -213,7 +240,7 @@ def test_config_json_maps_each_section():
     prof = _profile(model="models/Q.basalt", host="0.0.0.0", port="8080", gpu="0,1",
                     gpu_mode="peer", max_running="4", vision="dynamic",
                     alias="qwen", lazy="on", max_payload_mib="64", idle_sleep="600",
-                    api_key="secret")
+                    temperature="0.1", thinking_temperature="1.0", api_key="secret")
     cfg = backends.basalt_config_for(prof, root=Path("/r"))
     assert cfg["version"] == 2
     entry = cfg["models"][0]
@@ -227,8 +254,13 @@ def test_config_json_maps_each_section():
     assert entry["vision"] == "dynamic"
     assert entry["alias"] == "qwen"
     assert entry["idle-sleep"] == 600.0
-    # host / port / --lazy / --max-payload-mib はサーバー共有の設定
-    assert cfg["server"] == {"host": "0.0.0.0", "port": "8080",
+    # --temperature も MODEL_OPTIONS 所属 = models[] に入る (float として)
+    assert entry["temperature"] == 0.1
+    # --thinking-temperature は serve 0.7.1 でサーバー共有の既定 (models[] に置くと
+    # 「models[0].thinking-temperature: a server option」で起動失敗する)
+    assert "thinking-temperature" not in entry
+    # host / port / --lazy / --max-payload-mib / --thinking-temperature はサーバー共有の設定
+    assert cfg["server"] == {"thinking-temperature": 1.0, "host": "0.0.0.0", "port": "8080",
                              "lazy": True, "max-payload-mib": 64}
     # api-key は config に書けない (CLI のみ)
     assert "api-key" not in json.dumps(cfg)
@@ -255,7 +287,8 @@ def test_generated_config_passes_basalt_own_parser(tmp_path: Path):
                               capture_output=True, text=True, timeout=60)
 
     prof = _profile(model="models/Q.basalt", gpu="0,1", host="0.0.0.0", port="8080",
-                    max_running="4", kv="int8", max_context="32768", gpu_mode="peer")
+                    max_running="4", kv="int8", max_context="32768", gpu_mode="peer",
+                    temperature="0.1")
     cfg = backends.basalt_config_for(prof, root=tmp_path)
     r = load(cfg)
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr
@@ -349,6 +382,115 @@ def test_generated_ple_io_reaches_engine_words(tmp_path: Path):
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert "--ple-io ram" in r.stdout, r.stdout
+
+
+# ------------------------------------------------------------------ PLE を direct にさせない
+
+def test_basalt_ple_table_gib_knows_only_the_packs_with_a_table():
+    assert backends.basalt_ple_table_gib("/x/Hy4-flash-NVFP4.basalt") == 59
+    assert backends.basalt_ple_table_gib("/x/Qwen4-35B-A3B-NVFP4.basalt") == 19
+    assert backends.basalt_ple_table_gib("/x/Qwen3.8-FN-NVFP4-DQ6_K.basalt") == 48
+    assert backends.basalt_ple_table_gib("/x/Qwen3.8-Flash-Next-Basalt/...") == 48
+    # 表を持たない家系 / 空 / 不明
+    assert backends.basalt_ple_table_gib("/x/Inkling-2-Mini.gguf") == 0
+    assert backends.basalt_ple_table_gib("") == 0
+    assert backends.basalt_ple_table_gib("/x/GLM-5.3-Flash.basalt") == 0
+
+
+def test_ple_family_is_forced_to_ram(monkeypatch):
+    """PLE 表を持つ家系は、表 + 64GiB が RAM に載る箱で --ple-io ram を強制する。
+
+    direct は 4 KiB ランダム O_DIRECT を DirectFile 既定 256 スレッドで発行し、
+    196K token のプロンプトで --stall-seconds 既定 60 秒を超えてエンジンが落ちた
+    (2026-12-12 Qwen4-35B-A3B: layer 1 / 256 threads in blk_io_schedule)。
+    危険な値を選べないよう、フォームの値 / ON-OFF より強制を優先する。
+    """
+    monkeypatch.setattr(backends, "host_available_gib", lambda: 220.0)
+    b = backends.BACKENDS["basalt"]
+    for model in ("/x/Hy4-flash-NVFP4.basalt",
+                  "/x/Qwen4-35B-A3B-NVFP4.basalt",
+                  "/x/Qwen3.8-FN-NVFP4-DQ6_K.basalt"):
+        prof = {"values": {"model": model, "port": "1919", "ple_io": ""},
+                "on": {"model": True, "port": True, "ple_io": False}}
+        argv = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+        assert argv[argv.index("--ple-io") + 1] == "ram", model
+    # 明示 direct でも ram に上書きする (蓋)
+    prof = {"values": {"model": "/x/Qwen4-35B-A3B-NVFP4.basalt", "port": "1919", "ple_io": "direct"},
+            "on": {"model": True, "port": True, "ple_io": True}}
+    argv = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert argv[argv.index("--ple-io") + 1] == "ram"
+    # PLE 表を持たない家系には送らない (エンジンが --ple-io を拒否する)
+    prof = {"values": {"model": "/x/Inkling-2-Mini-UD-Q8_K_XL.gguf", "port": "1919", "ple_io": ""},
+            "on": {"model": True, "port": True}}
+    argv = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--ple-io" not in argv
+    # --config 主体でも CLI の後勝ちで同じ蓋をかける (JSON が direct でも動かさない)
+    prof = {"values": {"model": "/x/Qwen4-35B-A3B-NVFP4.basalt", "config": "data/launch/basalt-x.json",
+                       "port": "1919"},
+            "on": {"config": True, "model": True, "port": True, "ple_io": False}}
+    argv = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--config" in argv
+    assert argv[argv.index("--ple-io") + 1] == "ram"
+
+
+def test_ple_forced_only_when_the_table_fits_ram(monkeypatch):
+    """表 + 64GiB が載らない箱では強制しない (ram は起動時の確保で落ちる)。"""
+    b = backends.BACKENDS["basalt"]
+    monkeypatch.setattr(backends, "host_available_gib", lambda: 100.0)   # 19+64 は載る / 59+64 は載らない
+    q = {"values": {"model": "/x/Qwen4-35B-A3B-NVFP4.basalt", "port": "1919"},
+         "on": {"model": True, "port": True}}
+    argv = backends.render_argv(b, q, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert argv[argv.index("--ple-io") + 1] == "ram"
+    h = {"values": {"model": "/x/Hy4-flash-NVFP4.basalt", "port": "1919"},
+         "on": {"model": True, "port": True}}
+    argv = backends.render_argv(b, h, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--ple-io" not in argv
+    # RAM が読めない環境でも強制しない (保守側)
+    monkeypatch.setattr(backends, "host_available_gib", lambda: None)
+    argv = backends.render_argv(b, q, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--ple-io" not in argv
+
+
+def test_config_json_forces_ple_ram(monkeypatch):
+    """設定 JSON 主体でも同じ蓋: engine に ple-io=ram を焼く (フォーム値より優先)。"""
+    monkeypatch.setattr(backends, "host_available_gib", lambda: 220.0)
+    prof = _profile(model="models/Hy4-flash.basalt", host="0.0.0.0", port="1919")
+    prof["on"] = {"model": True}
+    assert backends.basalt_config_for(prof, root=Path("/r"))["engine"] == {"ple-io": "ram"}
+    # 明示 direct でも ram に上書き
+    prof["values"]["ple_io"] = "direct"
+    prof["on"] = {"model": True, "ple_io": True}
+    assert backends.basalt_config_for(prof, root=Path("/r"))["engine"] == {"ple-io": "ram"}
+    # 表を持たない家系には強制して書かない (値が空なら engine 自体を作らない)
+    prof = _profile(model="models/Inkling.gguf", host="0.0.0.0", port="1919")
+    prof["on"] = {"model": True}
+    assert "engine" not in backends.basalt_config_for(prof, root=Path("/r"))
+
+
+@pytest.mark.skipif(not BASALT_VENV_PY.exists(), reason="basalt の .venv が無い (純正パーサで検証できない)")
+def test_generated_json_with_thinking_temperature_loads(tmp_path: Path):
+    """thinking-temperature は serve 0.7.1 でサーバー共有の既定 — models[] に置くと
+    「a server option」で起動できない。生成 JSON が純正ローダを通ることを固定する
+    (2026-12-12 実測: 旧実装は models[0] に書いて exit 2)。"""
+    import subprocess
+
+    code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+            "from serve.config import build_parser, load_config_file;"
+            "cf = load_config_file(sys.argv[2], build_parser());"
+            "print('SERVER', ' '.join(cf.server_argv));"
+            "print('MODELS', ' '.join(w for m in cf.models for w in m.argv))")
+    prof = _profile(model="models/Q.basalt", host="0.0.0.0", port="1919",
+                    temperature="0.1", thinking_temperature="1.0")
+    prof["on"] = {"model": True, "temperature": True, "thinking_temperature": True}
+    p = tmp_path / "basalt_config.json"
+    p.write_text(json.dumps(backends.basalt_config_for(prof, root=tmp_path)), encoding="utf-8")
+    r = subprocess.run([str(BASALT_VENV_PY), "-c", code, str(ROOT / "module" / "basalt"), str(p)],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "--thinking-temperature 1.0" in r.stdout, r.stdout
+    models_line = next(l for l in r.stdout.splitlines() if l.startswith("MODELS"))
+    assert "thinking-temperature" not in models_line, models_line
+    assert "--temperature 0.1" in models_line, models_line
 
 
 def test_config_json_honours_off_fields_and_requires_model():
@@ -771,11 +913,13 @@ def test_get_config_json_follows_linked_file(tmp_path: Path):
     assert r["config"]["models"][0]["model"] == "m.basalt"
 
 
-def test_unlinked_basalt_profile_sends_cli_flags_without_engine_keys():
+def test_unlinked_basalt_profile_sends_engine_keys_on_the_cli():
     """on.config=false (解除) は --config を外して CLI フラグ主体に戻す。
 
-    --ple-io / --stall-seconds は serve CLI に無いエンジン側フラグなので、--config が
-    無い状態で送ると argparse の unrecognized で exit 2 になる (2026-12-07) — 送らない。
+    --ple-io / --stall-seconds は serve の argparse には無いが、serve は未知の CLI 語を
+    そのままエンジンへ渡す (serve/config.py split_engine_extras)。ここで黙って捨てると
+    PLE 配置がエンジン既定 (direct) に戻り、長プロンプトが SSD 待ちで stall する
+    (2026-12-12 Qwen4-35B-A3B: layer 1 / 60 s / 256 threads in blk_io_schedule)。
     """
     b = backends.BACKENDS["basalt"]
     prof = {"values": {"model": "m.basalt", "port": "8090", "max_context": "32768",
@@ -786,7 +930,38 @@ def test_unlinked_basalt_profile_sends_cli_flags_without_engine_keys():
     argv = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
     assert "--config" not in argv
     assert "--max-context" in argv and "--kv" in argv
-    assert "--ple-io" not in argv and "--stall-seconds" not in argv
+    # 値がそのまま 1 語ずつ続く (serve は --flag VALUE の形でエンジンへ渡す)
+    assert argv[argv.index("--ple-io") + 1] == "ram"
+    assert argv[argv.index("--stall-seconds") + 1] == "120"
+    # on で OFF のものは送らない (既定の送信 ON/OFF は従来どおり)
+    prof["on"]["ple_io"] = False
+    argv_off = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--ple-io" not in argv_off and "--stall-seconds" in argv_off
+    # モデルの無い mock プロファイルには送らない (serve: "engine flags need --model")
+    prof["on"]["ple_io"] = True
+    prof["values"]["model"] = ""
+    argv_mock = backends.render_argv(b, prof, python="py", binary="/bin/basalt", root=Path("/r"))
+    assert "--ple-io" not in argv_mock and "--stall-seconds" not in argv_mock
+
+
+@pytest.mark.skipif(not BASALT_VENV_PY.exists(), reason="basalt の .venv が無い (純正パーサで検証できない)")
+def test_engine_flags_on_cli_reach_engine_words():
+    """--config 無しでも --ple-io / --stall-seconds が serve 経由でエンジン引数になる。
+
+    serve/config.py の parse_settings は未知の CLI 語を split_engine_extras で
+    engine words にする (2026-12-12 実測: cli_words → ['--ple-io','ram',...])。
+    """
+    import subprocess
+
+    code = ("import sys; sys.path.insert(0, sys.argv[1]);"
+            "from serve.config import build_parser, parse_settings;"
+            "a, argv, fw, cw = parse_settings(build_parser(), sys.argv[2:]);"
+            "print(' '.join(cw))")
+    r = subprocess.run([str(BASALT_VENV_PY), "-c", code, str(ROOT / "module" / "basalt"),
+                        "--model", "m.basalt", "--ple-io", "ram", "--stall-seconds", "120"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "--ple-io ram --stall-seconds 120" in r.stdout, r.stdout
 
 
 def test_partial_on_keeps_context_on_profile_save(tmp_path: Path):
@@ -804,3 +979,12 @@ def test_partial_on_keeps_context_on_profile_save(tmp_path: Path):
     prof["values"]["max_context"] = "262144"
     assert client.put(f"/api/profiles/{prof['id']}", json=prof).status_code == 200
     assert json.loads(path.read_text())["models"][0]["max-context"] == 262144
+
+
+def test_host_available_gib_is_gib_not_kib():
+    """MemAvailable は kB。1024 倍の取り違え (kB を GiB として返す) を検出する —
+    過大評価すると RAM の足りない箱でも ram を強制してしまう。"""
+    v = backends.host_available_gib()
+    if v is None:
+        pytest.skip("MemAvailable が読めない環境")
+    assert 0 < v < 100_000

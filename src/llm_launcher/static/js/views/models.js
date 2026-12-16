@@ -161,7 +161,7 @@ const mmFamilyKey = e => mmBaseName(e).toLowerCase();
    sglang > maya > basalt (所有者が無い HF キャッシュ等は先頭の互換エンジンに
    寄せる — 全部並べると分裂するため代表 1 つ)。Strata-data は純正 strata を先。 */
 const MM_BACKEND_PREF = ["freetoken-fork", "strata", "strata-fork", "freetoken",
-  "llamacpp", "vllm", "sglang", "maya", "basalt"];
+  "llamacpp", "llm-server", "vllm", "sglang", "maya", "basalt"];
 const mmPrimaryBackend = e => {
   const owner = String(e.owner || "").trim();
   if (owner) return owner;
@@ -858,7 +858,7 @@ function mmGgufHide() {
 
 /* バックエンドが GGUF をファイルで読む形 (FreeToken 系 / llama.cpp) は量子化選択を
    出す。strata / maya はウィザード側が担うのでここでは出さない。 */
-const mmGgufBackend = bid => ["freetoken", "freetoken-fork", "llamacpp"].includes(bid);
+const mmGgufBackend = bid => ["freetoken", "freetoken-fork", "llamacpp", "llm-server"].includes(bid);
 
 /* GGUF repo は 1 repo に全量子化が入るため「取得済み」でも再選択できる (別量子化を
    後から落とす / 途中DLの再開)。選択不可にしない — 一部量子化しか未取得でも repo

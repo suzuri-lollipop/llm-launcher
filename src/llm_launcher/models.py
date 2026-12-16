@@ -1219,6 +1219,8 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
                     ok = bool(local.get("basalt"))
                 elif bid == "llamacpp":
                     ok = bool(local.get("gguf")) or bool(local.get("has_weights"))
+                elif bid == "llm-server":
+                    ok = bool(local.get("gguf")) or bool(local.get("basalt"))
                 else:
                     ok = bool(local.get("has_weights")) or bool(local.get("gguf"))
             entries.append({**sm, "downloaded": ok,
