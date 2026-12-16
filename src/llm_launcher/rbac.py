@@ -96,11 +96,14 @@ def merged_simple(settings: Any) -> dict[str, Any]:
 
 
 def can(role: str, cap: str, perms: dict[str, bool] | None = None) -> bool:
-    """指定ロールが機能キー cap を持つか。admin は常に True、user は常に False。"""
+    """指定ロールが機能キー cap を持つか。admin は常に True、user は常に False。
+
+    cap に `|` 区切りで複数キーを渡した場合はいずれか 1 つを満たせば True。"""
     if role == ROLE_ADMIN:
         return True
     if role == ROLE_MAINTAINER:
-        return bool((perms or default_perms()).get(cap, False))
+        p = perms or default_perms()
+        return any(bool(p.get(c, False)) for c in cap.split("|"))
     return False
 
 
@@ -139,16 +142,16 @@ def required_cap(method: str, path: str) -> str | None:
         # プロファイル作成ウィザード (/setup?flow=profile) の読み取り専用選択肢。
         # インストール権限は不要 (プロファイル編集と同じ開示範囲)。ジョブ履歴 / ログは含まない
         return "profiles.edit"
-    if p.startswith("/api/profiles") and p.endswith("/config-args"):
-        # Strata / Maya の config args (ウィザード ③)。閲覧は設定値と同じ開示範囲
+    if p.startswith("/api/profiles") and (
+            p.endswith("/config-args") or p.endswith("/launch-json") or p.endswith("/config-json")):
+        # Strata / Maya / FreeToken / Basalt の設定 JSON・args。閲覧は設定値と同じ開示範囲
         return "config.read" if m == "GET" else "profiles.edit"
     if p.startswith("/api/profiles"):
         return CORE if m == "GET" else "profiles.edit"
     if p == "/api/hf-repo-files":
-        # HF リポジトリのファイル一覧 (DL 前の GGUF 量子化選択)。モデルDL と
-        # 同じ install 権限 (プロファイル編集ウィザードでも使う — profiles.edit
-        # を持つロールは通る)
-        return "install"
+        # HF リポジトリのファイル一覧 (DL 前の GGUF 量子化選択)。モデルDL (install) と
+        # プロファイル編集ウィザード (profiles.edit) の両方から使う
+        return "install|profiles.edit"
     if p == "/api/preview" or p.startswith("/api/hf-models"):
         return "profiles.edit"
     if p.startswith("/api/backends"):

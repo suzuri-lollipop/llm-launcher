@@ -45,6 +45,10 @@ def test_table_matches_clap_args_in_submodule():
     assert table["--spec"]["type"] == "int"
     assert table["--decode-prefill-tokens"]["type"] == "int"
     assert table["--decode-prefill-interval"]["type"] == "int"
+    assert table["--kv-cache-dtype"]["type"] == "str"
+    assert table["--kv-cache-dtype"]["default"] == "auto"
+    assert table["--no-decode-pcie-split"]["type"] == "bool"
+    assert table["--no-suffix-draft"]["type"] == "bool"
 
 
 # ------------------------------------------------------------------ バックエンド定義
@@ -71,7 +75,7 @@ def test_required_and_default_off_fields():
     b = backends.BACKENDS["llm-server"]
     assert {f["key"] for f in b["fields"] if f.get("required")} == {"model", "host", "port"}
     off = {f["key"] for f in b["fields"] if f.get("default_on") is False}
-    for key in ("tokenizer", "device", "kv_blocks", "context_len", "max_seqs",
+    for key in ("tokenizer", "device", "kv_blocks", "kv_cache_dtype", "context_len", "max_seqs",
                 "decode_prefill_tokens", "decode_prefill_interval",
                 "expert_profile", "route_tail_skip", "route_prior", "spec"):
         assert key in off
@@ -114,7 +118,10 @@ def test_render_argv_gguf_and_basalt_profiles():
             "max_seqs": "8",
             "decode_prefill_tokens": "16",
             "decode_prefill_interval": "2",
+            "kv_cache_dtype": "fp8",
             "route_tail_skip": "8",
+            "no_decode_pcie_split": True,
+            "no_suffix_draft": True,
             "host": "0.0.0.0",
             "port": "8090",
         },
@@ -124,6 +131,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "max_seqs": True,
             "decode_prefill_tokens": True,
             "decode_prefill_interval": True,
+            "kv_cache_dtype": True,
             "route_tail_skip": True,
         },
     }
@@ -133,7 +141,10 @@ def test_render_argv_gguf_and_basalt_profiles():
     assert argv2[argv2.index("--max-seqs") + 1] == "8"
     assert argv2[argv2.index("--decode-prefill-tokens") + 1] == "16"
     assert argv2[argv2.index("--decode-prefill-interval") + 1] == "2"
+    assert argv2[argv2.index("--kv-cache-dtype") + 1] == "fp8"
     assert argv2[argv2.index("--route-tail-skip") + 1] == "8"
+    assert "--no-decode-pcie-split" in argv2
+    assert "--no-suffix-draft" in argv2
 
 
 def test_render_argv_requires_binary():

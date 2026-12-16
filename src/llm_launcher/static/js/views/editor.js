@@ -131,7 +131,7 @@ async function loadHf(force = false) {
 }
 function hfPickerHtml(f) {
   const hf = S.hf;
-  if (hf === undefined) return `<div class="muted" style="font-size:11.5px;margin-top:4px">HFキャッシュを確認中…</div>`;
+  if (!hf) return `<div class="muted" style="font-size:11.5px;margin-top:4px">HFキャッシュを確認中…</div>`;
   const dirNote = `<div class="muted mono" style="font-size:10.5px;margin-top:3px">${esc(hf.cache_dir)} · <a href="#" onclick="hfReload();return false">再スキャン</a></div>`;
   /* 選択中バックエンドが実際に読み込める形だけに出す:
      basalt = .basalt pack ファイル / llama.cpp = .gguf ファイル (gguf 無ければ DIR 指定)。

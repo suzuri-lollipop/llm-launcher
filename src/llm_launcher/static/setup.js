@@ -515,7 +515,7 @@ function renderProgress() {
   const stepsHtml = steps.map((name, i) => {
     const cur = r.step === name && (r.status === "running" || r.status === "queued");
     const done = (idx >= 0 && idx > i) || r.status === "done";
-    const bad = r.status === "failed" && cur;
+    const bad = r.status === "failed" && r.step === name;
     const cls = cur && !bad ? "now" : done ? "ok" : bad ? "bad" : "wait";
     return `<li class="${cls}"><span class="ic">${cur && !bad ? '<span class="spin"></span>' : ""}</span>${esc(stepLabel(name, W.kind))}</li>`;
   }).join("");
@@ -923,8 +923,8 @@ function mdStHint() {
   }
   /* own-path 家系 (Qwen3.6) は純正が単一 GPU 宣言 — 2 枚在っても分割できない */
   const cards = ((st.pc || {}).gpus || []).filter(g => g.usable);
-  if (cards.length >= 2 && fam.multi_gpu === false)
-    warn.push("この家系は現在単一 GPU 専用です");
+  if (cards.length >= 2 && (d.multi_gpu === false || (d.multi_gpu === undefined && fam.multi_gpu === false)))
+    warn.push("このモデルは現在単一 GPU 専用です");
   setInfo("#md-size-info", info.join("\n"));
   const hint = $("#md-strata-hint");
   hint.textContent = warn.join(" ・ ");
@@ -1106,7 +1106,7 @@ $("#md-repo").addEventListener("input", () => { mdSync(); mdRepoChanged(); });
 $("#md-gguf").addEventListener("change", mdSync);
 /* Strata 面板の選択変更 */
 $("#md-family").addEventListener("change", () => {
-  W.mdStFam = $("#md-family").value; W.mdStModel = ""; mdStFillSizes(); mdSync(); });
+  W.mdStFam = $("#md-family").value; W.mdStModel = ""; mdStFillSizes(); mdStFillCtx(); mdSync(); });
 $("#md-size").addEventListener("change", () => { W.mdStModel = $("#md-size").value; mdStFillSizes(); mdStFillCtx(); mdSync(); });
 $("#md-ctx").addEventListener("change", () => { W.mdStCtx = parseInt($("#md-ctx").value, 10); mdStHint(); mdSync(); });
 $("#md-vision").addEventListener("change", () => {
@@ -1729,14 +1729,18 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
   const big = cards.filter(x => x.vramGiB >= 4);
   const ccMin = Math.min(...(big.length ? big : cards).map(x => x.cc));
   /* VRAM は LLM 専用前提で全量を予算の上限とする (2026-11-15 方針: 一律の重み予約は
-     計算外。重みの配置と起動時の実空き検査はエンジン側 — Strata はエンジン値が優先)。 */
-  const budget = vram;
+     計算外。重みの配置と起動時の実空き検査はエンジン側 — Strata はエンジン値が優先)。
+     ただし llm-server は GPU0 の KV プールと常駐エキスパートティアが同じ VRAM を分け合うため、
+     GPU0 空きの目安 (約 25%・最低 4GB) を KV 予算上限にして 512K/1M によるティア枯渇を防ぐ。 */
+  const budget = backend === "llm-server" ? Math.max(4, vram * 0.25) : vram;
   const kvB = cfKvBytes(sel.kv, model);
   const parNow = Number(sel.par) > 0 ? Number(sel.par) : 1;
   /* RAM 上限: 1 スロットあたりホスト側バッファ 4GiB 目安、RAM の半分まで。 */
   const ramCap = hw.ramGiB ? ([1, 2, 4, 8].filter(p => p * 4 <= hw.ramGiB * 0.5).pop() || 1) : 8;
   const vramTxt = `VRAM ${Math.round(vram)}GB`;
-  const budgetTxt = `KV予算 約${Math.floor(budget)}GB — ${vramTxt} 全量・LLM 専用前提。重み配置はエンジン任せ`;
+  const budgetTxt = backend === "llm-server"
+    ? `KV予算 約${Math.floor(budget)}GB — ${vramTxt} (GPU0 常駐エキスパートティア余力を確保)`
+    : `KV予算 約${Math.floor(budget)}GB — ${vramTxt} 全量・LLM 専用前提。重み配置はエンジン任せ`;
 
   /* ctx / par: basalt は KV を全員で共有 (総量 = ctx、並列で割る)。
      それ以外は 1 スロットあたり ctx × 並列数 が総 KV。 */
@@ -1783,6 +1787,10 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
   else if (backend === "strata" || backend === "maya")
     rec.kv = tight ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減` }
            : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先` };
+  else if (backend === "llm-server")
+    rec.kv = tight && ccMin >= 8
+      ? { v: "fp8", why: `${vramTxt} — MLA を FP8 (E4M3 c_kv + FP16 k_pe)、SWA をリング KV で圧縮し GPU0 エキスパート常駐枠を最大化` }
+      : { v: "auto", why: `エンジン既定 (576次元 MLA=FP8 / Indexer=FP16 / SWA=リング KV を自動選択)` };
   else if (backend === "basalt")
     /* 家系が受け付ける形式のみから選ぶ (不正値はエンジンが起動を拒否する)。
        タイトなら圧縮形式を先頭に探す — Hy4-flash / Gemma 4 は fp8 が圧縮の受け口で
@@ -2084,15 +2092,19 @@ const RUNCFG = {
            hint: "dynamic はエンジン内で読みます。常駐 VRAM は使いません。off にすると画像リクエストはエラーになります",
            opts: [["dynamic", "dynamic", ""], ["off", "off", ""], ["cpu", "cpu", ""]], cur: v => v } },
   /* llm-server: Rust Core + C/CUDA エンジン。GGUF / .basalt を --model で直接指定。
-     コンテキスト長 (--context-len) と最大同時系列数 (--max-seqs) をウィザードで設定する。 */
+     コンテキスト長 (--context-len)、最大同時系列数 (--max-seqs)、KV 精度 (--kv-cache-dtype) を設定する。 */
   "llm-server": { regen: false, model: "model",
     ctx: { key: "context_len", label: "最大コンテキスト長",
-           hint: "1 リクエストが受け付ける最大コンテキスト長です (8K〜1M)。KV は共有ブロックプールから割り当てられ、未指定の --kv-blocks は選択した長さに合わせて自動設定されます",
+           hint: "1 リクエストの最大コンテキスト長です (8K〜1M)。KV は GPU0 上で常駐エキスパートティアと VRAM を共有します (Hy4 は SWA リング KV + FP8 圧縮で長文でも省 VRAM)",
            opts: [["8192", "8K", "既定"], ["32768", "32K", ""],
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
+    kv:  { key: "kv_cache_dtype", label: "KVキャッシュ形式",
+           hint: "576 次元 MLA キャッシュの格納精度です。auto / fp8 で FP8 (E4M3 c_kv + FP16 k_pe)、Indexer は FP16 で VRAM を大幅節約します",
+           opts: [["auto", "auto", "既定 (MLA=FP8)"], ["fp8", "fp8", "省VRAM"],
+                  ["fp16", "fp16", ""], ["f32", "f32", "検証用"]], cur: v => v || "auto" },
     par: { key: "max_seqs", label: "最大同時リクエスト数",
-           hint: "継続的バッチングで同時に処理するリクエスト数の上限です (Hy4-flash は 8 目安)",
+           hint: "継続的バッチングで同時に処理するリクエスト数の上限です (Hy4-flash は 4〜8 目安)",
            opts: [["1", "1", ""], ["2", "2", ""], ["4", "4", ""],
                   ["8", "8", ""], ["16", "16", ""], ["32", "32", ""]], cur: CF_NUM } },
 };
@@ -2176,7 +2188,8 @@ async function renderConfig() {
        DeepSeek / MiniMax EXL3 / Hy4-Flash = --tp。Hy4 の --tp は auto 導出 (tp_auto)。
        Strata の家系別ノブ: --kv は Flash-Next 系だけ (arch を持つ家系 =
        own-path Qwen3.6 / Hy4-Flash / Inkling-2-Mini はエンジン固有の KV) */
-    W.cfgArgs = { gpus: usable, gpu_multi: fam.multi_gpu !== false,
+    W.cfgArgs = { gpus: usable,
+                  gpu_multi: (md.multi_gpu !== undefined ? md.multi_gpu : fam.multi_gpu) !== false,
                   gpu_max: fam.max_gpus || undefined,
                   family: isMaya ? W.tableReq.family : (fam.arch ? W.tableReq.family : undefined),
                   kv_ok: isMaya ? ((W.tableReq.family === "glm" && !md.g53)
@@ -2866,15 +2879,26 @@ function applyLlmServerDefaults(vals, on, mp) {
   }
   if (mp && /\.basalt$/i.test(mp)) {
     if (!vals.host_experts) vals.host_experts = true;
+    if (!String(vals.kv_cache_dtype || "").trim()) {
+      vals.kv_cache_dtype = "fp8";
+      if (on) on.kv_cache_dtype = true;
+    }
     if (!String(vals.decode_prefill_tokens || "").trim()) {
       vals.decode_prefill_tokens = "16";
       if (on) on.decode_prefill_tokens = true;
     }
-    if (/hy4/i.test(mp) && !String(vals.expert_profile || "").trim()) {
-      const prof = (spec("llm-server") || {}).hy4_profile || "";
-      if (prof) {
-        vals.expert_profile = prof;
-        if (on) on.expert_profile = true;
+    if (/hy4/i.test(mp)) {
+      if (!String(vals.expert_profile || "").trim()) {
+        const prof = (spec("llm-server") || {}).hy4_profile || "";
+        if (prof) {
+          vals.expert_profile = prof;
+          if (on) on.expert_profile = true;
+        }
+      }
+      // 384 GiB 以上 RAM がある環境でのみ --stage-engram を自動有効化
+      // (256 GiB 級では 78 GiB experts + 59 GiB anon + ページキャッシュが競合するため既定のバックグラウンド温めが最速)
+      if ((W.hw && W.hw.ramGiB || 0) >= 384 && !vals.stage_engram) {
+        vals.stage_engram = true;
       }
     }
   }

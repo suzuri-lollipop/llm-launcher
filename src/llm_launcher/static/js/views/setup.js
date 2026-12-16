@@ -169,7 +169,7 @@ async function insCancel(id) {
   }
   if (!id) { toast("中断できるジョブが見つかりません。画面を更新してください"); return; }
   if (!confirm(`セットアップジョブを中断しますか?\nインストール中の ${insToolLabel((S.ins || {}).tool)} / ダウンロードが中止されます`)) return;
-  try { await api(`/${insEp(id)}/${encodeURIComponent(id)}/cancel`, {method: "POST"}); toast("中断要求を送信しました"); insPoll(true); }
+  try { await api(`/api/${insEp(id)}/${encodeURIComponent(id)}/cancel`, {method: "POST"}); toast("中断要求を送信しました"); insPoll(true); }
   catch (e) { toast("失敗: " + e.message); }
 }
 async function insDelete(id) {
@@ -178,7 +178,7 @@ async function insDelete(id) {
     ? "このキャリブレーション履歴を削除しますか?\nレポート (report) も一緒に消えます"
     : "このセットアップ履歴を削除しますか?")) return;
   try {
-    await api(`/${ep}/${id}`, {method: "DELETE"}); toast("削除しました");
+    await api(`/api/${ep}/${id}`, {method: "DELETE"}); toast("削除しました");
     if (ep === "calibrations") { delete S.ins.logs[id]; await calPoll(true); }
     insPoll(true);
   }
@@ -188,7 +188,7 @@ async function insToggle(id) {
   S.ins.open = S.ins.open === id ? "" : id;
   if (S.ins.open === id && !S.ins.logs[id]) {          // 履歴のログは開いた時に 1 回だけ取得
     try {
-      const r = await api(`/${insEp(id)}/${id}/log?cursor=0`);
+      const r = await api(`/api/${insEp(id)}/${id}/log?cursor=0`);
       S.ins.logs[id] = (r.lines || []).join("\n");
     } catch { S.ins.logs[id] = "(ログ取得失敗)"; }
   }

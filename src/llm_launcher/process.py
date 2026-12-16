@@ -105,6 +105,23 @@ class ProcessManager:
         self._tick_n = 0
         self._last_pressure_log = 0.0
         self._bg_tasks: set[asyncio.Task] = set()   # fire-and-forget task の GC 防止
+        self._draining: set[str] = set()            # stop() が engine drain 完了まで終了確定を保留する sid
+
+    def _active_session_pids(self, exclude_sid: str | None = None) -> set[int]:
+        """稼働中/起動中のセッション (exclude_sid を除く) に属する PID と子孫の集合。"""
+        pids: set[int] = set()
+        for sid, s in self.sessions.items():
+            if sid == exclude_sid:
+                continue
+            if s.get("status") not in ("running", "starting"):
+                continue
+            root_pid = int(s.get("pid") or 0)
+            if root_pid <= 1 or not pid_alive(root_pid):
+                continue
+            pids.add(root_pid)
+            with contextlib.suppress(Exception):
+                pids.update(oom.tree_pids(root_pid))
+        return pids
 
     # ------------------------------------------------------------ oom guard
 
@@ -280,8 +297,10 @@ class ProcessManager:
             raise MemoryGuardError(g["message"] + "。空きを空けるか、force で起動してください。")
 
         # 停止直後の起動ガード: 前のエンジンが arena を解放中なら RAM が二重確保されて
-        # OS ごと固まりうる (実測で停止後の解放に数十秒)。force でなければ拒否する。
-        ling = lingering_engine_pids()
+        # OS ごと固まりうる (実測で停止後の解放に数十秒)。稼働中の他セッションに属する
+        # エンジンは除外し、解放中の残骸が残っている間だけ (force でない限り) 拒否する。
+        active_pids = self._active_session_pids()
+        ling = [p for p in lingering_engine_pids() if p not in active_pids]
         if ling and not force:
             raise MemoryGuardError(
                 f"前のエンジン (pid {', '.join(map(str, ling[:4]))}) がまだメモリを解放中です "
@@ -341,6 +360,7 @@ class ProcessManager:
             "mem_state": "ok",
         }
 
+        log_fh = None
         try:
             log_fh = open(log_path, "ab", buffering=0)
             log_fh.write(f"\n===== llm-launcher start {time.strftime('%F %T')} =====\n"
@@ -351,6 +371,9 @@ class ProcessManager:
                 start_new_session=True,
             )
         except FileNotFoundError:
+            if log_fh is not None:
+                with contextlib.suppress(OSError):
+                    log_fh.close()
             session["status"] = "failed"
             session["error"] = f"コマンドが見つかりません: {argv[0]}"
             session["finished_at"] = now()
@@ -358,6 +381,9 @@ class ProcessManager:
             self._persist()
             raise RuntimeError(session["error"])
         except OSError as e:
+            if log_fh is not None:
+                with contextlib.suppress(OSError):
+                    log_fh.close()
             session["status"] = "failed"
             session["error"] = str(e)
             session["finished_at"] = now()
@@ -378,7 +404,8 @@ class ProcessManager:
     async def _monitor(self, sid: str, proc: asyncio.subprocess.Process) -> None:
         rc = await proc.wait()
         s = self.sessions.get(sid)
-        if s:
+        draining = sid in self._draining
+        if s and not draining:
             user_stop = s["status"] == "stopping"
             s["exit_code"] = None if user_stop else rc
             s["finished_at"] = now()
@@ -392,13 +419,19 @@ class ProcessManager:
                 s["oom_suspect"] = bool(suspect)
                 s["error"] = reason or f"exit code {rc}"
             self._persist()
-        fh = self._log_handles.pop(sid, None)
-        if fh:
-            try:
-                fh.write(f"===== exited code={rc} {time.strftime('%F %T')} =====\n".encode())
-                fh.close()
-            except OSError:
-                pass
+        if not draining:
+            fh = self._log_handles.pop(sid, None)
+            if fh:
+                try:
+                    fh.write(f"===== exited code={rc} {time.strftime('%F %T')} =====\n".encode())
+                    fh.close()
+                except OSError:
+                    pass
+        else:
+            fh = self._log_handles.get(sid)
+            if fh:
+                with contextlib.suppress(OSError):
+                    fh.write(f"===== exited code={rc} {time.strftime('%F %T')} =====\n".encode())
         self._procs.pop(sid, None)
         self._monitors.pop(sid, None)
 
@@ -410,50 +443,65 @@ class ProcessManager:
             raise KeyError(sid)
         if s["status"] not in ("running", "starting"):
             return
+        need_drain = s.get("backend") in STRATA_ENGINE_BACKENDS
+        if need_drain:
+            self._draining.add(sid)
         s["status"] = "stopping"
         self._persist()
-        pid = s["pid"]
         try:
-            pgid = os.getpgid(pid)
-        except ProcessLookupError:
-            pgid = pid
-        self._signal(pgid, signal.SIGTERM)
-        deadline = time.monotonic() + grace
-        while time.monotonic() < deadline:
-            if not pid_alive(pid):
-                break
-            await asyncio.sleep(0.25)
-        if pid_alive(pid):
-            self._signal(pgid, signal.SIGKILL)
-            await asyncio.sleep(0.5)
-        # _monitor が finalize するのを待つ(最大2秒)。detached はここで確定。
-        mon = self._monitors.get(sid)
-        if mon:
+            pid = s["pid"]
             try:
-                await asyncio.wait_for(asyncio.shield(mon), 2.0)
-            except asyncio.TimeoutError:
-                pass
-        # Strata 系: エンジン子プロセスの arena 解放(ピン解除)を待つ。status は "stopping" の
-        # ままなので UI は「停止中」を表示し続け、解放完了前に再起動される窓を閉じる。
-        if s.get("backend") in STRATA_ENGINE_BACKENDS:
-            drain_s = float(os.environ.get("LLM_LAUNCHER_STOP_DRAIN_S", "240"))
-            ling = lingering_engine_pids()
-            if ling:
-                self._log_note(sid, f"engine drain: 解放待ち pid {ling[:4]} (最大 {drain_s:.0f}s)")
-                t0 = time.monotonic()
-                while ling and time.monotonic() - t0 < drain_s:
-                    await asyncio.sleep(1.0)
-                    ling = lingering_engine_pids()
+                pgid = os.getpgid(pid)
+            except ProcessLookupError:
+                pgid = pid
+            self._signal(pgid, signal.SIGTERM)
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                if not pid_alive(pid):
+                    break
+                await asyncio.sleep(0.25)
+            if pid_alive(pid):
+                self._signal(pgid, signal.SIGKILL)
+                await asyncio.sleep(0.5)
+            # _monitor が wait() を終えるのを待つ(最大2秒)。
+            # need_drain の間は _monitor が status="stopping" と log_fh を保持する。
+            mon = self._monitors.get(sid)
+            if mon:
+                try:
+                    await asyncio.wait_for(asyncio.shield(mon), 2.0)
+                except asyncio.TimeoutError:
+                    pass
+            # Strata 系: エンジン子プロセスの arena 解放(ピン解除)を待つ。status は "stopping" の
+            # ままなので UI は「停止中」を表示し続け、解放完了前に再起動される窓を閉じる。
+            if need_drain:
+                drain_s = float(os.environ.get("LLM_LAUNCHER_STOP_DRAIN_S", "240"))
+                other_pids = self._active_session_pids(exclude_sid=sid)
+                ling = [p for p in lingering_engine_pids() if p not in other_pids]
                 if ling:
-                    self._log_note(sid, f"engine drain: {drain_s:.0f}s 経過も未解放 pid {ling[:4]} (そのまま終了扱い)")
-                else:
-                    self._log_note(sid, f"engine drain: 解放完了 ({time.monotonic() - t0:.0f}s)")
-        if self.sessions[sid]["status"] == "stopping":
-            s = self.sessions[sid]
-            s["status"] = "exited"
-            s["finished_at"] = now()
-            s["detached"] = False
-            self._persist()
+                    self._log_note(sid, f"engine drain: 解放待ち pid {ling[:4]} (最大 {drain_s:.0f}s)")
+                    t0 = time.monotonic()
+                    while ling and time.monotonic() - t0 < drain_s:
+                        await asyncio.sleep(1.0)
+                        other_pids = self._active_session_pids(exclude_sid=sid)
+                        ling = [p for p in lingering_engine_pids() if p not in other_pids]
+                    if ling:
+                        self._log_note(sid, f"engine drain: {drain_s:.0f}s 経過も未解放 pid {ling[:4]} (そのまま終了扱い)")
+                    else:
+                        self._log_note(sid, f"engine drain: 解放完了 ({time.monotonic() - t0:.0f}s)")
+        finally:
+            self._draining.discard(sid)
+            if sid in self.sessions and self.sessions[sid]["status"] == "stopping":
+                cur_s = self.sessions[sid]
+                cur_s["status"] = "exited"
+                cur_s["exit_code"] = None
+                cur_s["finished_at"] = now()
+                cur_s["detached"] = False
+                self._persist()
+            if need_drain:
+                fh = self._log_handles.pop(sid, None)
+                if fh:
+                    with contextlib.suppress(OSError):
+                        fh.close()
 
     @staticmethod
     def _signal(pgid: int, sig: signal.Signals) -> None:
@@ -537,16 +585,23 @@ class ProcessManager:
             await asyncio.sleep(3.0)
 
     async def _probe_all(self) -> None:
+        changed = False
+        # detached セッションは _monitor が無いので、プロセス死亡をここで回収する
+        for s in self.sessions.values():
+            if s.get("detached") and s["status"] == "running" and not pid_alive(int(s.get("pid") or 0)):
+                s["status"] = "exited"
+                s["ready"] = False
+                s["detached"] = False
+                s["finished_at"] = now()
+                changed = True
         targets = [s for s in self.sessions.values()
                    if s["status"] == "running" and s.get("port")]
-        if not targets:
-            return
-        results = await asyncio.gather(*[self._probe(s) for s in targets])
-        changed = False
-        for s, ok in zip(targets, results):
-            if s["ready"] != ok:
-                s["ready"] = ok
-                changed = True
+        if targets:
+            results = await asyncio.gather(*[self._probe(s) for s in targets])
+            for s, ok in zip(targets, results):
+                if s["ready"] != ok:
+                    s["ready"] = ok
+                    changed = True
         if changed:
             self._persist()
 
