@@ -305,7 +305,7 @@ function mmEntryRow(m) {
         <span class="mono muted" style="font-size:11px;flex:none">${mmGB(b.size_bytes)}</span>
       </div>`;
   }).join("");
-  const bankNote = banks ? `<div class="muted" style="font-size:11.5px;margin-top:5px">エキスパート bank (FTW) ${banks.length} 本 — モデルと一緒に削除されます</div>${banks}` : "";
+  const bankNote = banks ? `<div class="muted" style="font-size:11.5px;margin-top:5px">エキスパート bank (FTW) ${(m.banks || []).length} 本 — モデルと一緒に削除されます</div>${banks}` : "";
   /* Qwen4-35B-A3B の家系エントリ: 量子化によらず共通のファイル (PLE テーブル /
      mmproj / expert-profile / mtp-rt) と、量子化ごとの Strata pack を併記する。
      どちらも家系フォルダ / 削除対象に属するので、家系の削除と一緒に消える。 */
@@ -333,7 +333,7 @@ function mmEntryRow(m) {
       <div class="inner" style="margin-top:6px">${gg.map(g => `<div class="row" style="gap:8px;padding:4px 0;border-top:1px solid var(--line)">
           <span class="grow ellip mono" style="font-size:12px" title="${esc(g.name)}">${esc(g.name)}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""}</span>
           <span class="mono muted" style="font-size:11.5px;flex:none">${fmtSize(g.size)}</span>
-          <button class="ghost danger" style="min-height:28px;font-size:11.5px" onclick="mmDeleteFile('${esc(m.id)}','${esc(g.name)}')">${IC("trash")} この量子化を削除</button>
+          <button class="ghost danger" style="min-height:28px;font-size:11.5px" data-id="${esc(m.id)}" data-file="${esc(g.name)}" onclick="mmDeleteFile(this.dataset.id,this.dataset.file)">${IC("trash")} この量子化を削除</button>
         </div>`).join("")}</div>
     </details>` : "";
   const qLabel = mmQuantLabel(m);
@@ -465,7 +465,7 @@ const mmParentKey = e => {
 };
 const mmParentLabel = e => {
   const lv = (S.mm && S.mm.parent) || "family";
-  return lv === "backend" ? mmBackendKey(e)
+  return lv === "backend" ? mmBackendLabel(e)
     : lv === "quant" ? mmQuantLabel(e)
     : mmBaseName(e);
 };

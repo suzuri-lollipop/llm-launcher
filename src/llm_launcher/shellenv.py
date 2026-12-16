@@ -112,9 +112,13 @@ def apply_shell_env(environ: dict[str, str] | None = None,
     env = os.environ if environ is None else environ
     applied: dict[str, str] = {}
     for k, v in shell_env_fallback(home).items():
-        if not str(env.get(k) or "").strip():
-            env[k] = v
-            applied[k] = v
+        if str(env.get(k) or "").strip():
+            continue
+        # プロキシ系は大文字側 (HTTP_PROXY 等) が明示されていれば小文字を注入して上書きしない
+        if k in PROXY_KEYS and str(env.get(k.upper()) or "").strip():
+            continue
+        env[k] = v
+        applied[k] = v
     if environ is None:
         _APPLIED.update(applied)
     return applied

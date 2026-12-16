@@ -76,7 +76,7 @@ VIEWS.bench = `
      実行 (run)      … 実行フォーム + ライブカード
      履歴・管理 (…)  … 結果の一覧 / 再実行 / 保存 / 削除 / クリア
      結果・比較 (…) … 実行を選んでの詳細表示 + 複数件のグラフ・表比較 */
-const BM_KEY = "llm-laun…h.v1";
+const BM_KEY = "llm-launcher.bench.v1";
 const BM_TABS = ["run", "history", "compare"];
 const BM_INPUTS = ["bm-profile","bm-conc","bm-num","bm-warm","bm-inlen","bm-outlen",
                    "bm-mintok","bm-ignoreeos","bm-decode","bm-temp","bm-endpoint",
@@ -280,7 +280,7 @@ function bmRerun(id) {
   S.bench.tab = "run";                      // フォームは実行タブ: そのまま見せる
   bmModeUI();
   bmPersist(); renderBench();
-  toast("設定を実行タブに読み込みました (<svg class=ic aria-hidden=true><use href=#i-play /></svg> ベンチ開始で実行)");
+  toast("設定を実行タブに読み込みました (ベンチ開始で実行)");
 }
 /* 履歴行の「結果」: 比較・表示タブへ飛び、その実行だけ選択して詳細を出す */
 function bmViewRun(id) {
@@ -922,12 +922,11 @@ function renderBench() {
   renderBenchMode();
   const ps = S.state?.profiles || [];
   const sel = $("#bm-profile");
-  const cur = sel.value;
   // setOptions = 顔ぶれが変わらなければ触らない / ドロップダウンを開いている間は組み直さない
   setOptions(sel, ps.length
     ? ps.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(backendById(p.backend)?.name || p.backend)}</option>`).join("")
     : `<option value="">プロファイルがありません (作成してください)</option>`, "bm-profile", renderBench);
-  const p = ps.find(x => x.id === cur) || null;
+  const p = ps.find(x => x.id === sel.value) || null;
   const sess = p ? liveOf(p.id) : null;
   const st = $("#bm-prof-state");
   st.className = "badge " + (sess ? (sess.ready ? "ok" : "warn") : "");

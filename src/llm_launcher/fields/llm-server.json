@@ -76,6 +76,12 @@
   "help": "KV blocks (tokens = blocks * block-size).",
   "type": "int"
  },
+ "--kv-cache-dtype": {
+  "aliases": [],
+  "default": "auto",
+  "help": "CUDA: KV cache storage precision (`auto`, `fp8`, `fp16`, `f32`). `auto` uses FP8 (E4M3 c_kv + FP16 k_pe) for 576-wide MLA layers and FP16 for sparse indexer caches.",
+  "type": "str"
+ },
  "--max-batched-tokens": {
   "aliases": [],
   "help": "Total token budget per step (chunked prefill).",
@@ -106,9 +112,19 @@
   "help": "CUDA: disable the NUMA CPU expert tier (stream misses over PCIe instead).",
   "type": "bool"
  },
+ "--no-decode-pcie-split": {
+  "aliases": [],
+  "help": "CUDA: disable decode-time CPU + dual-GPU PCIe hybrid miss splitting (run all decode/verify misses on CPU only).",
+  "type": "bool"
+ },
  "--no-stage-experts": {
   "aliases": [],
   "help": "Do not copy a pack's experts into RAM (read from mmap instead).",
+  "type": "bool"
+ },
+ "--no-suffix-draft": {
+  "aliases": [],
+  "help": "Disable n-gram SuffixDrafter lookup/hybrid speculative extension.",
   "type": "bool"
  },
  "--no-warm-engram": {

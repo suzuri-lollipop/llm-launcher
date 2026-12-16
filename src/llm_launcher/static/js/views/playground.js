@@ -237,7 +237,7 @@ function pgMsgHtml(m, i) {
     if (m.usage && m.usage.completion_tokens != null) {
       // esc を外すためエンジン由来の値も数値に正規化 (文字列が混入してもタグ化しない)
       const ut = Number(m.usage.completion_tokens), upt = Number(m.usage.prompt_tokens);
-      bits.push((isFinite(upt) ? upt + "→" : "") + (isFinite(ut) ? ut : m.usage.completion_tokens) + " tok");
+      bits.push((isFinite(upt) ? upt + "→" : "") + (isFinite(ut) ? ut : esc(m.usage.completion_tokens)) + " tok");
     } else if (m.stats.tok != null) {
       bits.push(`≈${m.stats.tok} tok`);
     } else {

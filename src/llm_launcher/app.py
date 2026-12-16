@@ -526,7 +526,10 @@ def lan_ip() -> str:
             s.connect(("8.8.8.8", 80))
             return s.getsockname()[0]
     except OSError:
-        return socket.gethostbyname(socket.gethostname())
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return "127.0.0.1"
 
 
 def migrate_profiles(store: JsonStore) -> None:
@@ -637,6 +640,7 @@ def create_app(root: Path) -> FastAPI:
                 if not Path(py).exists():
                     continue
                 tried.append(f"{label}: {py}")
+                proc: asyncio.subprocess.Process | None = None
                 try:
                     proc = await asyncio.wait_for(
                         asyncio.create_subprocess_exec(
@@ -649,6 +653,11 @@ def create_app(root: Path) -> FastAPI:
                     )
                     rc = await asyncio.wait_for(proc.wait(), timeout=20)
                 except Exception as e:  # noqa: BLE001
+                    if proc is not None and proc.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                        with contextlib.suppress(Exception):
+                            await proc.wait()
                     tried[-1] += f" (検出失敗: {e})"
                     continue
                 if rc == 0:
@@ -739,6 +748,14 @@ def create_app(root: Path) -> FastAPI:
         except Exception as e:  # noqa: BLE001 — 移行失敗で起動を止めない (ログに正直に)
             print(f"data レイアウト移行に失敗 (起動は続行): {type(e).__name__}: {e}",
                   file=sys.stderr)
+        # 共有 installer config の専用コピー移行 (上のレイアウト移行の後に実行)
+        try:
+            mig = _migrate_personal_configs()
+            if mig:
+                print(f"config: Strata / Maya の {mig} プロファイルを専用 config コピー (data/launch) へ移行しました")
+        except Exception as e:  # noqa: BLE001
+            print(f"config: 専用コピー移行に失敗 (起動は続行): {type(e).__name__}: {e}",
+                  file=sys.stderr)
         bench.on_startup()
         # コーディングベンチのデフォルト資材 (スキル / AGENTS.md / プロンプト) を保証し、
         # 再起動で死んだ実行中ジョブを lost に回復する
@@ -819,8 +836,9 @@ def create_app(root: Path) -> FastAPI:
         elif need == rbac.ADMIN_ONLY or need is None:
             msg = "この API は管理者のみ利用できます"
         else:
+            labels = [rbac.CAP_BY_KEY.get(c, {}).get("label", c) for c in (need or "").split("|") if c]
             msg = ("この機能は管理者が開示を OFF にしています ("
-                   + rbac.CAP_BY_KEY.get(need or "", {}).get("label", need or "") + ")")
+                   + " / ".join(labels) + ")")
         return JSONResponse({"detail": msg, "code": "forbidden"}, status_code=403)
 
     @app.middleware("http")
@@ -1108,8 +1126,12 @@ def create_app(root: Path) -> FastAPI:
         }
 
     @app.get("/api/profiles")
-    async def list_profiles() -> Any:
-        return profiles_store.load()
+    async def list_profiles(request: Request) -> Any:
+        profs = profiles_store.load()
+        perms = getattr(request.state, "perms", None)
+        if perms is not None and not perms.get("config.read", True):
+            return [rbac.redact_profile(p) for p in profs]
+        return profs
 
     # --------------------------------------------- Strata / Maya のプロファイル専用 config
     # インストーラが作った共有 config (module/strata/strata-*.json / module/maya/maya-*.json)
@@ -1693,9 +1715,11 @@ def create_app(root: Path) -> FastAPI:
         name = str(doc.get("source_config")
                    or Path(str((prof.get("values") or {}).get("config") or "")).name)
         for f in (opts.get("families") or {}).values():
-            for m in (f.get("models") or {}):
+            for m, md in (f.get("models") or {}).items():
                 if name == f"strata-{(str(f.get('tag') or '') + m).lower()}.json":
-                    multi = f.get("multi_gpu", True) is not False
+                    m_ok = (md.get("multi_gpu") if isinstance(md, dict) and "multi_gpu" in md
+                            else f.get("multi_gpu", True))
+                    multi = m_ok is not False
         return cur, usable, multi
 
     def _strata_config_family(prof: dict[str, Any], doc: dict[str, Any]) -> str | None:
@@ -1941,6 +1965,8 @@ def create_app(root: Path) -> FastAPI:
 
     # ----------------------------------------------------------- sessions
 
+    starting_profiles: set[str] = set()
+
     @app.post("/api/sessions", status_code=201)
     async def start_session(body: SessionStartBody, request: Request) -> dict[str, Any]:
         profile = manager.find_profile(body.profile_id)
@@ -1950,6 +1976,8 @@ def create_app(root: Path) -> FastAPI:
         if bid not in BACKENDS:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
         _require_launch_config(profile)
+        if body.profile_id in starting_profiles:
+            raise HTTPException(409, "このプロファイルは現在起動処理中です")
         already = [s for s in manager.sessions.values()
                    if s["profile_id"] == body.profile_id
                    and s["status"] in ("running", "starting", "stopping")]
@@ -1966,6 +1994,7 @@ def create_app(root: Path) -> FastAPI:
             who = f"起動中のサーバー ({dup[0]['profile_name']} / {dup[0]['backend_name']})" if dup else "他プロセス"
             raise HTTPException(409, f"ポート {port} は {who} が使用中です。"
                                      "問題なければ force で起動してください。")
+        starting_profiles.add(body.profile_id)
         try:
             session = await manager.start(profile, force=bool(body.force),
                                           actor=current_user(request), via=VIA_UI)
@@ -1976,6 +2005,8 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(400, str(e))
         except RuntimeError as e:
             raise HTTPException(400, str(e))
+        finally:
+            starting_profiles.discard(body.profile_id)
         return manager.session_public(session["id"])
 
     @app.post("/api/sessions/{sid}/stop")
@@ -2002,6 +2033,8 @@ def create_app(root: Path) -> FastAPI:
                                           actor=current_user(request), via=VIA_UI)
         except MemoryGuardError as e:
             raise HTTPException(409, str(e))
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
         return manager.session_public(session["id"])
 
     @app.delete("/api/sessions/{sid}")
@@ -2786,6 +2819,8 @@ def create_app(root: Path) -> FastAPI:
         bid = profile.get("backend")
         if bid not in BACKENDS:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
+        if body.auto_start:
+            _require_launch_config(profile)
         if not body.auto_start and not any(
                 s["profile_id"] == body.profile_id and s["status"] in ("running", "starting")
                 for s in manager.sessions.values()):
@@ -3012,6 +3047,8 @@ def create_app(root: Path) -> FastAPI:
         bid = profile.get("backend")
         if bid not in BACKENDS:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
+        if body.auto_start:
+            _require_launch_config(profile)
         if not body.auto_start and not any(
                 s["profile_id"] == body.profile_id and s["status"] in ("running", "starting")
                 for s in manager.sessions.values()):
@@ -3266,11 +3303,17 @@ def create_app(root: Path) -> FastAPI:
         if request.headers.get("accept"):
             headers["Accept"] = request.headers["accept"]
 
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        _no_redirect_opener = urllib.request.build_opener(_NoRedirect)
+
         def _fetch() -> tuple[int, dict[str, str], bytes]:
             req = urllib.request.Request(url, data=body if body else None,
                                          headers=headers, method=request.method)
             try:
-                resp = urllib.request.urlopen(req, timeout=60)
+                resp = _no_redirect_opener.open(req, timeout=60)
             except urllib.error.HTTPError as e:
                 resp = e
             except OSError as e:
@@ -3284,7 +3327,7 @@ def create_app(root: Path) -> FastAPI:
                 if ctype:
                     out_headers["Content-Type"] = ctype
                 loc = resp.headers.get("Location")
-                if loc and loc.startswith("/"):
+                if loc and loc.startswith("/") and not loc.startswith("//"):
                     # アプリの絶対パスリダイレクトをプロキシ配下へ付け替える
                     out_headers["Location"] = f"/api/coding/runs/{rid}/proxy{loc}"
                 return resp.status, out_headers, raw
@@ -3365,6 +3408,7 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(404, "この機械は簡易画面から起動できません。管理者に問い合わせてください")
         if profile.get("backend") not in BACKENDS:
             raise HTTPException(400, "この機械の設定は未完成です。管理者に問い合わせてください")
+        _require_launch_config(profile)
         live = [s for s in manager.sessions.values()
                 if s["profile_id"] == profile["id"]
                 and s["status"] in ("running", "starting", "stopping")]

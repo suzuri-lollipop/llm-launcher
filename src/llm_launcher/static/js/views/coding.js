@@ -126,7 +126,7 @@ VIEWS.coding = `
    バックエンド → フロントエンドの順に実装を作らせる。実行はバックエンド
    (POST /api/coding/runs) がサンドボックス内で走らせ、2.5 秒ポーリングで進捗を描画。
    ビューアーは履歴から 2 件選んでプレビュー (生成アプリの起動 + 中継) を並べる。 */
-const CB_KEY = "llm-laun…h.v1";
+const CB_KEY = "llm-launcher.coding-bench.v1";
 const CB_TABS = ["run", "history", "viewer", "eval"];
 const CB_INPUTS = ["cb-profile", "cb-skills", "cb-agents", "cb-backend", "cb-frontend",
                    "cb-model", "cb-thinking", "cb-ptimeout", "cb-autostart",
@@ -157,6 +157,7 @@ function cbInit() {
                evals: [], evalBusy: false, evalOpen: "", extCards: [], judgeCards: [], judgeEfforts: [], _measured: {},
                judgeKind: d.judgeKind || "profile", judgePid: d.judgePid || "",
                judgeExtBase: d.judgeExtBase || "", judgeExtModel: d.judgeExtModel || "",
+               _judgeExtKey: "",
                judgeThinking: d.judgeThinking || "off" };
   const set = (id, v) => { const el = $(id); if (el && v != null && v !== "") {
     if (el.type === "checkbox") el.checked = !!v; else el.value = v; } };
@@ -244,6 +245,7 @@ async function cbProbeExt(prefix, announce) {
   const badge = $(`#${prefix}-check`);
   const errEl = $(`#${prefix}-error`);
   if (errEl) errEl.textContent = "";
+  if (prefix === "cb-ev") { S.coding.judgeExtBase = base; cbPersist(); }
   if (!base) { if (announce) toast("Base URL を入力してください"); return; }
   if (badge) { badge.className = "badge warn"; badge.innerHTML = '<span class="dot"></span>確認中…'; }
   try {
@@ -1665,6 +1667,15 @@ function cbEvalSwap() {
   [d.selA, d.selB] = [d.selB, d.selA];
   cbPersist(); renderCodingEval();
 }
+function cbEvalBaseChange(v) {
+  S.coding.judgeExtBase = v;
+  cbPersist();
+  cbProbeSchedule("cb-ev");
+}
+function cbEvalKeyChange(v) {
+  S.coding._judgeExtKey = v;
+  cbProbeSchedule("cb-ev");
+}
 function cbEvalJudgeSync() {
   const d = S.coding;
   d.judgeKind = $("#cb-ev-kind").value;
@@ -1672,6 +1683,7 @@ function cbEvalJudgeSync() {
   // 外部フォームが画面に無いとき (種別切替直後) は保存値を触らない —
   // 空文字で上書きすると次に開いたとき URL/モデルが消える
   if ($("#cb-ev-base")) d.judgeExtBase = $("#cb-ev-base").value;
+  if ($("#cb-ev-key")) d._judgeExtKey = $("#cb-ev-key").value;
   if ($("#cb-ev-model-sel")) d.judgeExtModel = cbModelValue("cb-ev");
   d.judgeThinking = $("#cb-ev-thinking").value;
   cbPersist(); renderCodingEval();
@@ -1685,8 +1697,13 @@ async function cbEvalStart() {
   if (!d.selA || !d.selB || d.selA === d.selB) { toast("異なる 2 つの実行を選択してください"); return; }
   const judge = {};
   if (d.judgeKind === "external") {
-    if (!d.judgeExtBase.trim()) { toast("judge の Base URL を入力してください"); return; }
-    judge.external = {base_url: d.judgeExtBase.trim(), api_key: $("#cb-ev-key").value,
+    const base = ($("#cb-ev-base") ? $("#cb-ev-base").value : d.judgeExtBase).trim();
+    const apiKey = $("#cb-ev-key") ? $("#cb-ev-key").value : (d._judgeExtKey || "");
+    d.judgeExtBase = base;
+    d._judgeExtKey = apiKey;
+    cbPersist();
+    if (!base) { toast("judge の Base URL を入力してください"); return; }
+    judge.external = {base_url: base, api_key: apiKey,
                       model: cbModelValue("cb-ev")};
   } else {
     if (!d.judgePid) { toast("judge プロファイルを選択してください"); return; }
@@ -1802,10 +1819,10 @@ function renderCodingEval() {
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
       <div class="grow" style="min-width:200px"><label class="f">Base URL</label>
         <input type="text" id="cb-ev-base" class="mono" value="${esc(d.judgeExtBase)}" placeholder="https://api.openai.com/v1"
-          onchange="cbProbeSchedule('cb-ev')" style="width:100%"></div>
+          oninput="S.coding.judgeExtBase=this.value" onchange="cbEvalBaseChange(this.value)" style="width:100%"></div>
       <div class="grow" style="min-width:160px"><label class="f">API キー</label>
-        <input type="password" id="cb-ev-key" class="mono" autocomplete="off" placeholder="sk-..."
-          onchange="cbProbeSchedule('cb-ev')" style="width:100%"></div>
+        <input type="password" id="cb-ev-key" class="mono" value="${esc(d._judgeExtKey || "")}" autocomplete="off" placeholder="sk-..."
+          oninput="S.coding._judgeExtKey=this.value" onchange="cbEvalKeyChange(this.value)" style="width:100%"></div>
       <div class="grow" style="min-width:200px"><label class="f">モデル <span class="muted">(接続後に自動取得)</span></label>
         <div class="row" style="gap:4px">
           <select id="cb-ev-model-sel" class="mono grow" style="min-width:130px" onchange="cbModelPicked('cb-ev')">

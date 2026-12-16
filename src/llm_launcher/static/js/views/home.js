@@ -358,6 +358,8 @@ function parInit(){
     const resync = () => { if (document.visibilityState === "visible") parPoll(true); };
     document.addEventListener("visibilitychange", resync);
     window.addEventListener("pageshow", resync);
+  } else if (!S.homePar.timer) {
+    S.homePar.timer = setInterval(parPoll, 1000);
   }
   return S.homePar;
 }

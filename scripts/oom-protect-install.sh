@@ -283,7 +283,11 @@ if [[ -n "$SWAP_SIZE" ]]; then
     if [[ -e "$SWAPFILE" ]]; then
       echo "! $SWAPFILE が既にあります。上書きしないためスキップ" >&2
     else
-      local_mb=$(( $(numfmt --from=iec "$SWAP_SIZE") / 1024 ))
+      local_mb=$(( $(numfmt --from=iec "$SWAP_SIZE") / 1048576 ))
+      if [[ "$local_mb" -lt 1 ]]; then
+        echo "! --swap サイズが 1 MiB 未満です: $SWAP_SIZE" >&2
+        exit 2
+      fi
       dd if=/dev/zero of="$SWAPFILE" bs=1M count="$local_mb" status=none
       chmod 600 "$SWAPFILE"
       mkswap "$SWAPFILE" >/dev/null
@@ -299,15 +303,14 @@ fi
 # ---- 検証 ------------------------------------------------------------------
 echo
 echo "検証:"
-# 一時的な sleep プロセス (score 0 = 無害) に適用して sudo 経路そのものを確認する。
+# 対象ユーザーの権限で一時的な sleep プロセス (score 0 = 無害) に適用して sudoers 経路を確認する。
 # 実際に負値を掛けるのは llm-launcher 本体の起動時 / 起動直後。
-sleep 3 & TEST_PID=$!
-if out=$(printf '%s\n0\n' "$TEST_PID" | sudo -n "$HELPER" 2>&1); then
-  echo "  ✔ sudo 経路 OK: $out"
+TEST_USER="${USERS[0]}"
+if out=$(su -s /bin/bash "$TEST_USER" -c 'sleep 3 & p=$!; printf "%s\n0\n" "$p" | sudo -n "$1"; rc=$?; wait "$p" 2>/dev/null || true; exit "$rc"' -- "$HELPER" 2>&1); then
+  echo "  ✔ sudo 経路 OK ($TEST_USER): $out"
 else
-  echo "  ✘ ヘルパーが動きません ($out) — sudoers / noexec マウント / SELinux を確認してください"
+  echo "  ✘ ヘルパーが動きません ($TEST_USER: $out) — sudoers / noexec マウント / SELinux を確認してください"
 fi
-wait "$TEST_PID" 2>/dev/null || true
 echo
 echo "llm-launcher を再起動すると、設定 (data/settings.json の oom) どおりに適用されます。"
 echo "UI の バックエンド設定 → OOM 対策 で適用状態を確認できます。"

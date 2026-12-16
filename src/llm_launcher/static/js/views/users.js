@@ -111,7 +111,7 @@ function renderUsers() {
         ${roleBadge(u.role)}
         <b class="grow ellip mono">@${esc(u.username)}</b>
         ${u.id === me ? `<span class="badge">あなた</span>` : ``}
-        <span class="badge ${u.enabled ? "ok" : "err"}><span class="dot"></span>${u.enabled ? "有効" : "無効"}</span>
+        <span class="badge ${u.enabled ? "ok" : "err"}"><span class="dot"></span>${u.enabled ? "有効" : "無効"}</span>
       </div>
       <div class="kvs" style="margin-top:9px">
         <span>表示名</span><span class="v">${esc(u.display_name || "-")}</span>

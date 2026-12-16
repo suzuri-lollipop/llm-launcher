@@ -339,180 +339,188 @@ def _one_request(base: str, path: str, payload: dict[str, Any],
         timer.start()
 
     try:
-        resp = urllib.request.urlopen(req, timeout=timeout)
-    except urllib.error.HTTPError as e:
-        snippet = ""
-        with contextlib.suppress(OSError):
-            snippet = e.read().decode("utf-8", "replace")[:200].replace("\n", " ")
-        return _fail(f"HTTP {e.code} {snippet}".strip())
-    except OSError as e:
-        return _fail(f"{type(e).__name__}: {e}")
-    with contextlib.suppress(Exception):
-        abort_sock[0].close()
-        abort_sock[0] = resp.fp.raw._sock    # 以後の中断はこのソケットを shutdown する
-    # 監視スレッドが abort しても urlopen は例外にならない (接続確立後)。
-    # ここで止まっていたら、以降の読みは必ず失敗するので待たずに戻る。
-    if stop is not None and stop.is_set():
-        return {**_fail("中断によりリクエストを打ち切りました"), "cancelled": True}
-
-    ttf: float | None = None
-    usage: dict[str, Any] = {}
-    text_parts: list[str] = []
-    fr: str | None = None      # finish_reason (stop=自然終了 / length=max_tokens 打ち切り)
-    # ストリーム停止の計測: 直前の content チャンク到着からの間隔を追い、
-    # 最長間隔 (gap_max) と STALL_S 以上の間隔の回数 (stalls) を記録する。
-    # 送信->最初のトークンは TTFT として別途記録されるため含めない。
-    last_piece_t: float | None = None
-    gap_max: float | None = None
-    stalls = 0
-    cancelled = False
-    with resp:
-        ctype = (resp.headers.get("Content-Type") or "").lower()
-        if not stream or "text/event-stream" not in ctype:
-            # 非ストリーム応答 (stream=true でも無視するサーバー向けフォールバック)
-            try:
-                body = json.loads(resp.read().decode("utf-8", "replace"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as e:
-                return _fail(f"応答を解析できません: {e}")
-            usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-            ch = (body.get("choices") or [{}])[0] if body.get("choices") else {}
-            msg = ch.get("message") if isinstance(ch.get("message"), dict) else {}
-            txt = ((msg.get("content") or ch.get("text") or "")
-                   + (msg.get("reasoning_content") or msg.get("reasoning") or ""))
-            est = est_tokens(txt)
-            out = usage.get("completion_tokens")
-            # TTFT は取れない (一括応答なので最初のトークン時刻が存在しない)。
-            # ttft=None のまま decode 速度を割らないよう、呼び出し側が除外する。
-            _finish_timer()
-            tf = _text_fields(txt, text_cap)
-            if live is not None:
-                # 非ストリームは「到着」が存在しないので、確定した全部を一度に加算する
-                # (経時グラフ上は完了の瞬間のバースになる — それが実態)
-                live["f"] += int(out) if out is not None else est
-                live.update(tf)
-            return {"ok": True, "secs": time.perf_counter() - t0, "ttft": None,
-                    "out_tokens": int(out) if out is not None else est,
-                    "in_tokens": usage.get("prompt_tokens"),
-                    "gap_max": None, "stalls": 0,
-                    "finish_reason": ch.get("finish_reason"),
-                    **tf,
-                    "estimated": "completion_tokens" not in usage or "prompt_tokens" not in usage}
-        # SSE を「改行までのデータ」単位で読む。
-        # - `for line in resp` (io のバッファ経由) はサーバーが接続を閉じるまで返らない
-        # - resp.readline() は読み込みの途中で blocking に入ると、残りの行がバッファに
-        #   あってもソケットに何か届くまで返らない (大きなストリームで中断できない)
-        # ため、HTTPResponse にラップされる前の生ソケットから読み、行は自前で分割する。
-        # shutdown (中断) で recv は即座に EOF を返し、届いている行は処理してから抜ける。
-        sock = resp.fp.raw._sock
-        # ヘッダ読み込み (begin) が最初の SSE イベントまで fp のバッファに
-        # 引き込んでいることがある (ヘッダと初トークンが同じ TCP セグメントで届く
-        # 高速サーバー)。生ソケットだけ読むとその分が失われるため先に吸い出す。
-        # peek はバッファが空なら 1 回だけ raw read する (timeout + shutdown で
-        # 中断可能)。失敗しても buf=b"" で従来どおり生ソケット読みへフォールバック。
-        buf = b""
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            snippet = ""
+            with contextlib.suppress(OSError):
+                snippet = e.read().decode("utf-8", "replace")[:200].replace("\n", " ")
+            return _fail(f"HTTP {e.code} {snippet}".strip())
+        except OSError as e:
+            return _fail(f"{type(e).__name__}: {e}")
         with contextlib.suppress(Exception):
-            peeked = resp.fp.peek()
-            if peeked:
-                buf = resp.fp.read(len(peeked))
+            abort_sock[0].close()
+            abort_sock[0] = resp.fp.raw._sock    # 以後の中断はこのソケットを shutdown する
+        # 監視スレッドが abort しても urlopen は例外にならない (接続確立後)。
+        # ここで止まっていたら、以降の読みは必ず失敗するので待たずに戻る。
+        if stop is not None and stop.is_set():
+            return {**_fail("中断によりリクエストを打ち切りました"), "cancelled": True}
+
+        ttf: float | None = None
+        usage: dict[str, Any] = {}
+        text_parts: list[str] = []
+        fr: str | None = None      # finish_reason (stop=自然終了 / length=max_tokens 打ち切り)
+        # ストリーム停止の計測: 直前の content チャンク到着からの間隔を追い、
+        # 最長間隔 (gap_max) と STALL_S 以上の間隔の回数 (stalls) を記録する。
+        # 送信->最初のトークンは TTFT として別途記録されるため含めない。
+        last_piece_t: float | None = None
+        gap_max: float | None = None
+        stalls = 0
         cancelled = False
-        done = False
-        while not done and not cancelled:
-            if _stopped():
-                cancelled = True
-                break
-            # バッファに完全な行が残っているなら (先読みで吸い出した分を含む)
-            # recv を待たずに処理する — 既に届いている初トークンを次のチャンク
-            # 到着まで寝かせない (TTFT / デコード出力の先頭を正確にする)。
-            if b"\n" not in buf:
+        with resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if not stream or "text/event-stream" not in ctype:
+                # 非ストリーム応答 (stream=true でも無視するサーバー向けフォールバック)
                 try:
-                    chunk = sock.recv(65536)
-                except OSError:
-                    # タイムアウト (request_timeout 経過) や shutdown による中断
-                    if _stopped():
-                        cancelled = True
+                    body = json.loads(resp.read().decode("utf-8", "replace"))
+                except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                    return _fail(f"応答を解析できません: {e}")
+                usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+                ch = (body.get("choices") or [{}])[0] if body.get("choices") else {}
+                msg = ch.get("message") if isinstance(ch.get("message"), dict) else {}
+                txt = ((msg.get("content") or ch.get("text") or "")
+                       + (msg.get("reasoning_content") or msg.get("reasoning") or ""))
+                est = est_tokens(txt)
+                out = usage.get("completion_tokens")
+                # TTFT は取れない (一括応答なので最初のトークン時刻が存在しない)。
+                # ttft=None のまま decode 速度を割らないよう、呼び出し側が除外する。
+                _finish_timer()
+                tf = _text_fields(txt, text_cap)
+                if live is not None:
+                    # 非ストリームは「到着」が存在しないので、確定した全部を一度に加算する
+                    # (経時グラフ上は完了の瞬間のバースになる — それが実態)
+                    live["f"] += int(out) if out is not None else est
+                    live.update(tf)
+                return {"ok": True, "secs": time.perf_counter() - t0, "ttft": None,
+                        "out_tokens": int(out) if out is not None else est,
+                        "in_tokens": usage.get("prompt_tokens"),
+                        "gap_max": None, "stalls": 0,
+                        "finish_reason": ch.get("finish_reason"),
+                        **tf,
+                        "estimated": "completion_tokens" not in usage or "prompt_tokens" not in usage}
+            # SSE を「改行までのデータ」単位で読む。
+            # - `for line in resp` (io のバッファ経由) はサーバーが接続を閉じるまで返らない
+            # - resp.readline() は読み込みの途中で blocking に入ると、残りの行がバッファに
+            #   あってもソケットに何か届くまで返らない (大きなストリームで中断できない)
+            # ため、HTTPResponse にラップされる前の生ソケットから読み、行は自前で分割する。
+            # HTTP/1.1 Transfer-Encoding: chunked は _ChunkedDecoder で増分デコードする。
+            sock = resp.fp.raw._sock
+            is_chunked = (bool(getattr(resp, "chunked", False))
+                          or "chunked" in (resp.headers.get("Transfer-Encoding") or "").lower())
+            decoder = _ChunkedDecoder() if is_chunked else None
+            # ヘッダ読み込み (begin) が最初の SSE イベントまで fp のバッファに
+            # 引き込んでいることがある (ヘッダと初トークンが同じ TCP セグメントで届く
+            # 高速サーバー)。生ソケットだけ読むとその分が失われるため先に吸い出す。
+            raw_init = b""
+            with contextlib.suppress(Exception):
+                peeked = resp.fp.peek()
+                if peeked:
+                    raw_init = resp.fp.read(len(peeked))
+            buf = decoder.feed(raw_init) if decoder is not None else raw_init
+            cancelled = False
+            done = False
+            while not done and not cancelled:
+                if _stopped():
+                    cancelled = True
+                    break
+                # バッファに完全な行が残っているなら (先読みで吸い出した分を含む)
+                # recv を待たずに処理する — 既に届いている初トークンを次のチャンク
+                # 到着まで寝かせない (TTFT / デコード出力の先頭を正確にする)。
+                if b"\n" not in buf:
+                    if decoder is not None and decoder.eof:
                         break
-                    raise
-                if not chunk:
-                    # EOF: サーバーが閉じた、または中断で shutdown した。中断なら
-                    # 「完了」ではなく cancelled として扱う (統計に完了扱いで入らないよう)
-                    cancelled = _stopped()
-                    break
-                buf += chunk
-            *lines, buf = buf.split(b"\n")
-            for raw in lines:
-                line = raw.strip()
-                if not line.startswith(b"data:"):
-                    continue
-                data = line[5:].strip()
-                if data == b"[DONE]":
-                    done = True
-                    break
-                try:
-                    evt = json.loads(data.decode("utf-8", "replace"))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    continue
-                if isinstance(evt.get("usage"), dict):
-                    usage = evt["usage"]
-                ch = (evt.get("choices") or [{}])[0] if evt.get("choices") else {}
-                if ch.get("finish_reason"):
-                    fr = str(ch["finish_reason"])   # 最後の non-null が確定値
-                delta = ch.get("delta") if isinstance(ch.get("delta"), dict) else None
-                if delta is not None:
-                    piece = (delta.get("content") or delta.get("reasoning_content")
-                             or delta.get("reasoning") or "")
-                else:
-                    piece = ch.get("text") if isinstance(ch.get("text"), str) else ""
-                if piece:
-                    t_now = time.perf_counter()
-                    if live is not None:
-                        if live.get("a") is None:
-                            live["a"] = t_now           # フェーズ: 最初のトークン (待ち→デコードの境界)
-                        live["d"] = t_now               # フェーズ: 最後のトークン
-                    if ttf is None:
-                        ttf = t_now - t0
+                    try:
+                        chunk = sock.recv(65536)
+                    except OSError as e:
+                        # タイムアウト (request_timeout 経過) や shutdown による中断
+                        if _stopped():
+                            cancelled = True
+                            break
+                        return _fail(f"{type(e).__name__}: {e}")
+                    if not chunk:
+                        # EOF: サーバーが閉じた、または中断で shutdown した。中断なら
+                        # 「完了」ではなく cancelled として扱う (統計に完了扱いで入らないよう)
+                        cancelled = _stopped()
+                        break
+                    buf += decoder.feed(chunk) if decoder is not None else chunk
+                    if b"\n" not in buf:
+                        continue
+                *lines, buf = buf.split(b"\n")
+                for raw in lines:
+                    line = raw.strip()
+                    if not line.startswith(b"data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == b"[DONE]":
+                        done = True
+                        break
+                    try:
+                        evt = json.loads(data.decode("utf-8", "replace"))
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        continue
+                    if isinstance(evt.get("usage"), dict):
+                        usage = evt["usage"]
+                    ch = (evt.get("choices") or [{}])[0] if evt.get("choices") else {}
+                    if ch.get("finish_reason"):
+                        fr = str(ch["finish_reason"])   # 最後の non-null が確定値
+                    delta = ch.get("delta") if isinstance(ch.get("delta"), dict) else None
+                    if delta is not None:
+                        piece = (delta.get("content") or delta.get("reasoning_content")
+                                 or delta.get("reasoning") or "")
                     else:
-                        gap = t_now - (last_piece_t if last_piece_t is not None else t_now)
-                        if gap_max is None or gap > gap_max:
-                            gap_max = gap
-                        if gap >= STALL_S:
-                            stalls += 1
-                            # 停止区間そのものをスロットへ積む (スイムレーンに赤で重畳し、
-                            # 比較バーの「停止」セグメントへ集計できるようにするため)。
-                            # 書き手はこのストリーム読み手 1 スレッドだけ。
-                            if live is not None:
-                                gl = live.get("gl")
-                                if gl is None:
-                                    gl = live["gl"] = []
-                                if len(gl) < 100:           # 1 リクエスト 100 区間上限
-                                    gl.append((last_piece_t, t_now))
-                                live["st"] = float(live.get("st") or 0.0) + gap
-                    last_piece_t = t_now
-                    text_parts.append(piece)
-                    if live is not None:
-                        live["f"] += est_tokens(piece)   # 到着した分をその場で数える
-    full = "".join(text_parts)
-    est = est_tokens(full)
-    out = usage.get("completion_tokens")
-    out = int(out) if out is not None else est
-    if not out and est:
-        out = est
-    _finish_timer()
-    tf = _text_fields(full, text_cap)
-    if live is not None:
-        # 読み手スレッドがスロットへ直接書く (tx/tx2/txn の単一書き手)。
-        # 中断 (cancelled) でもここは通る = 打ち切り時点までの生成テキストが残る。
-        live.update(tf)
-    res = {"ok": True, "secs": time.perf_counter() - t0, "ttft": ttf,
-           "out_tokens": out, "in_tokens": usage.get("prompt_tokens"),
-           "gap_max": round(gap_max, 4) if gap_max is not None else None,
-           "stalls": stalls,
-           "finish_reason": fr,
-           **tf,
-           "estimated": "completion_tokens" not in usage or "prompt_tokens" not in usage}
-    if cancelled:
-        # 中断で途中終了したリクエストは統計 (tok/s) に混ぜない
-        res["cancelled"] = True
-    return res
+                        piece = ch.get("text") if isinstance(ch.get("text"), str) else ""
+                    if piece:
+                        t_now = time.perf_counter()
+                        if live is not None:
+                            if live.get("a") is None:
+                                live["a"] = t_now           # フェーズ: 最初のトークン (待ち→デコードの境界)
+                            live["d"] = t_now               # フェーズ: 最後のトークン
+                        if ttf is None:
+                            ttf = t_now - t0
+                        else:
+                            gap = t_now - (last_piece_t if last_piece_t is not None else t_now)
+                            if gap_max is None or gap > gap_max:
+                                gap_max = gap
+                            if gap >= STALL_S:
+                                stalls += 1
+                                # 停止区間そのものをスロットへ積む (スイムレーンに赤で重畳し、
+                                # 比較バーの「停止」セグメントへ集計できるようにするため)。
+                                # 書き手はこのストリーム読み手 1 スレッドだけ。
+                                if live is not None:
+                                    gl = live.get("gl")
+                                    if gl is None:
+                                        gl = live["gl"] = []
+                                    if len(gl) < 100:           # 1 リクエスト 100 区間上限
+                                        gl.append((last_piece_t, t_now))
+                                    live["st"] = float(live.get("st") or 0.0) + gap
+                        last_piece_t = t_now
+                        text_parts.append(piece)
+                        if live is not None:
+                            live["f"] += est_tokens(piece)   # 到着した分をその場で数える
+        full = "".join(text_parts)
+        est = est_tokens(full)
+        out = usage.get("completion_tokens")
+        out = int(out) if out is not None else est
+        if not out and est:
+            out = est
+        tf = _text_fields(full, text_cap)
+        if live is not None:
+            # 読み手スレッドがスロットへ直接書く (tx/tx2/txn の単一書き手)。
+            # 中断 (cancelled) でもここは通る = 打ち切り時点までの生成テキストが残る。
+            live.update(tf)
+        res = {"ok": True, "secs": time.perf_counter() - t0, "ttft": ttf,
+               "out_tokens": out, "in_tokens": usage.get("prompt_tokens"),
+               "gap_max": round(gap_max, 4) if gap_max is not None else None,
+               "stalls": stalls,
+               "finish_reason": fr,
+               **tf,
+               "estimated": "completion_tokens" not in usage or "prompt_tokens" not in usage}
+        if cancelled:
+            # 中断で途中終了したリクエストは統計 (tok/s) に混ぜない
+            res["cancelled"] = True
+        return res
+    finally:
+        _finish_timer()
 
 
 # ------------------------------------------------------------------ stats
@@ -523,7 +531,61 @@ def _pct(vals: list[float], q: float) -> float:
     return vals[k]
 
 
-def _fetch_phase_pool(base: str) -> "list[dict[str, Any]] | None":
+class _ChunkedDecoder:
+    """HTTP/1.1 Transfer-Encoding: chunked の増分デコーダ (生ソケット SSE 読み取り用)。"""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self._rem: int | None = None    # None=サイズ行待ち / >=0=チャンク本文の残りバイト
+        self._trail = False             # チャンク末尾の \r\n 消費待ち
+        self.eof = False
+
+    def feed(self, data: bytes) -> bytes:
+        if self.eof or not data:
+            return b""
+        self._buf.extend(data)
+        out = bytearray()
+        while not self.eof:
+            if self._trail:
+                if len(self._buf) < 2:
+                    break
+                if self._buf[:2] == b"\r\n":
+                    del self._buf[:2]
+                elif self._buf[:1] == b"\n":
+                    del self._buf[:1]
+                self._trail = False
+            if self._rem is None:
+                nl = self._buf.find(b"\n")
+                if nl < 0:
+                    break
+                hdr = bytes(self._buf[:nl]).strip().split(b";", 1)[0].strip()
+                del self._buf[:nl + 1]
+                if not hdr:
+                    continue
+                try:
+                    size = int(hdr, 16)
+                except ValueError:
+                    # 非チャンクデータが紛れ込んだ場合は壊さずそのまま通す
+                    out.extend(hdr + b"\n")
+                    continue
+                if size == 0:
+                    self.eof = True
+                    break
+                self._rem = size
+            else:
+                if not self._buf:
+                    break
+                take = min(self._rem, len(self._buf))
+                out.extend(self._buf[:take])
+                del self._buf[:take]
+                self._rem -= take
+                if self._rem == 0:
+                    self._rem = None
+                    self._trail = True
+        return bytes(out)
+
+
+def _fetch_phase_pool(base: str, auth: dict[str, str] | None = None) -> "list[dict[str, Any]] | None":
     """サーバー側のリクエスト内訳 (到着時刻 / プレフィル秒 / サーバー側TTFT) を取りに行く。
 
     対応形式は strata 系の JSON /metrics ({"requests":[{time, prompt_ms,
@@ -531,7 +593,7 @@ def _fetch_phase_pool(base: str) -> "list[dict[str, Any]] | None":
     や 404) やタイムアウトは None = 「このサーバーは内訳を出さない」として扱う。
     ベンチの本体計測 (HTTP 200 の SSE) とは独立の補助情報なので、失敗しても何もしない。"""
     try:
-        req = urllib.request.Request(base.rstrip("/") + "/metrics")
+        req = urllib.request.Request(base.rstrip("/") + "/metrics", headers=auth or {})
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except Exception:  # noqa: BLE001 — 補助情報の取得失敗は常に「無し」に倒す
@@ -770,8 +832,9 @@ class BenchManager:
                 await asyncio.sleep(0.005)      # 数 ms 粒度で待つ (トークン間隔を歪めない)
                 continue
             if isinstance(r, BaseException):
+                was_stopped = stop.is_set() or (cancelled is not None and cancelled())
                 return {"ok": False, "error": f"{type(r).__name__}: {r}",
-                        "secs": 0.0, "cancelled": True}
+                        "secs": 0.0, "cancelled": was_stopped}
             return r
 
     async def _parallel(self, body_of, run: dict[str, Any], indexes, base: str, path: str,
@@ -1243,7 +1306,7 @@ class BenchManager:
         allsnaps = [_snap(sl) for sl in slots]
         pm_kind: str | None = None
         if stream:
-            pool = await asyncio.to_thread(_fetch_phase_pool, base)
+            pool = await asyncio.to_thread(_fetch_phase_pool, base, auth)
             if pool is not None:
                 pm_kind = "strata"
                 _attach_phase_metrics(allsnaps, slots, pool, t0_wall)

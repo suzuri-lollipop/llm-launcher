@@ -221,7 +221,15 @@ async function logout() {
 function stopTimers() {
   clearInterval(refreshTimer); clearInterval(logTimer);
   clearInterval(sysTimer); clearInterval(benchTimer);
-  refreshTimer = logTimer = sysTimer = benchTimer = null;
+  clearInterval(calTimer); clearInterval(insTimer); clearInterval(codingTimer);
+  refreshTimer = logTimer = sysTimer = benchTimer = calTimer = insTimer = codingTimer = null;
+  if (typeof clockInterval !== "undefined" && clockInterval) {
+    clearInterval(clockInterval); clockInterval = null;
+  }
+  if (S.homePar && S.homePar.timer) {
+    clearInterval(S.homePar.timer); S.homePar.timer = null;
+  }
+  if (typeof cbStreamClose === "function" && S.coding) cbStreamClose();
 }
 function onUnauthorized() {
   if (!AUTH.booted || !AUTH.user) return;      // boot 前の 401 は boot 側で処理する

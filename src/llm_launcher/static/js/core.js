@@ -493,6 +493,7 @@ function applyRoute() {
   let tab = raw ? r.tab : defaultTab();
   // 旧 #/coding はベンチマークタブの coding モードへ統合 (タブ統一)
   if (tab === "coding") {
+    if (!S.bench && typeof bmInit === "function") bmInit();
     if (S.bench) { S.bench.mode = "coding"; bmPersist(); }
     tab = "bench";
   }
