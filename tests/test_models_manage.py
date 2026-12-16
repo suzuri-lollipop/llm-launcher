@@ -135,11 +135,11 @@ def test_inventory_covers_all_storage_kinds(tmp_path):
     ent = next(s for s in bas_cat["supported"]
                if s["repo_id"] == "jesdga/Qwen3.8-Flash-Next-Basalt")
     assert ent["downloaded"] is True and ent["entry_id"] == bas["id"]
-    # 全 9 バックエンドが並ぶ
-    assert len(inv["backends"]) == 9
+    # 全 10 バックエンドが並ぶ (vLLM / SGLang / llama.cpp / FreeToken系 / Strata系 / Maya / Basalt / llm-server)
+    assert len(inv["backends"]) == 10
     assert {b["id"] for b in inv["backends"]} == {
         "vllm", "sglang", "llamacpp", "freetoken", "freetoken-fork",
-        "strata", "strata-fork", "maya", "basalt"}
+        "strata", "strata-fork", "maya", "basalt", "llm-server"}
 
 
 def test_inventory_used_by_and_running(tmp_path):

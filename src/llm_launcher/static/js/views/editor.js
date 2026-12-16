@@ -142,6 +142,9 @@ function hfPickerHtml(f) {
     const tag = m.source === "data" ? "[データ] " : "";
     if (bid === "basalt") {
       for (const g of (m.basalt || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name} (${fmtSize(g.size)})`});
+    } else if (bid === "llm-server") {
+      for (const g of (m.gguf || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""} (${fmtSize(g.size)})`});
+      for (const g of (m.basalt || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name} (${fmtSize(g.size)})`});
     } else if (bid === "llamacpp") {
       for (const g of (m.gguf || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""} (${fmtSize(g.size)})`});
       if (!(m.gguf || []).length && m.has_weights !== false)
@@ -159,7 +162,9 @@ function hfPickerHtml(f) {
       opts.push({v: m.snapshot, label: `${tag}${m.repo_id}${m.revision ? " · rev " + m.revision : ""}`});
     }
   }
-  const noneNote = bid === "basalt" ? " (.basalt pack 検出なし)" : (bid === "llamacpp" ? " (gguf検出なし)" : "");
+  const noneNote = bid === "basalt" ? " (.basalt pack 検出なし)"
+    : (bid === "llm-server" ? " (.gguf / .basalt 検出なし)"
+      : (bid === "llamacpp" ? " (gguf検出なし)" : ""));
   if (!opts.length) return `<div class="muted" style="font-size:11.5px;margin-top:4px">キャッシュ / データフォルダにモデルがありません${noneNote}</div>${dirNote}`;
   return `
     <select style="margin-top:5px" onchange="hfPick('${f.key}', this.value)">

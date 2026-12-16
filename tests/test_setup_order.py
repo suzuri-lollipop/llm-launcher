@@ -255,6 +255,10 @@ def test_wizard_basalt_recommends_ple_ram_and_skips_it_without_a_table():
     assert 'if (cfg.ple && !W.bsModel.pleGiB) delete cfg.ple;' in WIZARD_JS
     assert 'rec.ple = hw.ramGiB >= model.pleGiB + 64' in WIZARD_JS
     assert 'v: "ram"' in WIZARD_JS
+    # RAM に載る箱では SSD (direct) を選択肢から外す = ランチャー側の蓋
+    # (direct は 4 KiB ランダム読み 256 スレッドで 60 秒 stall の実測 2026-12-12)
+    assert "const pleRam = !!(W.hw && W.hw.ramGiB >= W.bsModel.pleGiB + 64);" in WIZARD_JS
+    assert 'opts: pleRam ? [["ram", "RAM に取り込む", "推奨"]] : CF_PLE_BS' in WIZARD_JS
     # FreeToken の disk/pinned/gpu (--ple-backend) とは別リスト (basalt は VRAM 常駐なし)
     assert 'const CF_PLE_BS = [["", "SSD から読む (エンジン既定)", "既定"]' in WIZARD_JS
 

@@ -404,6 +404,79 @@ def gen_maya(root: Path) -> dict[str, Any]:
     return _argparse_table(src)
 
 
+# ---------------------------------------------------------------- llm-server
+def gen_llm_server(root: Path) -> dict[str, Any]:
+    """llm-server (Rust + clap) の CLI は crates/server/src/main.rs の struct Args が全て。"""
+    src = (_repo(root, "llm-server") / "crates" / "server" / "src" / "main.rs").read_text()
+    m = re.search(r"struct\s+Args\s*\{(.*?)\n\}", src, re.S)
+    if not m:
+        return {}
+    body = m.group(1)
+    out: dict[str, Any] = {}
+    docs: list[str] = []
+    attr_buf: list[str] = []
+    in_attr = False
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("//") and not line.startswith("///"):
+            continue
+        if line.startswith("///"):
+            docs.append(line[3:].strip())
+            continue
+        if line.startswith("#[arg(") or in_attr:
+            attr_buf.append(line)
+            in_attr = not line.endswith(")]")
+            continue
+        fm = re.match(r"^(?:pub\s+)?(\w+)\s*:\s*([^,]+),?$", line)
+        if not fm:
+            docs.clear()
+            attr_buf.clear()
+            continue
+        name, raw_ty = fm.group(1), fm.group(2).strip()
+        attr = " ".join(attr_buf)
+        attr_buf.clear()
+        help_txt = " ".join(docs).strip()
+        docs.clear()
+        if "long" not in attr:
+            continue
+        lm = re.search(r'long\s*=\s*"([^"]+)"', attr)
+        flag = f"--{lm.group(1) if lm else name.replace('_', '-')}"
+        inner_ty = re.sub(r"^Option<\s*(.+?)\s*>$", r"\1", raw_ty).strip()
+        if inner_ty == "bool":
+            ftype = "bool"
+        elif inner_ty in ("i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"):
+            ftype = "int"
+        elif inner_ty in ("f32", "f64"):
+            ftype = "float"
+        else:
+            ftype = "str"
+        spec: dict[str, Any] = {"aliases": [], "type": ftype}
+        dvs = re.search(r'default_value\s*=\s*"([^"]*)"', attr)
+        dvt = re.search(r'default_value_t\s*=\s*([^,)]+)', attr)
+        if dvs:
+            spec["default"] = dvs.group(1)
+        elif dvt:
+            val = dvt.group(1).strip()
+            if ftype == "bool":
+                spec["default"] = val == "true"
+            elif ftype == "int":
+                try:
+                    spec["default"] = int(val)
+                except ValueError:
+                    spec["default"] = val
+            elif ftype == "float":
+                try:
+                    spec["default"] = float(val)
+                except ValueError:
+                    spec["default"] = val
+            else:
+                spec["default"] = val.strip('"')
+        if help_txt:
+            spec["help"] = help_txt[:200]
+        out[flag] = spec
+    return out
+
+
 def _literal(s: Any) -> Any:
     if s is None:
         return None
@@ -500,6 +573,12 @@ def build(root: Path, only: set[str] | None = None) -> dict[str, dict[str, Any]]
             tables["basalt"] = gen_basalt(root)
         else:
             print("basalt: module/basalt が未クローンのため skip", flush=True)
+    # llm-server (module/llm-server): submodule 取得済みなら crates/server/src/main.rs から生成
+    if need("llm-server"):
+        if (_repo(root, "llm-server") / "crates" / "server" / "src" / "main.rs").exists():
+            tables["llm-server"] = gen_llm_server(root)
+        else:
+            print("llm-server: module/llm-server が未クローンのため skip", flush=True)
     # フォーク (module/fork/<name>): clone 済みなら fork ソースから正表を生成。
     # ディレクトリ名は大小文字を無視して解決 (git clone 既定のリポジトリ名 Strata / FreeToken にも対応)。
     # 未 clone 時は skip し、backends.py の TABLE_FALLBACK で基底表が流用される。
