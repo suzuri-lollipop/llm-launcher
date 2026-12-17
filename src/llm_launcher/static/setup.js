@@ -92,17 +92,17 @@ const INS_STEPS = { clone: "リポジトリを取得", branch: "ブランチ切�
                     precheck: "インストール内容を確認", cmake: "エンジンを設定",
                     "cmake-build": "エンジンをビルド",
                     "cargo-build": "Rust / CUDA エンジンをビルド (cargo)",
-                    tools: "依存パッケージを導入 (純正セットアップ経由)",
+                    tools: "依存パッケージを導入 (公式セットアップ経由)",
                     model: "モデルを準備", verify: "動作確認" };
-const CAL_STEPS = { prepare: "調整の準備", auto: "最適構成を自動で探す", lookup: "キャッシュを引く",
+const CAL_STEPS = { prepare: "調整の準備", auto: "最適構成を自動で探す", lookup: "lookup 方式を計測",
                     sweep: "実際に測る", create: "プロファイルを更新", adjust: "調整を反映",
-                    calibrate: "実測調整", speed: "drafter 速度計測",
-                    "calibrate-lookup": "lookup sweep", "calibrate-multi": "multi 並行校正",
+                    calibrate: "キャリブレーション", speed: "drafter 速度計測",
+                    "calibrate-lookup": "lookup sweep", "calibrate-multi": "multi キャリブレーション",
                     "phase-mtp": "MTP 実測", "phase-dspark": "DSpark 実測",
                     "phase-lookup": "lookup 実測", tournament: "決勝",
                     restart: "サーバーを起動し直す" };
 const STEP_NAMES = { queued: "待機しています", running: "", done: "完了", failed: "失敗",
-                     cancelled: "中断しました", lost: "サーバー再起動で中断されました" };
+                     cancelled: "中断しました", lost: "中断 (launcher 再起動)" };
 const bytes = n => { n = n || 0;
   return n >= 2**30 ? (n / 2**30).toFixed(2) + " GiB"
        : n >= 2**20 ? (n / 2**20).toFixed(1) + " MB" : Math.round(n / 1024) + " KiB"; };
@@ -303,7 +303,7 @@ async function boot() {
       const cal = await api("/api/calibrations/" + W.activeCal);
       if (live(cal)) {
         W.kind = "cal"; W.job = cal;
-        setProgChrome(calKicker(), "この PC に調整しています…");
+        setProgChrome(calKicker(), "この PC 向けに調整しています…");
         renderProgress(); go("s-progress"); startPoll();
         return;
       }
@@ -463,23 +463,23 @@ function renderReview() {
   const doing = !sp.cloned ? `新しいバージョン ${refLabel(sp, W.ref || sp.ref) || "既定"} を取得`
     : (sp.current_ref && sp.current_ref !== W.ref && W.ref ? `バージョンを ${refLabel(sp, sp.current_ref)} → ${refLabel(sp, W.ref)} に変更` : "取得済みのまま進める");
   const rows = [
-    ["ソフト", `${esc(sp.name)} <span class="mono">${esc(sp.module_path)}</span>`],
+    ["ソフトウェア", `${esc(sp.name)} <span class="mono">${esc(sp.module_path)}</span>`],
     ["バージョン", W.ref ? esc(refLabel(sp, W.ref)) : "既定"],
     ["実行内容", sp.cargo
       ? "1. リポジトリを取得<br>2. Rust / CUDA エンジンをビルド (cargo)<br>3. バイナリ動作確認"
       : (`1. リポジトリを取得<br>2. 実行環境を作成<br>`
-        + (sp.tools_step ? `3. ${sp.tools_label || "依存パッケージを導入 (純正セットアップ経由)"}` : "3. 依存パッケージを導入")
+        + (sp.tools_step ? `3. ${sp.tools_label || "依存パッケージを導入 (公式セットアップ経由)"}` : "3. 依存パッケージを導入")
         + (sp.cmake ? "<br>4. ネイティブエンジンをビルド" : ""))],
     ["この後の予定", doing],
   ];
   if (sp.tools_step) rows.push(["エンジンビルド",
-    `② のモデル設定で家系別に実行 ${infoBtn("初回は 10〜30 分かかります。導入済みならスキップされます。")}`]);
+    `② のモデル設定で系統別に実行 ${infoBtn("初回は 10〜30 分かかります。導入済みならスキップされます。")}`]);
   $("#rv-rows").innerHTML = rows.map(([k, v]) =>
     `<div class="row-item"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
   $("#rv-preview").textContent = sp.cargo
     ? "git clone → cargo build --release -p server (--features cuda)"
     : (`git clone → .venv → `
-      + (sp.tools_step ? (sp.tools_label || "純正セットアップ経由で依存パッケージを導入")
+      + (sp.tools_step ? (sp.tools_label || "公式セットアップ経由で依存パッケージを導入")
          : (sp.requirements ? `${toolLabel(sp)} -r ${sp.requirements}` : `${toolLabel(sp)} -e ".[${sp.extras || "accel"}]"`))
       + (sp.cmake ? " → cmake configure + build" : ""));
   $("#rv-start").disabled = false;
@@ -570,10 +570,10 @@ async function pollTick() {
 }
 /* インストール完了後の追い書き — 長い案内は完了タイトルの ⓘ に畳む */
 const INSTALL_NOTES = {
-  strata: "家系・サイズ・コンテキスト長を選ぶと、Strata 本体のセットアップ手順がダウンロードと"
-    + "起動設定の作成までこの画面のまま走りきります。シェルの準備はありません。",
-  maya: "家系は GLM-5.3-Flash / GLM-5.3 (744B) / DeepSeek / MiniMax / Qwen / Hy4-Flash から選びます。"
-    + "Maya 本体のセットアップ手順がエンジンビルド・ダウンロード・起動設定の作成までこの画面のまま走りきります。シェルの準備はありません。",
+  strata: "系統・サイズ・コンテキスト長を選ぶと、Strata 本体のセットアップ手順により、ダウンロードと"
+    + "起動設定の作成までこの画面で最後まで実行します。ターミナルでの作業は不要です。",
+  maya: "系統は GLM-5.3-Flash / GLM-5.3 (744B) / DeepSeek / MiniMax / Qwen / Hy4-Flash から選びます。"
+    + "Maya 本体のセットアップ手順により、エンジンビルド・ダウンロード・起動設定の作成までこの画面で最後まで実行します。ターミナルでの作業は不要です。",
 };
 async function finishJob() {
   const r = W.job || {};
@@ -591,7 +591,7 @@ async function finishJob() {
         renderConfig(); go("s-config"); return;
       }
       renderProgress();
-      offerRetry("モデル選びやり直す");
+      offerRetry("モデル選びからやり直す");
       return;
     }
     if (r.status === "done") {
@@ -702,7 +702,7 @@ async function mdFetchRepoFiles(repo) {
       $("#md-gguf-mmproj").checked = showMm;
       if (showMm)
         $("#md-gguf-mmproj-row .lab").textContent = `mmproj も取得 (${d.mmproj[0].path} — 画像入力)`;
-      note.textContent = "GGUF リポジトリ: 選択した量子化だけ取得します (repo 全体は全量子化入りで巨大)。";
+      note.textContent = "GGUF リポジトリ: 選択した量子化だけ取得します (リポジトリ全体にはすべての量子化が含まれ、非常に大きいため)。";
     } else if (d.ok) {
       note.classList.add("hidden");                 // GGUF でない repo = 従来どおり全体
     } else {
@@ -727,14 +727,14 @@ const MD_LABELS = {
            "Hugging Face からモデルをダウンロードします。取得済みのモデルはグレー表示になり、「ダウンロード済みのモデルを使う」から選べます。"],
           ["ダウンロード済みのモデルを使う", "この PC にあるモデルを再取得なしで選びます",
            "HF キャッシュと各バックエンドのモデルフォルダから、この PC にあるモデルだけを表示します。"]],
-  strata: [["モデルをダウンロードする", "家系・サイズ・コンテキスト長を選びます",
-            "Strata 本体のセットアップ手順が走り、ダウンロードと起動設定の作成までこの画面で完了します。シェルの準備は不要です。中断しても続きから再開できます。"],
+  strata: [["モデルをダウンロードする", "系統・サイズ・コンテキスト長を選びます",
+            "Strata 本体のセットアップ手順により、ダウンロードと起動設定の作成までこの画面で完了します。ターミナルでの作業は不要です。中断しても続きから再開できます。"],
            ["ダウンロード済みのモデルを使う", "この PC に重みがあるモデルから選びます",
-            "再取得はありません。コンテキスト長は稼働設定で選びます。起動設定が無い場合は、純正セットアップが設定だけ作成します。"]],
-  maya: [["モデルをダウンロードする", "家系・サイズ・コンテキスト長を選びます",
-          "Maya 本体のセットアップ手順が走り、エンジンビルド・ダウンロード・起動設定の作成までこの画面で完了します。シェルの準備は不要です。中断しても続きから再開できます。"],
+            "再取得はありません。コンテキスト長は稼働設定で選びます。起動設定が無い場合は、公式セットアップが設定だけ作成します。"]],
+  maya: [["モデルをダウンロードする", "系統・サイズ・コンテキスト長を選びます",
+          "Maya 本体のセットアップ手順により、エンジンビルド・ダウンロード・起動設定の作成までこの画面で完了します。ターミナルでの作業は不要です。中断しても続きから再開できます。"],
          ["ダウンロード済みのモデルを使う", "この PC に重みがあるモデルから選びます",
-          "再取得はありません。コンテキスト長は稼働設定で選びます。起動設定が無い場合は、純正セットアップが設定だけ作成します。"]],
+          "再取得はありません。コンテキスト長は稼働設定で選びます。起動設定が無い場合は、公式セットアップが設定だけ作成します。"]],
 };
 const mdTableBackend = () => W.backend === "maya" || W.backend === "strata";
 function setMdModeLabels(backend) {
@@ -871,9 +871,9 @@ function mdStHint() {
   if (d.about) info.push(d.about);
   const h = d.have || {};
   if (h.files && h.found >= h.files) {
-    info.push("重みはこの PC にあります。純正セットアップが検証してダウンロードを素通りし、起動設定の作成だけ走るので速いです");
+    info.push("重みはこの PC にあります。公式セットアップが重みファイルを検証してダウンロードを省略し、起動設定の作成だけを行うため短時間で終わります");
   } else if (h.found) {
-    info.push(`重みが部分的です — ${h.found}/${h.files}。足りない分は受信します`);
+    info.push(`重みが一部のみ存在します (${h.found}/${h.files})。不足分をダウンロードします`);
   } else if (d.download_gb) {
     info.push(`ダウンロード ${isMaya ? Math.round(d.download_gb) : d.download_gb} GB`);
   }
@@ -882,7 +882,7 @@ function mdStHint() {
     if (d.published === false) info.push("この量子化はまだ公開されていません。公開まで選べません");
     if (d.fits === false) warn.push(d.fit_error || "この PC の VRAM では起動できません (より小さいサイズを選んでください)");
     if (d.gated) {
-      warn.push("ゲートリポジトリです。Hugging Face のトークンが必要です");
+      warn.push("アクセス制限付き (gated) リポジトリです。Hugging Face のトークンが必要です");
       info.push("トークンは HF_TOKEN 環境変数か hf auth login で設定できます");
     }
     if (st.available && fam.engine_ready === false)
@@ -890,29 +890,29 @@ function mdStHint() {
     if (st.available && W.mdStFam === "ik2")
       info.push("Inkling 2 Mini は実験的プレビュー (NVIDIA: Linux / Windows。Linux は 2 枚まで) です。ドラフターはセットアップで取得し、エンジンが初回起動時に 1 回だけ計測 (~1 分・最初の回答の前) して使うか決めます。⑤ の調整は計測記録を消して再計測を促します。コンテキストは 1M まで (VRAM に収まらないキャッシュは KV streaming で RAM に置きます)");
     else if (st.available && W.mdStFam === "hy4")
-      info.push("MTP ブロック / DFly2 drafter の速度計測 (どちらが速いかの A/B) はセットアップでは行わず、⑤ の調整に集約します。ファイル自体は VRAM に収まるなら download されます。スキップすると drafter なしで起動します");
+      info.push("MTP ブロック / DFly2 drafter の速度計測 (どちらが速いかの A/B) はセットアップでは行わず、⑤ の調整に集約します。ファイル自体は VRAM に収まる場合はダウンロードされます。スキップすると drafter なしで起動します");
     else if (st.available && W.mdStFam !== "glm")
       info.push("DSpark / MTP drafter の速度計測はセットアップでは行わず、⑤ の調整に集約します。スキップすると drafter なしで起動します");
     if (st.available && W.mdStFam === "minimax")
-      info.push("MiniMax は純正仕様どおり、短い prefill 計測だけセットアップに含まれます。数分・エンジン起動 1 回です");
+      info.push("MiniMax は公式仕様どおり、短い prefill 計測だけセットアップに含まれます。数分・エンジン起動 1 回です");
     if (W.mdStFam === "hy4" && (d.streamed_contexts || []).includes(Number(W.mdStCtx)))
-      info.push("このコンテキストは KV streaming で動かします: attention キャッシュの古い行は RAM に置き (純正 hy4_fit の計算)、VRAM には最新分だけを残します。回答は同じで、長文の読み書きが数%遅くなります");
+      info.push("このコンテキストは KV streaming で動かします: attention キャッシュの古い行は RAM に置き (公式 hy4_fit の計算)、VRAM には最新分だけを残します。回答は同じで、長文の読み書きが数%遅くなります");
     if (W.mdStFam === "ik2" && d.layout === "offload")
-      info.push("この VRAM では offload パスで動きます: よく使うエキスパートを VRAM に置き、残りは RAM にピン留めして必要時に取得/計算します (純正 ik2_fit の計算)。全エキスパートが VRAM に収まるより遅くなります");
+      info.push("この VRAM では offload パスで動きます: よく使うエキスパートを VRAM に置き、残りは RAM にピン留めして必要時に取得/計算します (公式 ik2_fit の計算)。全エキスパートが VRAM に収まるより遅くなります");
     if (W.mdStFam === "ik2" && d.kv_streamed)
-      info.push("このコンテキストは KV streaming で動かします: キャッシュの一部を RAM に置き、トークンごとにバス越しに読みます (純正 ik2_fit の計算)。回答は同じで、深い会話ほど遅くなります");
+      info.push("このコンテキストは KV streaming で動かします: キャッシュの一部を RAM に置き、トークンごとにバス越しに読みます (公式 ik2_fit の計算)。回答は同じで、深い会話ほど遅くなります");
     if (d.experimental)
-      warn.push("実験的プレビューです: 一部の GPU (Linux・単一 GPU) でのみ動作確認されています。動かない場合は upstream へ報告してください");
+      warn.push("実験的プレビューです: 一部の GPU (Linux・単一 GPU) でのみ動作確認されています。動かない場合は上流 (開発元) へ報告してください");
     if (d.g53)
       info.push("GLM-5.3 (744B) はテキスト専用です (画像入力なし)。KV キャッシュはエンジン固有の形式で、コンテキスト一覧はこの PC の VRAM に収まる分だけを表示します");
   } else if (d.ram_gb) {
     info.push(`RAM ${d.ram_gb} GB 推奨`);
   }
   if (!isMaya && W.mdStFam === "inkling-2-mini") {
-    info.push("大きいコンテキストはグローバル KV キャッシュを RAM に退避して動かします (Host KV Offload・エンジン 0.1.66+)。RAM 容量が導線です (エンジンは足りない分を自動で退避 / 縮小)。KV は並列数に比例するので、③ で並列数を上げるときはコンテキストと RAM に注意してください");
-    info.push("複数 GPU は CUDA 2〜4 枚の expert parallel / layer-split に対応します (0.2.20+。純正がカードの組み合わせから方式を選びます)");
+    info.push("大きいコンテキストはグローバル KV キャッシュを RAM に退避して動かします (Host KV Offload・エンジン 0.1.66+)。RAM 容量が上限になります (エンジンは足りない分を自動で退避 / 縮小)。KV は並列数に比例するので、③ で並列数を上げるときはコンテキストと RAM に注意してください");
+    info.push("複数 GPU は CUDA 2〜4 枚の expert parallel / layer-split に対応します (0.2.20+。公式セットアップがカードの組み合わせから方式を選びます)");
     if (d.drafter_off_reason)
-      warn.push("GGUF ビルド: エンジン 0.1.66 の upstream バグ (DSpark テンソル名不一致) のため drafter なしで起動します (デコードは遅くなります)。DSpark を使う場合はネイティブ SQ ビルド (SQ-20 / SQ-15 / SQ-10) を選んでください");
+      warn.push("GGUF ビルド: エンジン 0.1.66 の上流のバグ (DSpark テンソル名不一致) のため drafter なしで起動します (デコードは遅くなります)。DSpark を使う場合はネイティブ SQ ビルド (SQ-20 / SQ-15 / SQ-10) を選んでください");
   }
   if (pc.disk_free_gb) info.push(`モデル保存先 ${pc.data_dir || (isMaya ? "Maya-data" : "Strata-data")} の空き ${pc.disk_free_gb} GB`);
   /* 純正の対話と同じ立場: 推奨より大きいコンテキストは「注記して従う」。
@@ -1120,11 +1120,11 @@ async function renderModelTable(backend) {
   mdForceLocal();
   setMdModeLabels(backend);
   $("#md-vision-t2").textContent = backend === "maya"
-    ? "この PC に合う読み方を Maya が自動で選びます"
-    : "この PC に合う読み方を Strata が自動で選びます";
+    ? "この PC に合う画像の処理方式を Maya が自動で選びます"
+    : "この PC に合う画像の処理方式を Strata が自動で選びます";
   setInfo("#md-vision-info", backend === "maya"
-    ? "ON のままなら Maya がこの PC に合う読み方を選びます。エンジン内蔵か別エンコーダかは自動で決まります。オフにすると画像リクエストは使えません"
-    : "ON のままなら Strata がこの PC に合う読み方を選びます。VRAM に応じて GPU/CPU エンコーダを使い分けます。オフにすると画像リクエストは使えません");
+    ? "ON のままなら Maya がこの PC に合う画像の処理方式を選びます。エンジン内蔵か別エンコーダかは自動で決まります。オフにすると画像リクエストは使えません"
+    : "ON のままなら Strata がこの PC に合う画像の処理方式を選びます。VRAM に応じて GPU/CPU エンコーダを使い分けます。オフにすると画像リクエストは使えません");
   // 再入時は表も設定済み一覧も最新の取り直し (サーバー側に 60s キャッシュ)
   if (backend === "maya") W.mdMaya = null; else W.mdStrata = null;
   const st = await (backend === "maya" ? loadMaya() : loadStrata());
@@ -1169,11 +1169,11 @@ async function renderModelTable(backend) {
   $("#md-err").classList.add("hidden");
   $("#md-sub").textContent = profileFlow()
     ? "この PC にダウンロード済みのモデルから選んでください。"
-    : "家系・サイズ・コンテキスト長を選んでください。";
+    : "系統・サイズ・コンテキスト長を選んでください。";
   setInfo("#md-info", profileFlow()
-    ? "重み検証済みのモデルから選びます。コンテキスト長は次の稼働設定で選びます。起動設定が無い場合は純正セットアップが設定だけ作成します。再ダウンロードはありません。"
+    ? "重み検証済みのモデルから選びます。コンテキスト長は次の稼働設定で選びます。起動設定が無い場合は公式セットアップが設定だけ作成します。再ダウンロードはありません。"
     : (isMaya
-      ? "家系は GLM-5.3-Flash / GLM-5.3 (744B) / DeepSeek / MiniMax / Qwen / Hy4-Flash から選びます。Maya 本体のセットアップ手順がこのまま走り、エンジンビルド・ダウンロード・起動設定の作成まで完了します。ダウンロード済みのモデルは「ダウンロード済みのモデルを使う」から再取得なしで選べます。"
+      ? "系統は GLM-5.3-Flash / GLM-5.3 (744B) / DeepSeek / MiniMax / Qwen / Hy4-Flash から選びます。Maya 本体のセットアップ手順がこのまま走り、エンジンビルド・ダウンロード・起動設定の作成まで完了します。ダウンロード済みのモデルは「ダウンロード済みのモデルを使う」から再取得なしで選べます。"
       : "Strata 本体のセットアップ手順がこのまま走り、ダウンロードから起動設定の作成まで完了します。ダウンロード済みのモデルは「ダウンロード済みのモデルを使う」から再取得なしで選べます。"));
   mdSync();
 }
@@ -1336,7 +1336,7 @@ function renderDownload() {
   $("#dl-sub").textContent = r.repo_id || "";
   const pct = pr.file_total ? Math.min(100, 100 * done / pr.file_total) : 0;
   $("#dl-bar").style.width = pct.toFixed(1) + "%";
-  let note = `受信 ${bytes(done)}${pr.file_total ? ` / 全体 ${bytes(pr.file_total)}` : ""}`;
+  let note = `ダウンロード済み ${bytes(done)}${pr.file_total ? ` / 全体 ${bytes(pr.file_total)}` : ""}`;
   if (running && W.ema != null && W.ema > 0) {
     note += ` · ${bytes(W.ema)}/s`;
     if (pr.file_total > done && W.ema > 4096) {
@@ -1350,7 +1350,7 @@ function renderDownload() {
   /* 停滞検知: 3分以上バイトが増えていない場合は正直に警告する */
   const err = $("#dl-err");
   if (running && W.growT && t - W.growT > 180) {
-    err.textContent = "3分以上バイトが増えていません。接続が停滞している可能性があります。"
+    err.textContent = "3 分以上ダウンロードが進んでいません。接続が停滞している可能性があります。"
       + "「中断」してからもう一度ダウンロードすると、続きから再開できます。";
     err.classList.remove("hidden");
   } else if (!bad) err.classList.add("hidden");
@@ -1382,7 +1382,7 @@ $("#dl-cancel").addEventListener("click", async () => {
   if (!W.job || W.cancelAt) return;
   const id = dlCancelId();
   if (!id) { alert("中断できるダウンロードが見つかりません。画面を更新してください。"); return; }
-  if (!confirm("ダウンロードを中断しますか?\n転送プロセスを停止し、途中ファイルを掃除する確認に進みます。")) return;
+  if (!confirm("ダウンロードを中断しますか？\n転送プロセスを停止し、途中のファイルを削除するかどうかの確認に進みます。")) return;
   try {
     await api(`/api/installs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
     W.job.id = id;                    // 次以降のポーリング / 強制停止で同じ ID を使う
@@ -1393,7 +1393,7 @@ $("#dl-force").addEventListener("click", async () => {
   if (!W.job) return;
   const id = dlCancelId();
   if (!id) { alert("中断できるダウンロードが見つかりません。画面を更新してください。"); return; }
-  if (!confirm("それでも停止しません。強制停止を実行しますか?\n転送中のデータは途中で止まります。破損ファイルは次の掃除画面で削除できます。")) return;
+  if (!confirm("ダウンロードが停止しません。強制停止しますか？\n転送中のデータは途中で止まります。破損ファイルは次の削除画面で削除できます。")) return;
   $("#dl-force").disabled = true;
   $("#dl-force").textContent = "強制停止中…";
   try { await api(`/api/installs/${encodeURIComponent(id)}/cancel?force=true`, { method: "POST" }); }
@@ -1415,8 +1415,8 @@ async function renderCleanup() {
   $("#cl-none").classList.add("hidden");
   $("#cl-del").disabled = false; $("#cl-del").textContent = "削除する";
   $("#cl-keep").disabled = false; $("#cl-keep").textContent = "残す";
-  $("#cl-sub").textContent = "中断で受信途中のデータが保存先に残っています。"
-    + "次に同じモデルを取り直すなら削除しておくと、容量を無駄に使いません。";
+  $("#cl-sub").textContent = "中断でダウンロード途中のデータが保存先に残っています。"
+    + "同じモデルを再ダウンロードする場合は、削除しておくとディスク容量を節約できます。";
   const delBtn = $("#cl-del");
   delBtn.onclick = clDelete;
   $("#cl-keep").onclick = () => { renderModel(); go("s-model"); };
@@ -1764,8 +1764,8 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
   const parFit = parPool.filter(p => (shared ? 1 : p) * slot <= budget);
   let parV = parFit.length ? parFit[parFit.length - 1] : 1;
   let parWhy = shared
-    ? `${budgetTxt}。KVは全員で共有 — 並列数を増やしても総量は増えない (1〜64 から選べます)`
-    : `${budgetTxt} ÷ 1スロット約${slot.toFixed(1)}GB — ${CF_TOK(ctxN)} × ${sel.kv || "bf16"}`;
+    ? `${budgetTxt}。KV はすべてのリクエストで共有します — 並列数を増やしても総量は増えません (1〜64 から選べます)`
+    : `${budgetTxt} ÷ 1 スロット約 ${slot.toFixed(1)} GB — ${CF_TOK(ctxN)} × ${sel.kv || "bf16"}`;
   if (shared) parV = vram >= 16 ? 4 : vram >= 8 ? 2 : 1;
   if (!shared && slot > budget) parWhy += " — 1スロットでも収まらない見込み";
   if (parV > ramCap) { parV = ramCap; parWhy += ` / RAM ${Math.round(hw.ramGiB)}GB 上限`; }
@@ -1783,7 +1783,7 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
       ? { v: "fp8", why: `${vramTxt} はタイト + fp8 対応 GPU → メモリ半減` }
       : tight && ccMin >= 7.5
         ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減 — int8` }
-        : { v: "auto", why: `${vramTxt} に余裕 → エンジンにまかせる` };
+        : { v: "auto", why: `${vramTxt} に余裕 → エンジンに任せる` };
   else if (backend === "strata" || backend === "maya")
     rec.kv = tight ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減` }
            : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先` };
@@ -1840,7 +1840,7 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
     if (Number(engine.recContext) > 0) {
       const fit = ctxOpts.filter(c => c <= Number(engine.recContext));
       rec.ctx = { v: String(fit.length ? fit[fit.length - 1] : ctxOpts[0]),
-                  why: `${nm} 純正の公式による推奨 ${CF_TOK(engine.recContext)} — この PC の VRAM/RAM 基準` };
+                  why: `${nm} 公式の計算による推奨 ${CF_TOK(engine.recContext)} — この PC の VRAM/RAM 基準` };
     }
   }
   return rec;
@@ -1944,7 +1944,7 @@ function cfSyncHints() {
         const par = cfParNow();
         const per = el.selectedOptions[0] && el.selectedOptions[0].dataset.raw === "1"
           ? Math.round(n / par) : n;
-        line = `1人あたり ${CF_TOK(per)} × ${par}並列 = KV合計 ${CF_TOK(per * par)}`;
+        line = `1 ユーザーあたり ${CF_TOK(per)} × ${par} 並列 = KV 合計 ${CF_TOK(per * par)}`;
       }
     }
     const r = recs[id];
@@ -1967,68 +1967,68 @@ function cfSyncHints() {
    バックエンド追加時は実在するフラグの項目だけを入れる (順序は定義側に依存しない)。 */
 const RUNCFG = {
   "freetoken-fork": { regen: true, model: true,
-    ctx: { key: "num_tokens", label: "一人当たりのコンテキスト長", short: "1人あたり", perUser: true,
-           hint: "長いほどVRAMを消費します。調整はこの長さ前提のKVキャッシュで行います。モデルの学習長を超える選択ではYaRN (rope scaling) を自動設定します", opts: CF_CTX, cur: CF_TOK },
+    ctx: { key: "num_tokens", label: "1 ユーザーあたりのコンテキスト長", short: "1 ユーザーあたり", perUser: true,
+           hint: "長いほど VRAM を消費します。調整はこの長さ前提の KV キャッシュで行います。モデルの学習長を超える選択では YaRN (rope scaling) を自動設定します", opts: CF_CTX, cur: CF_TOK },
     out: { key: "max_output_tokens", label: "最大出力トークン", short: "出力",
-           hint: "1回の応答で生成する上限。コード生成向けに32Kを推奨。大きくすると1リクエストあたりのKV予約が増えます",
+           hint: "1 回の応答で生成する上限。コード生成向けに 32K を推奨。大きくすると 1 リクエストあたりの KV 予約が増えます",
            opts: CF_OUT, cur: CF_TOK },
-    kv: { key: "kv_cache_dtype", label: "KVキャッシュ形式",
-          hint: "会話履歴の格納精度です。fp8とint8はメモリ半減でTPも可。fp8/headはTP1+bf16専用です",
+    kv: { key: "kv_cache_dtype", label: "KV キャッシュ形式",
+          hint: "会話履歴の格納精度です。fp8 と int8 はメモリ半減で TP も可。fp8/head は TP1+bf16 専用です",
           opts: CF_KV_FT, cur: v => v },
     moe: { key: "moe_strategy", label: "エキスパート配置", short: "エキスパート",
-           hint: "MoEモデルのエキスパートの置き場所です。offload=RAMにピン留めし、よく使う分をVRAMキャッシュに置いて必要時に取得/計算 (VRAM節約) / VRAM常駐=全エキスパートをVRAMに読み込み (最速・十分なVRAMが必要) / auto=エンジンが判定 (離散GPU→offload、統合メモリGB10→VRAM常駐)。MoEモデルでのみ効果があります",
+           hint: "MoE モデルのエキスパートの置き場所です。offload = RAM にピン留めし、よく使う分を VRAM キャッシュに置いて必要時に取得/計算 (VRAM 節約) / VRAM 常駐 = 全エキスパートを VRAM に読み込み (最速・十分な VRAM が必要) / auto = エンジンが判定 (離散 GPU → offload、統合メモリ GB10 → VRAM 常駐)。MoE モデルでのみ効果があります",
            opts: CF_MOE_FT, cur: v => v },
-    ple: { key: "ple_backend", label: "PLE配置", short: "PLE",
-           hint: "PLE n-gramテーブルの置き場所です (PLE搭載モデルのみ — Qwen3.8-Flash-Next 約48GiB / Qwen4-35B-A3B 約19GiB)。disk=必要時にチェックポイントから読む (既定・RAM/VRAM節約) / RAM=ピン留めRAMに一括ロード (取得が速い) / VRAM=VRAMに常駐 (最速・GPU1枚あたり約48GiBのVRAMを消費)。PLE非搭載モデルでは無視されます",
+    ple: { key: "ple_backend", label: "PLE 配置", short: "PLE",
+           hint: "PLE n-gram テーブルの置き場所です (PLE 搭載モデルのみ — Qwen3.8-Flash-Next 約 48 GiB / Qwen4-35B-A3B 約 19 GiB)。disk = 必要時にチェックポイントから読む (既定・RAM/VRAM 節約) / RAM = ピン留め RAM に一括ロード (取得が速い) / VRAM = VRAM に常駐 (最速・GPU 1 枚あたり約 48 GiB の VRAM を消費)。PLE 非搭載モデルでは無視されます",
            opts: CF_PLE_FT, cur: v => v },
-    kern: { key: "ggml_backend", label: "GGMLカーネル", short: "カーネル", envKey: "FREETOKEN_GGML_BACKEND",
-            hint: "GGUF量子化重みの計算カーネルです (Inkling-2-Mini 向け)。CUDA=既定・高速 (デコードCUDA graph有効) / Vulkan=非NVIDIA GPU向け等。NVIDIAではデコードCUDA graphが無効になりCUDAより低速です (エンジンが memory_ratio を0.8に自動調整)。env FREETOKEN_GGML_BACKEND に書き込みます",
+    kern: { key: "ggml_backend", label: "GGML カーネル", short: "カーネル", envKey: "FREETOKEN_GGML_BACKEND",
+            hint: "GGUF 量子化重みの計算カーネルです (Inkling-2-Mini 向け)。CUDA = 既定・高速 (デコード CUDA graph 有効) / Vulkan = 非 NVIDIA GPU 向け等。NVIDIA ではデコード CUDA graph が無効になり CUDA より低速です (エンジンが memory_ratio を 0.8 に自動調整)。env FREETOKEN_GGML_BACKEND に書き込みます",
             opts: [["cuda", "CUDA", "既定"], ["vulkan", "Vulkan", ""]], cur: v => v },
-    tp: { key: "tp_size", label: "GPU分割数", short: "GPU分割",
-          hint: "モデルを何枚のGPUに分割するか。VRAMが足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
-    par: { key: "max_running_requests", label: "並列推論数",
+    tp: { key: "tp_size", label: "GPU 分割数", short: "GPU 分割",
+          hint: "モデルを何枚の GPU に分割するか。VRAM が足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
+    par: { key: "max_running_requests", label: "並列数 (同時リクエスト数)",
            hint: "同時に処理するリクエスト数。調整はこの本数で実測します", opts: CF_PAR, cur: CF_NUM } },
   /* freetoken (upstream) も fork と同じ導線 (稼働設定 → 接続設定 → 調整) に揃える。
      欠落していると ③④ が丸ごとスキップされ、プロファイルも作られない。
      ctx/tp/par は upstream にも実在 (--num-tokens / --tp-size / --max-running-requests)。
      kv は upstream に --kv-cache-dtype が無いため聞かない。 */
   "freetoken": { regen: true, model: true,
-    ctx: { key: "num_tokens", label: "一人当たりのコンテキスト長", short: "1人あたり", perUser: true,
-           hint: "長いほどVRAMを消費します。調整はこの長さ前提のKVキャッシュで行います", opts: CF_CTX, cur: CF_TOK },
+    ctx: { key: "num_tokens", label: "1 ユーザーあたりのコンテキスト長", short: "1 ユーザーあたり", perUser: true,
+           hint: "長いほど VRAM を消費します。調整はこの長さ前提の KV キャッシュで行います", opts: CF_CTX, cur: CF_TOK },
     out: { key: "max_output_tokens", label: "最大出力トークン", short: "出力",
-           hint: "1回の応答で生成する上限。コード生成向けに32Kを推奨。大きくすると1リクエストあたりのKV予約が増えます",
+           hint: "1 回の応答で生成する上限。コード生成向けに 32K を推奨。大きくすると 1 リクエストあたりの KV 予約が増えます",
            opts: CF_OUT, cur: CF_TOK },
-    tp: { key: "tp_size", label: "GPU分割数", short: "GPU分割",
-          hint: "モデルを何枚のGPUに分割するか。VRAMが足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
-    par: { key: "max_running_requests", label: "並列推論数",
+    tp: { key: "tp_size", label: "GPU 分割数", short: "GPU 分割",
+          hint: "モデルを何枚の GPU に分割するか。VRAM が足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
+    par: { key: "max_running_requests", label: "並列数 (同時リクエスト数)",
            hint: "同時に処理するリクエスト数。調整はこの本数で実測します", opts: CF_PAR, cur: CF_NUM } },
   "sglang": { regen: false,
     ctx: { key: "context_length", label: "コンテキスト長",
-           hint: "長いほどVRAMを消費します", opts: CF_CTX, cur: CF_TOK },
-    kv: { key: "kv_cache_dtype", label: "KVキャッシュ形式",
-          hint: "fp8はメモリ半減、bf16は品質優先", opts: CF_KV, cur: v => v },
-    tp: { key: "tp_size", label: "GPU分割数", short: "GPU分割",
-          hint: "モデルを何枚のGPUに分割するか。VRAMが足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
-    par: { key: "max_running_requests", label: "並列推論数",
+           hint: "長いほど VRAM を消費します", opts: CF_CTX, cur: CF_TOK },
+    kv: { key: "kv_cache_dtype", label: "KV キャッシュ形式",
+          hint: "fp8 はメモリ半減、bf16 は品質優先", opts: CF_KV, cur: v => v },
+    tp: { key: "tp_size", label: "GPU 分割数", short: "GPU 分割",
+          hint: "モデルを何枚の GPU に分割するか。VRAM が足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
+    par: { key: "max_running_requests", label: "並列数 (同時リクエスト数)",
            hint: "同時に処理するリクエスト数", opts: CF_PAR, cur: CF_NUM } },
   "vllm": { regen: false,
     ctx: { key: "max_model_len", label: "コンテキスト長",
-           hint: "長いほどVRAMを消費します", opts: CF_CTX, cur: CF_TOK },
-    kv: { key: "kv_cache_dtype", label: "KVキャッシュ形式",
-          hint: "fp8はメモリ半減、bf16は品質優先", opts: CF_KV, cur: v => v },
-    tp: { key: "tensor_parallel_size", label: "GPU分割数", short: "GPU分割",
-          hint: "モデルを何枚のGPUに分割するか。VRAMが足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
-    par: { key: "max_num_seqs", label: "並列推論数",
+           hint: "長いほど VRAM を消費します", opts: CF_CTX, cur: CF_TOK },
+    kv: { key: "kv_cache_dtype", label: "KV キャッシュ形式",
+          hint: "fp8 はメモリ半減、bf16 は品質優先", opts: CF_KV, cur: v => v },
+    tp: { key: "tensor_parallel_size", label: "GPU 分割数", short: "GPU 分割",
+          hint: "モデルを何枚の GPU に分割するか。VRAM が足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
+    par: { key: "max_num_seqs", label: "並列数 (同時リクエスト数)",
            hint: "同時に処理するリクエスト数", opts: CF_PAR, cur: CF_NUM } },
   /* strata: values.config は ② のモデル構成 (純正 setup.py) が作った strata-<model>.json。
      コンテキスト長 / KV 形式は config の args に入るが、FreeToken 基準と同じ質問を
      ③ で出し、保存時に config-args で書き戻す (並列数だけは serve CLI のフラグ)。 */
   "strata": { regen: "config-args", model: "config",
     ctx: { key: "max_context", flag: "--max-context", config: true, label: "コンテキスト長",
-           hint: "長いほどVRAMを消費します。調整はこの長さ前提のKVキャッシュで行います",
+           hint: "長いほど VRAM を消費します。調整はこの長さ前提の KV キャッシュで行います",
            opts: CF_CTX, cur: CF_TOK },
-    kv: { key: "kv", flag: "--kv", config: true, label: "KVキャッシュ形式",
-          hint: "会話履歴の格納精度です。int8はメモリ半減、fp16は品質優先",
+    kv: { key: "kv", flag: "--kv", config: true, label: "KV キャッシュ形式",
+          hint: "会話履歴の格納精度です。int8 はメモリ半減、fp16 は品質優先",
           opts: [["int8", "int8", ""], ["fp16", "fp16", ""],
                  ["q4_0", "q4_0", ""], ["k8v4", "k8v4", ""]], cur: v => v },
     /* 純正 setup.sh が聞く「複数枚使うか」を FreeToken 基準の GPU 分割 (tp) 位置で聞く。
@@ -2037,9 +2037,9 @@ const RUNCFG = {
     /* key は gpu_split (--gpu フィールドの key "gpu" と衝突させない。CLI の --gpu は
        単一カード専用で "0,1" を送ると起動が壊れる。config が正なので値は記録のみ) */
     tp: { key: "gpu_split", flag: "gpu", config: true, label: "GPU の使い方", short: "GPU",
-          hint: "2枚以上なら layer split でモデルを分け、約2倍のエキスパートを保持できます。まかせる = エンジン推奨の構成",
+          hint: "2 枚以上なら layer split でモデルを分け、約 2 倍のエキスパートを保持できます。任せる = エンジン推奨の構成",
           opts: [], cur: v => v },
-    par: { key: "parallel", label: "並列推論数",
+    par: { key: "parallel", label: "並列数 (同時リクエスト数)",
            hint: "同時に処理するリクエスト数。調整はこの本数で実測します", opts: CF_PAR, cur: CF_NUM } },
   /* maya: strata 系。コンテキスト / KV / TP は maya-<model>.json の args、並列数は maya.py CLI。
      質問は家系別に出し分ける (renderConfig が config-args の family / kv_ok / tp_ok を見て
@@ -2047,14 +2047,14 @@ const RUNCFG = {
      GLM / Qwen / MiniMax GGUF = ctx + kv + GPU / DeepSeek / MiniMax EXL3 = ctx + tp */
   "maya": { regen: "config-args", model: "config",
     ctx: { key: "max_context", flag: "--max-context", config: true, label: "コンテキスト長",
-           hint: "長いほどVRAMを消費します。調整はこの長さ前提のKVキャッシュで行います",
+           hint: "長いほど VRAM を消費します。調整はこの長さ前提の KV キャッシュで行います",
            opts: CF_CTX, cur: CF_TOK },
-    kv: { key: "kv", flag: "--kv", config: true, label: "KVキャッシュ形式",
-          hint: "会話履歴の格納精度です。int8はメモリ半減、fp16は品質優先",
+    kv: { key: "kv", flag: "--kv", config: true, label: "KV キャッシュ形式",
+          hint: "会話履歴の格納精度です。int8 はメモリ半減、fp16 は品質優先",
           opts: [["int8", "int8", ""], ["fp16", "fp16", ""]], cur: v => v },
-    tp: { key: "tp", flag: "--tp", config: true, label: "GPU分割数", short: "GPU分割",
-          hint: "モデルを何枚のGPUに分割するか。VRAMが足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
-    par: { key: "parallel", label: "並列推論数",
+    tp: { key: "tp", flag: "--tp", config: true, label: "GPU 分割数", short: "GPU 分割",
+          hint: "モデルを何枚の GPU に分割するか。VRAM が足りない場合は増やします", opts: CF_TP, cur: CF_NUM },
+    par: { key: "parallel", label: "並列数 (同時リクエスト数)",
            hint: "同時に処理するリクエスト数。調整はこの本数で実測します", opts: CF_PAR, cur: CF_NUM } },
   /* basalt: コンテキスト / KV / 並列は設定 JSON が正。保存で自動再生成する。
      調整 (キャリブレーション) は無いので s-cal は自動でスキップされる。
@@ -2063,23 +2063,23 @@ const RUNCFG = {
      FreeToken 基準の GPU 分割質問と同じ位置で gpu を聞く */
   "basalt": { regen: "config-json", model: "model",
     ctx: { key: "max_context", label: "コンテキスト長",
-           hint: "プロンプト+生成で 1 スロットが使う長さです。並列 (max-running) はこの長さを分割しません — KV はプールから各スロットへ必要量だけ配られます",
+           hint: "プロンプト+生成で 1 スロットが使う長さです。並列 (max-running) はこの長さを分割しません — KV はプールから各スロットへ必要量だけ割り当てられます",
            opts: [["8192", "8K", "既定"], ["32768", "32K", ""],
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
-    kv: { key: "kv", label: "KVキャッシュ形式",
-          hint: "fp16=品質優先 / int8=VRAM半減 / q4_0・k8v4=さらに圧縮。このモデルが受け付ける形式だけ出します (他家系の形式はエンジンが起動を拒否)",
+    kv: { key: "kv", label: "KV キャッシュ形式",
+          hint: "fp16 = 品質優先 / int8 = VRAM 半減 / q4_0・k8v4 = さらに圧縮。このモデルが受け付ける形式だけ出します (他系統の形式はエンジンが起動を拒否します)",
           opts: [["fp16", "fp16", "既定"], ["int8", "int8", ""],
                  ["q4_0", "q4_0", ""], ["k8v4", "k8v4", ""]], cur: v => v },
     tp: { key: "gpu", label: "GPU の使い方", short: "GPU", gpusFrom: "system",
-          hint: "番号はそのカードだけを使います。先頭がメインです。2 枚以上を指すときは gpu-mode (複数 GPU の共有方式) が必須です (auto は v0.7.0 で拒否される)",
+          hint: "番号はそのカードだけを使います。先頭がメインです。2 枚以上を指定するときは gpu-mode (複数 GPU の共有方式) が必須です (v0.7.0 では auto を指定すると起動できません)",
           opts: [], cur: v => v,
           gpuMode: { key: "gpu_mode", label: "複数 GPU の共有方式",
-                     hint: "2 枚以上の GPU を使うときの共有方式です。peer=メインが全層を実行+他カードが補助 / split=層を分割。tensor は現行モデル未実装 (Qwen4 は peer≤4 / split≤8)",
+                     hint: "2 枚以上の GPU を使うときの共有方式です。peer = メインが全層を実行 + 他カードが補助 / split = 層を分割。tensor は現行モデル未実装 (Qwen4 は peer≤4 / split≤8)",
                      opts: [["peer", "peer — メイン+補助", ""], ["split", "split — 層を分割", ""]] },
           },
-    par: { key: "max_running", label: "並列スロット数 (1-64)",
-           hint: "同時実行リクエスト数の上限です。1〜64 から選びます (超過は到着順に待機)。KV は全員で共有プールから配られる — 増やしても総 KV は増えません",
+    par: { key: "max_running", label: "並列数 (1-64)",
+           hint: "同時実行リクエスト数の上限です。1〜64 から選びます (超過は到着順に待機)。KV は共有プールから割り当てられます — 並列数を増やしても総 KV は増えません",
            opts: CF_PAR64, cur: CF_NUM },
     /* basalt の PLE 配置 (--ple-io)。家系で搭載が違う (Hy4-flash 約59GiB /
        Qwen3.8-Flash-Next 約48GiB / Qwen4-35B 約19GiB) ので、② の選択から
@@ -2095,15 +2095,15 @@ const RUNCFG = {
      コンテキスト長 (--context-len)、最大同時系列数 (--max-seqs)、KV 精度 (--kv) を設定する。 */
   "llm-server": { regen: false, model: "model",
     ctx: { key: "context_len", label: "最大コンテキスト長",
-           hint: "1 リクエストの最大コンテキスト長です (8K〜1M)。KV は GPU0 上で常駐エキスパートティアと VRAM を共有します (Hy4 は SWA リング KV + int8 圧縮で 262K でも約 2.2GiB)",
+           hint: "1 リクエストの最大コンテキスト長です (8K〜1M)。KV は GPU0 上で常駐エキスパートティアと VRAM を共有します (Hy4 は SWA リング KV + int8 圧縮で 262K でも約 2.2 GiB)",
            opts: [["8192", "8K", "既定"], ["32768", "32K", ""],
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
-    kv:  { key: "kv", label: "KVキャッシュ形式",
-           hint: "KV キャッシュの格納精度です。int8 (grouped-64 対称量子化) で 262K コンテキストも約 2.2GiB に圧縮し、GPU エキスパート常駐枠を最大化します",
-           opts: [["auto", "auto", "既定 (FP16)"], ["int8", "int8", "省VRAM"],
+    kv:  { key: "kv", label: "KV キャッシュ形式",
+           hint: "KV キャッシュの格納精度です。int8 (grouped-64 対称量子化) で 262K コンテキストも約 2.2 GiB に圧縮し、GPU エキスパート常駐枠を最大化します",
+           opts: [["auto", "auto", "既定 (FP16)"], ["int8", "int8", "省 VRAM"],
                   ["f16", "f16", ""], ["f32", "f32", "検証用"]], cur: v => v || "auto" },
-    par: { key: "max_seqs", label: "最大同時リクエスト数",
+    par: { key: "max_seqs", label: "並列数 (同時リクエスト数)",
            hint: "継続的バッチングで同時に処理するリクエスト数の上限です (Hy4-flash は 4〜8 目安)",
            opts: [["1", "1", ""], ["2", "2", ""], ["4", "4", ""],
                   ["8", "8", ""], ["16", "16", ""], ["32", "32", ""]], cur: CF_NUM } },
@@ -2227,8 +2227,8 @@ async function renderConfig() {
                hint: W.cfgArgs.tp_auto
                  ? "使うカードを選びます。選んだ全カードで Tensor Parallel を構成します (--tp N。エキスパートが VRAM に収まらない分は CPU レーンで計算)。layer split (--tp auto) は Blackwell + PCIe 環境で GPU 間コピーがデータを壊すため使いません"
                  : (W.cfgArgs.tp_ok
-                   ? "使うカードを選びます。Tensor Parallel は枚数から自動で決まります。純正と同じく最大 2 です。調整が実測で詰めます"
-                   : "2枚以上なら layer split でモデルを分け、より多くのエキスパートを VRAM/RAM に保持できます"),
+                   ? "使うカードを選びます。Tensor Parallel は枚数から自動で決まります。公式仕様と同じく最大 2 です。最終的な値はキャリブレーションで実測して決めます"
+                   : "2 枚以上なら layer split でモデルを分け、より多くのエキスパートを VRAM/RAM に保持できます"),
                opts: [], cur: v => v, tpFromGpus: W.cfgArgs.tp_ok === true,
                tpAuto: W.cfgArgs.tp_auto === true };
     if (W.cfgArgs.family === "ik2")
@@ -2272,7 +2272,7 @@ async function renderConfig() {
   // 選択肢は検出カードから組み立てる (単一カード / 全カード layer split / まかせる)
   if (cfg.tp && cfg.tp.flag === "gpu") {
     const cards = W.cfgArgs.gpus || [];
-    const opts = [["auto", "まかせる", ""]];
+    const opts = [["auto", "任せる", ""]];
     cards.forEach(i => opts.push([String(i), `GPU ${i} のみ`, ""]));
     if (cards.length >= 2 && W.cfgArgs.gpu_multi !== false
         && !(W.cfgArgs.gpu_max && cards.length > W.cfgArgs.gpu_max))
@@ -2380,7 +2380,7 @@ async function renderConfig() {
       cfg.kvBase = kvOk;
       cfg.kv = { ...cfg.kv,
         hint: `このモデル (${W.bsModel.family}) が受け付ける KV 形式: ${kvOk.join(" / ")} — `
-            + "fp16=品質優先 / 圧縮形式=VRAM節約。他家系の形式はエンジンが起動を拒否します",
+            + "fp16 = 品質優先 / 圧縮形式 = VRAM 節約。他系統の形式はエンジンが起動を拒否します",
         opts: kvOk.map((x, i) => [x, x, i === 0 ? "既定" : ""]) };
     }
     if (cfg.ctx) {
@@ -2405,7 +2405,7 @@ async function renderConfig() {
                  gpuMode: { ...cfg.tp.gpuMode, opts: gopts,
                    hint: "2 枚以上の GPU を使うときの共有方式です (1 枚では使いません — エンジンが拒否)。"
                        + "peer=メインが全層を実行+他カードが補助 / split=層を分割。"
-                       + `このモデル (${W.bsModel.family || "家系不明"}) の受け入れ: ${gopts.map(o => o[0]).join(" / ")}` } };
+                       + `このモデル (${W.bsModel.family || "系統不明"}) の受け入れ: ${gopts.map(o => o[0]).join(" / ")}` } };
     }
   }
   /* 実際に描画する質問セットを記録する: 保存 (cf-go) / 推奨タグ / 補足は
@@ -2414,8 +2414,8 @@ async function renderConfig() {
   W.cfgRendered = cfg;
   /* 検出環境の要約は ⓘ の根拠として見せる。GPU が読めない環境では「推奨なし」を正直に出す */
   const hwLine = W.hw
-    ? `この PC: ${hwSummary(W.hw)}\n推奨はこのスペックと選択中の並列数からの上限目安です。VRAM は LLM 専用前提です。調整が実測します`
-    : "GPU を検出できませんでした。環境ベースの推奨は表示しません。環境に合わせて選んでください。調整で実測できます";
+    ? `この PC: ${hwSummary(W.hw)}\n推奨はこのスペックと選択中の並列数からの上限目安です。VRAM は LLM 専用前提です。最終的な値はキャリブレーションで実測して決めます`
+    : "GPU を検出できませんでした。環境ベースの推奨は表示しません。環境に合わせて選んでください。キャリブレーションで実測できます";
   setInfo("#cf-info", "キャリブレーションはこの設定で計測します。後からダッシュボードでも変更できます。\n" + hwLine);
   $("#cf-sub").innerHTML = (W.cfgProfNew ? "新しい起動プロファイル <b>" : "プロファイル <b>")
     + esc(p.name) + "</b> に保存します。"
@@ -2771,8 +2771,8 @@ $("#nt-go").addEventListener("click", async () => {
   const chosen = [];
   if (host) { vals.host = host; if (on) on.host = true; chosen.push("host " + host); }
   if (port) { vals.port = port; if (on) on.port = true; chosen.push("port " + port); }
-  if (key) { vals.api_key = key; if (on) on.api_key = true; chosen.push("APIキー設定済"); }
-  if (!key && !String((p.values || {}).api_key || "").trim()) chosen.push("APIキーなし — 認証なし");
+  if (key) { vals.api_key = key; if (on) on.api_key = true; chosen.push("API キー: 設定済み"); }
+  if (!key && !String((p.values || {}).api_key || "").trim()) chosen.push("API キーなし (認証なし)");
   const body = { name: p.name, backend: p.backend, values: vals, on,
     extra_args: p.extra_args || "", env: p.env || {}, cwd: p.cwd || "", command: p.command || "",
     custom_only: !!p.custom_only, note: p.note || "", simple_visible: !!p.simple_visible };
@@ -3008,7 +3008,7 @@ async function bindDownloadResult(r) {
     await refreshProf(p);
     W.summary.push({ ok: true, t: "モデルをプロファイルに紐付けました" + (mp ? " — " + mp.split("/").pop() : "") });
     if (gg.many)
-      W.summary.push({ ok: true, t: "GGUF が複数あります — 先頭のファイルを設定しました。プロファイル編集の HF ピッカーで選択し直せます" });
+      W.summary.push({ ok: true, t: "GGUF が複数あります — 先頭のファイルを設定しました。プロファイル編集のモデル選択欄で選択し直せます" });
   } catch (e) {
     W.summary.push({ ok: false, t: "モデルの紐付けに失敗しました: " + e.message + " — プロファイル編集から設定できます" });
   }
@@ -3067,17 +3067,17 @@ async function renderCal() {
     if (W.backend === "llm-server")
       caInfo += "\nllm-server: この GPU の SM 数・VRAM 常駐状態に合わせて CUDA カーネル分割や投機デコードの環境変数 (LK_*) を実測比較し、プロファイルの env に自動設定します。";
     if (calIsFt() && ftIsInkling((W.calPick || {}).values, (W.calPick || {}).name))
-      caInfo += "\nInkling-2-Mini: MTP ヘッドは無いため、single は DSpark (公式 drafter) vs none の自動選定になります (DSpark は TP1 専用)。multi は並行 / MoE ノブを校正します。";
+      caInfo += "\nInkling-2-Mini: MTP ヘッドは無いため、single は DSpark (公式 drafter) vs none の自動選定になります (DSpark は TP1 専用)。multi は並列実行・MoE 関連の設定をキャリブレーションします。";
     if (calIsFt() && ftIsErnie((W.calPick || {}).values, (W.calPick || {}).name))
-      caInfo += "\nERNIE 5.5: 投機デコードは非対応です (同梱 DSpark ヘッドは未 served — 起動時に拒否されます)。single は none / lookup のみの自動選定になります。multi は並行 / MoE ノブを校正します。";
+      caInfo += "\nERNIE 5.5: 投機デコードは非対応です (同梱の DSpark ヘッドは提供されていません — 起動時に拒否されます)。single は none / lookup のみの自動選定になります。multi は並列実行・MoE 関連の設定をキャリブレーションします。";
     setInfo("#ca-info", caInfo);
     /* FreeToken 系: 校正対象 (single / multi) の説明 — ダッシュボードの
        「キャリブレーション」タブと同じ問いをウィザードでも出す (2026-11-17 報告:
        セットアップの調整にシングル / マルチの問いが無かった) */
     if (calIsFt()) setInfo("#ca-mode-info",
       "single: MTP / lookup を単一ストリームで実測 (自動選定) し、勝者の --speculative と env を起動構成へ書き戻します。\n"
-      + "multi: none / mixed / piped / piped+short-first をプロファイルの全並列数 (decode / 短時間差到着の 2 プローブ) で実測し、合算 tok/s が最も高い腕を選びます (stall は悪化ガード)。勝者の並行ノブ一式 (不要なら明示的 0) を起動構成へ書き戻します。\n"
-      + "校正対象はダッシュボードの「キャリブレーション」から実行するときにも選べます。");
+      + "multi: none / mixed / piped / piped+short-first の 4 候補をプロファイルの全並列数 (decode / 短時間差到着の 2 プローブ) で実測し、合算 tok/s が最も高い構成を選びます (stall が悪化する構成は除外)。選ばれた並列関連の設定一式 (不要な項目は 0) を起動構成へ書き戻します。\n"
+      + "キャリブレーションの対象はダッシュボードの「キャリブレーション」から実行するときにも選べます。");
     if (!canCal) $("#ca-sub").textContent = "調整はキャリブレーション権限のあるアカウントで実行できます。ダッシュボードの「キャリブレーション」から後で実行できます。";
     else if (calRunning) $("#ca-sub").textContent = "別のキャリブレーションが実行中です。完了後に開始できます。";
     else if (W.busyInstall) $("#ca-sub").textContent = "セットアップジョブが実行中です。完了後に調整を開始できます。";
@@ -3119,10 +3119,10 @@ function syncCalTime() {
   const ik = ftIsInkling((W.calPick || {}).values, (W.calPick || {}).name);
   const er = ftIsErnie((W.calPick || {}).values, (W.calPick || {}).name);
   $("#ca-time").textContent = multi
-    ? "multi は目安 15〜25 分かかります (4 腕 × エンジン再起動)"
-    : "FreeToken は目安 3〜4 時間かかります (全部測りの 1 発)";
+    ? "multi は目安 15〜25 分かかります (4 候補 × エンジン再起動)"
+    : "FreeToken は目安 3〜4 時間かかります (全項目を一括で計測)";
   $("#ca-mode-hint").textContent = multi
-    ? "none / mixed / piped / piped+short-first を全並列数の 2 プローブで実測し、合算 tok/s 優先で選定 (stall は悪化ガード) して勝者の並行ノブ一式を書き戻します"
+    ? "none / mixed / piped / piped+short-first を全並列数の 2 プローブで実測し、合算 tok/s 優先で選定 (stall が悪化する構成は除外) して選ばれた並列関連の設定一式を書き戻します"
     : er ? "ERNIE 5.5 は投機デコード非対応 — none / lookup から自動選定し、勝者の env を書き戻します (投機フラグは立てません)"
     : ik ? "none / DSpark (Inkling-2-Mini 公式 drafter) から自動選定し、勝者の --speculative-algorithm と env を書き戻します"
     : "none / MTP / lookup から自動選定し、勝者の --speculative と env を書き戻します";
@@ -3159,7 +3159,7 @@ $("#ca-go").addEventListener("click", async () => {
     if (calIsFt()) body.mode = $("#ca-mode").value;
     const job = await api("/api/calibrations", { method: "POST", body });
     W.kind = "cal"; W.job = job; W.logCursor = 0; W.logText = "";
-    setProgChrome(calKicker(), "この PC に調整しています…");
+    setProgChrome(calKicker(), "この PC 向けに調整しています…");
     $("#pg-next").classList.add("hidden");
     renderProgress(); go("s-progress"); startPoll();
   } catch (e) {

@@ -950,7 +950,7 @@ class CalibrationManager:
 
         base = await cell("baseline", {})
         if not base.get("ok"):
-            raise CalibrateError(f"基準 (現在の設定) のエンジンが起動 / 計測できませんでしたが: "
+            raise CalibrateError(f"基準 (現在の設定) のエンジンが起動または計測できませんでした: "
                                  f"{base.get('error', '')}")
         best_score = float(base["score"])
         best_latency = base.get("latency", "")

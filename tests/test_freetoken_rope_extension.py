@@ -243,4 +243,4 @@ def test_export_endpoint_bakes_yarn_into_launch_json(tmp_path: Path, monkeypatch
 
 
 def test_wizard_ctx_hint_mentions_auto_yarn():
-    assert "モデルの学習長を超える選択ではYaRN (rope scaling) を自動設定します" in SETUP_JS
+    assert "モデルの学習長を超える選択では YaRN (rope scaling) を自動設定します" in SETUP_JS

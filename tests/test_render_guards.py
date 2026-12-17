@@ -81,11 +81,12 @@ def test_setHtml_contract():
     b = body("setHtml")
     # (a) 変更なし → 何もしない (キャッシュ比較が最初)
     assert "if (_htmlCache.get(el) === html) return false;" in b
-    # (b) 操作中 / 未保存編集 → 後回し。初回 (箱が空) は後回しにしない
-    hold = re.search(r"if \(el\.childElementCount && \(uiScrolling\(\) \|\| uiBusyIn\(el\) \|\| formDirty\(el\)\)\) \{", b)
+    # (b) 未保存編集は常に後回し、操作中 / スクロールは非ユーザー意図のとき後回し。初回 (箱が空) は後回しにしない
+    hold = re.search(r"if \(el\.childElementCount && \(formDirty\(el\) \|\| \(!_userIntent && \(uiScrolling\(\) \|\| uiBusyIn\(el\)\)\)\)\) \{", b)
     assert hold, b
     assert "deferRender(key, redo" in b
-    # (c) 差し替えは snap → write → restore → stamp → cache の順
+    # (c) 差し替えは snap → write (preserveFocus 経由) → restore → stamp → cache の順
+    assert "preserveFocus(el, () => { el.innerHTML = html; });" in b
     assert b.index("logScrollSnap(el)") < b.index("el.innerHTML = html;")
     assert b.index("el.innerHTML = html;") < b.index("logScrollBack(el, _ls)")
     assert b.index("logScrollBack(el, _ls)") < b.index("stampForm(el)")
@@ -115,7 +116,7 @@ def test_saved_forms_accept_current_values():
     assert 'stampForm($("#oom-card"))' in body("saveOom")
     assert "stampForm(card)" in body("saveBackend")
     assert "formReset(card)" in body("resetBackend")
-    assert 'formReset($("#home-par-daily"))' in body("parDailyResetTime")
+    assert 'stampForm($("#home-par-daily"))' in body("parDailyResetTime")
 
 
 def test_patchChips_only_toggles_class_when_lineup_unchanged():
@@ -331,13 +332,15 @@ def test_patchRows_contract():
     b = body("patchRows")
     assert "if (_htmlCache.get(el) === html) return false;" in b
     # スクロール慣性だけ全体ホールド。操作 / 未保存編集は「行だけ」ホールドし、
-    # 他の行の更新は続ける (1 行の選択で一覧全体が凍結する事故の修正)
-    assert "if (el.childElementCount && uiScrolling())" in b
-    assert "if (uiBusyIn(o) || formDirty(o)) { held = true; return; }" in b
+    # 他の行の更新は続ける (未保存編集はユーザー意図の描画でも保護する)
+    assert "if (!_userIntent && el.childElementCount && uiScrolling())" in b
+    assert "if (formDirty(o) || (!_userIntent && uiBusyIn(o))) { held = true; return; }" in b
+    assert "if (el.childElementCount && (formDirty(el) || (!_userIntent && uiBusyIn(el))))" in b
     assert "if (held) {" in b
     # 行の比較はライブ DOM ではなく前回書いた HTML (in-place patch を差分と数えない)
     assert "if (_htmlCache.get(o) === nh) return;" in b
-    assert "o.replaceWith(n);" in b
+    assert "preserveFocus(el, () => { o.replaceWith(n); });" in b
+    assert "preserveFocus(el, () => { el.innerHTML = html; });" in b
     # 差し替えた行のログ位置 / 開閉は復元
     assert b.index("logScrollSnap(o)") < b.index("o.replaceWith(n);")
     assert "logScrollBack(el, snap);" in b
@@ -362,7 +365,7 @@ def test_lists_carry_row_keys():
 
 
 def test_running_and_history_use_patchRows():
-    assert 'patchRows(list, live.map(sessionCard).join(""), "run-list", () => renderRunning())' in body("renderRunning")
+    assert 'patchRows(list, live.map(sessionCard).join(""), "run-list", () => { S._ssSig = ""; renderRunning(); })' in body("renderRunning")
     assert 'patchRows(list, shown.map(histRow).join("")' in body("renderHistory")
 
 
@@ -554,3 +557,103 @@ def test_job_histories_split_head_and_rows():
         assert f'"{headkey}"' in b, fn
         assert 'el.innerHTML = `<div data-head></div><div data-rows></div>`;' in b or \
                'el.innerHTML = `<div data-head></div><div data-cmp></div><div data-rows></div>`;' in b, fn
+
+
+# ---------------------------------------------------------------- ボタン応答性 / ガード層修正 (Phase 2)
+
+def test_deferred_redo_clears_outer_signature():
+    """patchRows / setHtml が後回しにしたとき、redo が外側キャッシュを空にして再描画を空振りさせない。"""
+    assert '() => { S._ssSig = ""; renderRunning(); }' in body("renderRunning")
+    assert '() => { S._hsSig = ""; renderHistory(); }' in body("renderHistory")
+    assert 'S.bench._bh = ""; renderBenchHistory();' in body("renderBenchHistory")
+    assert 'S.cal._ch = ""; renderCalHistory(' in body("renderCalHistory")
+    assert 'S.ins._ih = ""; renderInsHistory(' in body("renderInsHistory")
+    assert 'S.coding._hist = ""; renderCodingHistory();' in body("renderCodingHistory")
+
+
+def test_deferRender_is_last_wins():
+    """deferRender は同じキーの後着クロージャで上書きし、タイマー発火時に最新を呼ぶ。"""
+    b = body("deferRender")
+    assert "_deferFns[key] = fn;" in b
+    assert b.index("_deferFns[key] = fn;") < b.index("if (_deferTimers[key]) return;")
+    assert "const fn = _deferFns[key];" in b
+
+
+def test_userRender_and_preserveFocus_contract():
+    """ユーザー操作由来の描画は userRender 経由で uiBusyIn を越え、preserveFocus でフォーカスを復元する。"""
+    u = body("userRender")
+    assert "_userIntent++" in u and "_userIntent--" in u
+    pf = body("preserveFocus")
+    assert "document.activeElement" in pf and "next.focus(" in pf and "setSelectionRange" in pf
+    assert "userRender(" in body("renderAll")
+    assert "preserveFocus(" in body("setHtml")
+    assert "preserveFocus(" in body("patchRows")
+
+
+def test_startProfile_updates_state_and_awaits_refresh():
+    """起動成功直後にセッションをローカルへ追加し、refresh(false) 完了後に稼働中タブへ移る。"""
+    b = body("startProfile")
+    assert "S.state.sessions.unshift(s)" in b
+    assert "await refresh(false);" in b
+    assert b.index("await refresh(false);") < b.index('switchTab("running")')
+
+
+def test_refresh_has_sequence_guard():
+    """refresh() に世代番号を付け、古いポーリング応答で最新状態を巻き戻さない。"""
+    b = body("refresh")
+    assert "const seq = ++_rSeq;" in b
+    assert "if (seq < _rApplied) return;" in b
+    assert "_rApplied = seq;" in b
+
+
+def test_detect_dedupe_and_stale_while_revalidate(tmp_path, monkeypatch):
+    """detect() は同時呼び出しを 1 本にまとめ、期限切れキャッシュは即時返却 + 裏で更新する。"""
+    import asyncio
+    import time
+    from llm_launcher import app as app_mod
+
+    (tmp_path / "module").mkdir()
+    app = app_mod.create_app(tmp_path)
+    calls = 0
+
+    class _FakeProc:
+        returncode = 0
+
+        async def wait(self):
+            await asyncio.sleep(0.03)
+            return 0
+
+        def kill(self):
+            pass
+
+    async def _fake_exec(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+
+    async def _scenario():
+        # 初回同時 3 並列: 1 本に重複排除される
+        r1, r2, r3 = await asyncio.gather(
+            app.state.detect("vllm"),
+            app.state.detect("vllm"),
+            app.state.detect("vllm"),
+        )
+        assert r1 == r2 == r3
+        after_first = calls
+        assert after_first >= 1
+
+        # 期限切れ状態にする → 呼び出しは待たずに古い値を返し、裏で 1 回だけ更新
+        app.state._detect_cache["vllm"] = (
+            time.monotonic() - app_mod.DETECT_TTL - 10,
+            {**r1, "detail": "stale-marker"},
+        )
+        stale_res = await app.state.detect("vllm")
+        assert stale_res["detail"] == "stale-marker"
+        # 裏の更新タスクが完了するのを待つと新鮮な結果に入れ替わる
+        await asyncio.sleep(0.1)
+        fresh = await app.state.detect("vllm")
+        assert fresh["detail"] != "stale-marker"
+
+    asyncio.run(_scenario())

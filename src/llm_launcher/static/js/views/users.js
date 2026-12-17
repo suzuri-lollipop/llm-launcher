@@ -5,10 +5,10 @@
 VIEWS.users = `
   <section id="view-users" class="view hidden">
     <h2 class="view-title">ユーザー管理 <span class="muted">ログインアカウントと API キー (管理者のみ)</span></h2>
-    <div id="um-note" class="card hidden" style="margin-bottom:12px;border-color:#f0c674;background:#fef7e0"></div>
+    <div id="um-note" class="card notice warn hidden" style="margin-bottom:12px"></div>
     <div class="grid c2" id="role-cards" style="margin-bottom:14px"></div>
     <div class="row" style="margin-bottom:10px">
-      <span class="muted">ロール: <b>管理者</b> = 全機能 / <b>メンテナー</b> = 起動・停止 + 上の「開示する機能」で選んだ範囲 / <b>ユーザー</b> = 簡易画面 (<a href="/simple">/simple</a>) の開始・停止のみ</span>
+      <span class="muted">ロール: <b>管理者</b> = 全機能 / <b>メンテナー</b> = 起動・停止 + 上の「許可する機能」で選んだ範囲 / <b>ユーザー</b> = 簡易画面 (<a href="/simple">/simple</a>) の開始・停止のみ</span>
       <span class="grow"></span>
       <button class="ghost" onclick="loadUsers()"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg> 更新</button>
       <button class="primary" id="um-new" onclick="umOpen()">＋ 新規ユーザー</button>
@@ -18,7 +18,7 @@ VIEWS.users = `
     </div>
     <div class="muted" style="margin-top:12px;font-size:11.5px">
       API キーはスクリプトから <code style="font-size:11px">curl -H "Authorization: Bearer &lt;キー&gt;" http://&lt;host&gt;:8036/api/state</code> のように使えます。
-      平文は発行 (再生成) したときだけ表示され、サーバーにはハッシュ保存されます。パスワードを変更するとそのユーザーのセッションは全て失効します。
+      平文は発行 (再生成) したときだけ表示され、サーバーにはハッシュ保存されます。パスワードを変更するとそのユーザーのセッションはすべて失効します。
     </div>
   </section>
 `;
@@ -37,7 +37,7 @@ async function loadUsers() {
       $("#um-note").classList.remove("hidden");
       $("#um-new").classList.add("hidden");
     }
-    grid.innerHTML = `<div class="empty">読み込みに失敗: ${esc(e.message)}</div>`;
+    grid.innerHTML = `<div class="empty">読み込みに失敗しました: ${esc(e.message)}</div>`;
   }
 }
 
@@ -60,26 +60,28 @@ function renderRoleCards() {
       <div class="grow"><div class="lab">${esc(c.label)}</div><div class="dsc">${esc(c.desc || "")}</div></div>
     </div>`).join("");
   const sp = ROLECFG.simple_profiles.map(p => esc(p.name)).join(" / ") || "なし";
-  el.innerHTML = `
+  const html = `
     <div class="card">
-      <div class="card-h"><svg class=ic aria-hidden=true><use href=#i-wrench /></svg> メンテナーに開示する機能</div>
+      <div class="card-h"><svg class=ic aria-hidden=true><use href=#i-wrench /></svg> メンテナーに許可する機能</div>
       <div class="muted" style="margin-bottom:6px">起動・停止・稼働中の一覧は常に使えます。
-        ここでは閲覧 / 編集機能の ON・OFF を決めます (トグルごとにすぐ保存、相手は再ログイン不要)。</div>
+        ここでは閲覧 / 編集機能の ON・OFF を決めます (切り替えるとすぐ保存されます。対象ユーザーの再ログインは不要です)。</div>
       ${rows}
     </div>
     <div class="card">
       <div class="card-h"><svg class=ic aria-hidden=true><use href=#i-user /></svg> 簡易画面 (/simple) の設定</div>
-      <div class="muted" style="margin-bottom:6px">ロール「ユーザー」の人はこの画面しか使えません。
+      <div class="muted" style="margin-bottom:6px">「ユーザー」ロールのアカウントはこの画面しか使えません。
         プロファイル編集の <b>簡易画面に表示</b> を ON にしたものだけが表示されます。<br>
         現在 ON: <b>${sp}</b></div>
-      <label class="f" for="rs-contact">とまらないときに出す連絡先メッセージ</label>
+      <label class="f" for="rs-contact">停止できないときに表示する連絡先</label>
       <input type="text" id="rs-contact" maxlength="120" value="${esc(ROLECFG.simple.contact)}"
-             placeholder="例: とまらないときは 内線 1234 (総務 山田) へ">
+             oninput="ROLECFG.simple.contact=this.value"
+             placeholder="例: 停止できないときは 内線 1234 (総務 山田) へ">
       <div class="row" style="margin-top:10px">
         <button class="primary" onclick="saveSimpleContact()">保存</button>
         <a class="btn" href="/simple" target="_blank" rel="noopener">簡易画面を開く</a>
       </div>
     </div>`;
+  setHtml(el, html, "role-cards", renderRoleCards);
 }
 async function setPerm(key, on) {
   const label = (ROLECFG.caps.find(c => c.key === key) || {}).label || key;
@@ -89,15 +91,16 @@ async function setPerm(key, on) {
     ROLECFG.maintainer = r.maintainer;
     await fetchAuthStatus(); applyAuthUi();
     toast(`「${label}」を ${on ? "ON" : "OFF"} にしました`);
-  } catch (e) { toast("保存失敗: " + e.message); loadRoles(); }
+  } catch (e) { toast("保存に失敗しました: " + e.message); loadRoles(); }
 }
 async function saveSimpleContact() {
   try {
     const r = await api("/api/roles/simple",
       { method: "PUT", body: { contact: $("#rs-contact").value } });
     ROLECFG.simple = r.simple;
+    const rc = $("#role-cards"); if (rc) stampForm(rc);
     toast("簡易画面の設定を保存しました");
-  } catch (e) { toast("保存失敗: " + e.message); }
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
 }
 function renderUsers() {
   const grid = $("#users-grid");
@@ -119,7 +122,7 @@ function renderUsers() {
         <span>作成 / 更新</span><span class="v">${esc(fmtAgo(u.created_at))} / ${esc(fmtAgo(u.updated_at))}</span>
       </div>
       <div class="keyline">
-        <span class="muted">APIキー</span>
+        <span class="muted">API キー</span>
         ${key ? `<code id="um-key-${uid}">${esc(key)}</code>
           <button class="ghost" onclick="umCopyKey('${uid}')">コピー</button>`
         : `<code>${u.has_api_key ? "発行済み (平文は再表示されません)" : "未発行"}</code>`}
@@ -145,10 +148,10 @@ function umOpenDom(uid, mode) {              // DOM 操作本体。ルーター 
   const sheet = $("#umodal-sheet");
   if (mode === "pw") {
     sheet.innerHTML = `<h3>パスワード変更 — @${esc(u.username)}</h3>
-      <div class="muted">8 文字以上で入力してください。変更するとこのユーザーのログインセッションは全て失効します。</div>
+      <div class="muted">8 文字以上で入力してください。変更するとこのユーザーのログインセッションはすべて失効します。</div>
       <label class="f" for="um-pw">新しいパスワード</label>
       <input type="password" id="um-pw" autocomplete="new-password" maxlength="256">
-      <label class="f" for="um-pw2">確認</label>
+      <label class="f" for="um-pw2">新しいパスワード (確認)</label>
       <input type="password" id="um-pw2" autocomplete="new-password" maxlength="256">
       <div class="sheet-actions">
         <button class="primary grow" onclick="umSavePw()">変更</button>
@@ -225,7 +228,7 @@ async function umSave() {
     toast(isNew ? "ユーザーを作成しました" : "保存しました");
     umClose();
     await loadUsers();
-  } catch (e) { toast("失敗: " + e.message); }
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
 }
 async function umSavePw() {
   const p = $("#um-pw").value;
@@ -236,7 +239,7 @@ async function umSavePw() {
     toast("パスワードを変更しました (このユーザーのセッションは失効)");
     umClose();
     await loadUsers();
-  } catch (e) { toast("失敗: " + e.message); }
+  } catch (e) { toast("パスワードの変更に失敗しました: " + e.message); }
 }
 async function umToggle(uid) {
   const u = UM.users.find(x => x.id === uid);
@@ -245,35 +248,35 @@ async function umToggle(uid) {
     await api(`/api/users/${uid}`, { method: "PUT", body: { enabled: !u.enabled } });
     toast(u.enabled ? "無効化しました" : "有効化しました");
     await loadUsers();
-  } catch (e) { toast("失敗: " + e.message); }
+  } catch (e) { toast("状態の更新に失敗しました: " + e.message); }
 }
 async function umDelete(uid) {
   const u = UM.users.find(x => x.id === uid);
   if (!u) return;
-  if (!confirm(`ユーザー @${u.username} を削除しますか?\nログイン中のセッションも失効します。`)) return;
+  if (!confirm(`ユーザー @${u.username} を削除しますか？\nログイン中のセッションも失効します。`)) return;
   try {
     await api(`/api/users/${uid}`, { method: "DELETE" });
     delete UM.reveal[uid];
     toast("削除しました");
     await loadUsers();
-  } catch (e) { toast("失敗: " + e.message); }
+  } catch (e) { toast("削除に失敗しました: " + e.message); }
 }
 async function umRotate(uid) {
   const u = UM.users.find(x => x.id === uid);
   if (!u) return;
-  if (u.has_api_key && !confirm("API キーを再生成しますか?\n既存のキーは直ちに無効になります。")) return;
+  if (u.has_api_key && !confirm("API キーを再生成しますか？\n既存のキーは直ちに無効になります。")) return;
   try {
     const d = await api(`/api/users/${uid}/apikey`, { method: "POST" });
     UM.reveal[uid] = d.api_key;
     await loadUsers();
     toast("API キーを発行しました — 平文はこの 1 回だけ表示されます");
-  } catch (e) { toast("失敗: " + e.message); }
+  } catch (e) { toast("API キーの発行に失敗しました: " + e.message); }
 }
 function umCopyKey(uid) {
   const k = UM.reveal[uid];
   if (!k) return;
   (navigator.clipboard ? navigator.clipboard.writeText(k) : Promise.reject())
     .then(() => toast("コピーしました"))
-    .catch(() => toast("自動コピーできない環境です — 表示されたキーを選択してコピーしてください"));
+    .catch(() => toast("クリップボードにコピーできませんでした — 表示されたキーを選択してコピーしてください"));
 }
 

@@ -779,7 +779,7 @@ def test_download_form_catalog_greys_downloaded():
 
     js = (Path(llm_launcher.__file__).parent / "static" / "js" / "views" / "models.js").read_text("utf-8")
     assert "mmGgufSelectable(bid, s)" in js
-    assert "(取得済み — 再利用は棚卸しから)" in js
+    assert "(取得済み — 下のモデル一覧から利用できます)" in js
 
 
 def test_download_form_gguf_repo_stays_selectable():
@@ -886,7 +886,7 @@ def test_frontend_models_nested_hierarchy():
     assert "function mmSubCards(entries, childLevel)" in js
     assert "const groups = mmTree(list);" in js
     # 作者 / repo id はタイトルでなく枠内の詳細へ
-    assert "詳細 (作者 / repo id / 名前)" in js
+    assert "詳細 (作者 / リポジトリ ID / 名前)" in js
     assert "作者 / org" in js
     # 量子化タイトルは量子化形式 (GGUF でなく UD-Q4_K_XL / NVFP4 / BF16 等)
     assert "const mmQuantFormat = e =>" in js
