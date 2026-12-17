@@ -302,7 +302,7 @@ function renderSetupCal(busy) {
     : (ps.find(p => p.backend === $("#ins-backend").value) || ps[0] || {}).id || "";
   if (setOptions(sel, ps.length
       ? ps.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(backendById(p.backend)?.name || p.backend)}</option>`).join("")
-      : `<option value="">対象プロファイルがありません (Maya / Strata / FreeToken 系)</option>`,
+      : `<option value="">対象プロファイルがありません (Maya / Strata / FreeToken / llm-server)</option>`,
       "sc-profile", renderSetup, want) && want) {
     S.ins.scPick = want;
   }

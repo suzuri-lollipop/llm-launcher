@@ -124,7 +124,7 @@ function renderProfiles() {
             : `<button class="primary" onclick="startProfile('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-play /></svg> 起動</button>`}
         <button class="need-edit" onclick="openEditor('${p.id}')">編集</button>
         <button class="need-bench" onclick="openBench('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> Bench</button>
-        ${calSupports(p.backend) ? `<button class="need-cal" title="この PC 向け調整をワンクリック実行 (Maya / Strata / FreeToken)" onclick="calProfileQuick('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブ</button>` : ""}
+        ${calSupports(p.backend) ? `<button class="need-cal" title="この PC 向け調整をワンクリック実行 (Maya / Strata / FreeToken / llm-server)" onclick="calProfileQuick('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブ</button>` : ""}
         <button class="ghost need-edit" onclick="dupProfile('${p.id}')">複製</button>
         <button class="ghost need-edit" onclick="exportProfiles(['${p.id}'])">エクスポート</button>
         <span class="grow"></span>

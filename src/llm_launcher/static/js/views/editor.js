@@ -208,10 +208,12 @@ function renderEditor() {
       <div class="${wrapCls}"><label class="f" for="${id}">${esc(f.label)} <span class="muted mono">${esc(f.flag)}</span>${toggle}</label>
       <select id="${id}" data-fkey="${f.key}" ${on||lock?"":"disabled"}>${(f.options||[]).map(o => `<option ${o===val?"selected":""} value="${esc(o)}">${o===""?"(指定しない)":esc(o)}</option>`).join("")}</select>${help}${!on&&!lock?autoNote(f):""}</div>`;
     const t = f.type === "int" || f.type === "float" ? "number" : "text";
+    const stepAttr = f.type === "float" ? 'step="0.01"' : (f.type === "int" ? 'step="1"' : "");
+    const imode = f.type === "float" ? "decimal" : (f.type === "int" ? "numeric" : "");
     const isModel = f.key === "model" || f.key === "model_path";
     return `
       <div class="${wrapCls}"><label class="f" for="${id}">${esc(f.label)} <span class="muted mono">${esc(f.flag)}</span>${toggle}</label>
-      <input type="${t}" ${f.type==="float"?'step="0.01"':""} inputmode="${t==="number"?"decimal":""}" id="${id}" data-fkey="${f.key}" value="${esc(val)}" placeholder="${esc(f.placeholder||"")}" ${on||lock?"":"disabled"}>${help}${!on&&!lock?autoNote(f):""}${isModel ? hfPickerHtml(f) : ""}</div>`;
+      <input type="${t}" ${stepAttr} inputmode="${imode}" id="${id}" data-fkey="${f.key}" value="${esc(val)}" placeholder="${esc(f.placeholder||"")}" ${on||lock?"":"disabled"}>${help}${!on&&!lock?autoNote(f):""}${isModel ? hfPickerHtml(f) : ""}</div>`;
   };
   const autoNote = f => `<div class="muted" style="font-size:11px;margin-top:2px;color:var(--warn)">未送信 — ${esc(f.flag)} は ${esc(b?.name||"")} 側の自動判定に任せます</div>`;
   // バックエンドごとにパラメータをセクション別へリスト化 (既定値プリフィル済み)
@@ -455,6 +457,18 @@ async function saveEditor() {
   const body = editorBody();
   if (!body.name.trim()) return toast("プロファイル名を入力してください");
   if (!body.backend) return toast("バックエンドを選択してください");
+  if (!body.custom_only) {
+    const b = backendById(body.backend);
+    for (const f of (b?.fields || [])) {
+      if (f.type !== "int") continue;
+      const enabled = f.required || (body.on ? body.on[f.key] !== false : !!f.default_on);
+      if (!enabled) continue;
+      const sv = String(body.values?.[f.key] ?? "").trim();
+      if (sv !== "" && !/^[+-]?\d+$/.test(sv)) {
+        return toast(`${f.flag} (${f.label}) は整数で入力してください (現在値: ${sv})`, 6500);
+      }
+    }
+  }
   try {
     if (S.editing.id) await api(`/api/profiles/${S.editing.id}`, {method:"PUT", body});
     else await api("/api/profiles", {method:"POST", body});

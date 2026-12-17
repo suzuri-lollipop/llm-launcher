@@ -1,4 +1,4 @@
-"""ワンクリック・キャリブレーション: Maya / Strata / FreeToken の「この PC 向け調整」を launcher から実行する。
+"""ワンクリック・キャリブレーション: Maya / Strata / FreeToken / llm-server の「この PC 向け調整」を launcher から実行する。
 
 背景:
   Maya (module/maya) と Strata (module/strata) はどちらも「この PC でモデルを最速にする設定」を
@@ -70,15 +70,16 @@ from . import bench
 from . import maya_setup
 from . import strata_setup
 from .backends import (BACKENDS, backend_for, launch_json_path, load_launch_json,
-                       replace_arg)
+                       render_argv, replace_arg, resolve_binary)
 from .oom import MemoryGuardError, apply_score, meminfo
 from .process import pid_alive
 from .store import JsonStore, new_id, now
 
 # キャリブレーションを提供するバックエンド (fork も基底と同じ手段を使う。
-# FreeToken だけ CLI が無く、launcher が in-process で計測する)
+# FreeToken と llm-server は CLI が無く、launcher が in-process で計測する)
 CAL_BACKENDS = {"maya": "maya", "strata": "strata", "strata-fork": "strata",
-                "freetoken": "freetoken", "freetoken-fork": "freetoken"}
+                "freetoken": "freetoken", "freetoken-fork": "freetoken",
+                "llm-server": "llm-server"}
 
 # ログはデータベース (calibrations.json) に保持するが、長い実行では件数が増えるので
 # 直近 LOG_TAIL 行だけ残す。切り詰め分は job["log_base"] に絶対オフセットとして数え、
@@ -191,6 +192,92 @@ def ft_candidates(param: str, env: dict[str, str]) -> list[str]:
         return []   # chain が無効なうちは連鎖長を測っても全セル同一結果になる
     all_grid = dict(FREETOKEN_MTP_GRID + FREETOKEN_MTP_CHAIN_GRID)
     return [v for v in all_grid.get(param, []) if v != cur]
+
+
+# ---------------------------------------------------------------- llm-server 計測グリッド
+# 座標降下で sweep する品質中立の CUDA カーネル / 投機デコード環境変数 (LK_*)。
+# 既定値は module/llm-server (crates/backend-cuda / crates/models / crates/engines) が正。
+# コンテキスト長・KV 量子化・並列数などのユーザビリティ項目は対象外。
+LLM_SERVER_DEFAULTS: dict[str, str] = {
+    "LK_GPU_MOE_DISPATCH": "1",
+    "LK_MOE_SPLIT_M": "2",
+    "LK_MOE_ROW_MULT": "4",
+    "LK_GEMV_ADAPT": "1",
+    "LK_Q8_TC_MIN_M": "7",
+    "LK_Q8_DP4A": "0",
+    "LK_MLA_SPLITK_MULT": "1",
+    "LK_DFLY_GRAPH": "0",
+    "LK_SPEC_CONF_THRESH": "0.25",
+}
+LLM_SERVER_GRID: list[tuple[str, list[str]]] = [
+    ("LK_GPU_MOE_DISPATCH", ["0"]),          # 100% GPU 常駐層のホスト同期レス MoE ディスパッチ
+    ("LK_MOE_SPLIT_M", ["0", "4"]),          # MoE 軽/重グループ分割閾値 (既定 2)
+    ("LK_MOE_ROW_MULT", ["6", "8"]),         # MoE SM 並列度乗数 (既定 4)
+    ("LK_GEMV_ADAPT", ["0"]),                # 高 SM GPU 向け GEMV wave 適応 (既定 1)
+    ("LK_Q8_TC_MIN_M", ["4", "5"]),          # Q8_0 INT8 Tensor Core 切替閾値 (既定 7)
+    ("LK_Q8_DP4A", ["1"]),                   # Q8_0 __dp4a GEMV (既定 0 = FP32 厳密 GEMV)
+    ("LK_MLA_SPLITK_MULT", ["2"]),           # 高 SM GPU 向け MLA Split-K 乗数 (既定 1)
+    ("LK_DFLY_GRAPH", ["1"]),                # DFly2 5層トランクの CUDA Graph 化 (既定 0)
+    ("LK_SPEC_CONF_THRESH", ["0.20", "0.35"]),  # DFly2 信頼度ゲート下限 (既定 0.25)
+]
+LS_IMPROVE = 0.015           # 現ベストより 1.5% 超速いときだけ採用
+LS_PAR_REGRESS = 0.02        # 並行スコアを 2% 超悪化させる構成は不採用
+
+
+def ls_short(param: str) -> str:
+    return param.removeprefix("LK_").lower()
+
+
+def ls_candidates(param: str, env: dict[str, str]) -> list[str]:
+    """現在の有効値に対して試す候補値。既定値も候補に含めるので再校正で既定へ戻せる。"""
+    default = LLM_SERVER_DEFAULTS.get(param, "")
+    cur = str(env.get(param) or "").strip() or default
+    vals = dict(LLM_SERVER_GRID).get(param, [])
+    pool: list[str] = []
+    for v in [default, *vals]:
+        if v and v != cur and v not in pool:
+            pool.append(v)
+    return pool
+
+
+def ls_profile_model(profile: dict[str, Any]) -> str:
+    return str((profile.get("values") or {}).get("model") or "").strip()
+
+
+def ls_has_spec(profile: dict[str, Any], startup_log: str = "") -> bool:
+    spec_v = str((profile.get("values") or {}).get("spec") or "").strip().lower()
+    if spec_v in ("0", "off"):
+        return False
+    low = (startup_log or "").lower()
+    if low:
+        return "speculative decoding enabled" in low
+    return ls_profile_model(profile).lower().endswith(".basalt")
+
+
+def ls_grid_for(profile: dict[str, Any],
+                startup_log: str = "") -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """起動ログ / モデル種別に応じて論理的に無意味な LK_* ノブをスキップする。"""
+    low = (startup_log or "").lower()
+    is_basalt = ls_profile_model(profile).lower().endswith(".basalt")
+    has_moe = ("expert tier on the gpu" in low) if low else is_basalt
+    all_gpu_resident = (
+        ("all routed experts resident in gpu vram" in low) if low else is_basalt
+    )
+    has_spec = ls_has_spec(profile, startup_log)
+    active: list[tuple[str, list[str]]] = []
+    skipped: list[str] = []
+    for param, vals in LLM_SERVER_GRID:
+        if param == "LK_GPU_MOE_DISPATCH" and not all_gpu_resident:
+            skipped.append(f"{param} (全エキスパート GPU 常駐ではない)")
+            continue
+        if param in ("LK_MOE_SPLIT_M", "LK_MOE_ROW_MULT") and not has_moe:
+            skipped.append(f"{param} (MoE エキスパート層なし)")
+            continue
+        if param in ("LK_DFLY_GRAPH", "LK_SPEC_CONF_THRESH") and not has_spec:
+            skipped.append(f"{param} (投機デコード無効)")
+            continue
+        active.append((param, vals))
+    return active, skipped
 
 
 SPEC_ALGO_FLAG = "--speculative-algorithm"
@@ -720,6 +807,24 @@ class CalibrationManager:
                 # (_run_freetoken)。config ファイルは使わないのでメモリガードは汎用の 8 GB。
                 job_mode = "sweep"
                 steps = [{"name": "sweep"}]
+        elif kind == "llm-server":
+            cfg = ""
+            bin_path = self._ls_binary_path(backend_id, backend)
+            if not bin_path:
+                raise CalibrateError(
+                    "llm-server のビルド済みバイナリが見つかりません。"
+                    "先にセットアップ画面で llm-server をビルドしてください")
+            model_path = self._ls_model_path(profile, module_dir)
+            if not model_path:
+                raise CalibrateError(
+                    "プロファイルの --model に実在するモデルファイル (.basalt / .gguf) を"
+                    "指定してください (ファイルが見つかりません)")
+            try:
+                render_argv(backend, dict(profile), python="", binary=bin_path, root=self.root)
+            except ValueError as e:
+                raise CalibrateError(str(e)) from e
+            job_mode = "sweep"
+            steps = [{"name": "lk-sweep"}]
         else:
             cfg = strata_config_path(self.root, profile)
             if not cfg:
@@ -1581,19 +1686,20 @@ class CalibrationManager:
         timeout = float(os.environ.get("FT_CAL_READY_TIMEOUT_S", "") or FT_READY_TIMEOUT)
         t0 = time.monotonic()
         last_log = 0.0
+        last_boot_log = t0
         while time.monotonic() - t0 < timeout:
             if job["id"] in self._cancel:
                 raise _Cancelled()
             status = (self.manager.sessions.get(sid) or {}).get("status")
             if status in ("failed", "exited"):
-                raise RuntimeError("エンジンが起動中に終了しました:\n" + self._ft_log_tail(sess, 15))
+                raise RuntimeError("エンジンが起動中に終了しました:\n" + self._ft_crash_excerpt(sess))
             http_ok, doc = await asyncio.to_thread(ft_health_status, url, auth)
             if http_ok:
                 hst = (doc or {}).get("status")
                 if hst == "error":
                     raise RuntimeError("/health が error を返しました: "
                                        f"{str((doc or {}).get('message'))[:200]}\n"
-                                       + self._ft_log_tail(sess, 15))
+                                       + self._ft_crash_excerpt(sess))
                 if hst in (None, "ok"):
                     return                          # 非 JSON (旧版) は 200 = 準備完了扱い
                 tnow = time.monotonic()
@@ -1604,6 +1710,13 @@ class CalibrationManager:
                     self._append_log(job, f"モデルをロード中です: phase={(doc or {}).get('phase', '?')} "
                                           f"{done}GB/{tot}GB ({tnow - t0:.0f}秒経過)")
                     last_log = tnow
+            else:
+                tnow = time.monotonic()
+                if tnow - last_boot_log >= 30.0:    # HTTP bind 前のロード進捗 (llm-server 等)
+                    hint = self._ft_crash_excerpt(sess, lines=1, limit=140)
+                    suffix = f": {hint}" if hint and hint != "(ログが読めません)" else ""
+                    self._append_log(job, f"モデルをロード中です ({tnow - t0:.0f}秒経過){suffix}")
+                    last_boot_log = tnow
             await asyncio.sleep(2)
         raise RuntimeError(f"エンジンが {timeout:.0f} 秒以内に起動しませんでした")
 
@@ -1663,6 +1776,48 @@ class CalibrationManager:
         except (OSError, KeyError):
             return "(ログが読めません)"
         return "\n".join(data.decode("utf-8", "replace").splitlines()[-lines:])
+
+    def _ft_crash_excerpt(self, sess: dict[str, Any], lines: int = 12,
+                          limit: int = 320) -> str:
+        """起動失敗時の要約ログ。ランチャーの長い argv ヘッダ等を除き、実際のエラー行を先頭に残す。"""
+        raw = self._ft_log_tail(sess, 60)
+        if raw == "(ログが読めません)":
+            return raw
+        skip_prefixes = (
+            "===== llm-launcher start ",
+            "argv: [",
+            "[oom] ",
+            "===== exited ",
+            "For more information, try '--help'.",
+        )
+        stripped = [re.sub(r"\x1b\[[0-9;]*m", "", ln).strip() for ln in raw.splitlines()]
+        meaningful = [ln for ln in stripped if ln and not ln.startswith(skip_prefixes)]
+        pool = meaningful or [ln for ln in stripped if ln]
+        if not pool:
+            return ""
+        text = "\n".join(pool[-lines:])
+        if len(text) > limit:
+            errs = [
+                ln for ln in pool
+                if re.search(
+                    r"(?i)\b(error|panicked|fatal|cuda|exception|traceback|caused by|bail)\b",
+                    ln,
+                )
+            ]
+            if errs:
+                chosen: list[str] = []
+                total = 0
+                for ln in reversed(errs[-4:]):
+                    add = len(ln) + (1 if chosen else 0)
+                    if chosen and total + add > limit:
+                        break
+                    chosen.append(ln)
+                    total += add
+                chosen.reverse()
+                text = "\n".join(chosen)
+            if len(text) > limit:
+                text = text[-limit:]
+        return text
 
     def _ft_latency_excerpt(self, sess: dict[str, Any]) -> str:
         """サーバーログ末尾から最後の [latency] 行を 1 行拾う (レイテンシ内訳の抄録)。"""
@@ -1732,6 +1887,234 @@ class CalibrationManager:
             if tmp_cfg is not None:
                 with contextlib.suppress(OSError):
                     tmp_cfg.unlink()
+
+    # ---------------------------------------------------------- llm-server (in-process)
+
+    def _ls_binary_path(self, backend_id: str, backend: dict[str, Any]) -> str:
+        """llm-server の実バイナリを解決する (実在しないときは空文字)。"""
+        cand = ""
+        if hasattr(self.manager, "resolve_binary"):
+            with contextlib.suppress(Exception):
+                cand = str(self.manager.resolve_binary(backend_id) or "")
+        if not cand:
+            cand = resolve_binary(self.root, backend)
+        if cand and Path(cand).is_file():
+            return cand
+        return ""
+
+    def _ls_model_path(self, profile: dict[str, Any], module_dir: Path) -> str:
+        """プロファイルの --model を実在パスへ解決する (不在時は空文字)。"""
+        raw = ls_profile_model(profile)
+        if not raw:
+            with contextlib.suppress(ValueError):
+                launch = load_launch_json(self.root, profile)
+                if launch is not None:
+                    argv = [str(a) for a in launch.get("argv") or []]
+                    raw = next((argv[i + 1] for i, t in enumerate(argv)
+                                if t == "--model" and i + 1 < len(argv)), "").strip()
+        if not raw:
+            return ""
+        p = Path(raw)
+        cands = [p] if p.is_absolute() else [self.root / p, module_dir / p]
+        for c in cands:
+            if c.is_file():
+                return str(c.resolve())
+        return ""
+
+    def _ls_par_n(self, profile: dict[str, Any]) -> int:
+        """llm-server の並行上限 (--max-seqs, 既定 4)。"""
+        raw = ""
+        with contextlib.suppress(ValueError):
+            launch = load_launch_json(self.root, profile)
+            if launch is not None:
+                argv = [str(a) for a in launch.get("argv") or []]
+                raw = next((argv[i + 1] for i, t in enumerate(argv)
+                            if t == "--max-seqs" and i + 1 < len(argv)), "")
+        if not raw:
+            raw = str((profile.get("values") or {}).get("max_seqs") or "")
+        try:
+            return max(1, min(16, int(raw or 4)))
+        except ValueError:
+            return 4
+
+    def _ls_stats_excerpt(self, sess: dict[str, Any]) -> str:
+        """llm-server のログ末尾から speculative / tier 統計の要点 1 行を抽出する。"""
+        spec_line, tier_line = "", ""
+        for line in reversed(self._ft_log_tail(sess, 400).splitlines()):
+            clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+            if not spec_line and "speculative decoding stats" in clean:
+                idx = clean.find("speculative decoding stats")
+                spec_line = clean[idx:][:160]
+            if not tier_line and "tier hit rate" in clean:
+                idx = clean.find("tier hit rate")
+                tier_line = clean[idx:][:140]
+            if spec_line and tier_line:
+                break
+        parts = [p for p in (spec_line, tier_line) if p]
+        return " | ".join(parts)[:300]
+
+    def _ls_write_env(self, profile: dict[str, Any], updates: dict[str, str],
+                      drop_keys: list[str] | None = None) -> None:
+        """llm-server の勝者 LK_* 環境変数をプロファイル (または起動 JSON) へ書き戻す。"""
+        drops = list(drop_keys or [])
+        done = self._ft_launch_update(
+            profile,
+            lambda doc: (
+                [doc.setdefault("env", {}).pop(k, None) for k in drops],
+                doc.setdefault("env", {}).update({str(k): str(v) for k, v in updates.items()}),
+            ),
+        )
+
+        def patch(data: list[Any]) -> bool:
+            for p in data:
+                if isinstance(p, dict) and p.get("id") == profile["id"]:
+                    if done:
+                        for k in (*updates, *drops):
+                            (p.get("env") or {}).pop(k, None)
+                            if isinstance(p.get("_resolved_env"), dict):
+                                p["_resolved_env"].pop(k, None)
+                    else:
+                        env_d = p.setdefault("env", {})
+                        for k in drops:
+                            env_d.pop(k, None)
+                        env_d.update(updates)
+                        if isinstance(p.get("_resolved_env"), dict):
+                            for k in drops:
+                                p["_resolved_env"].pop(k, None)
+                            p["_resolved_env"].update(updates)
+                    return True
+            return False
+
+        if not self.profiles.mutate(patch):
+            raise CalibrateError("計測中にプロファイルが消えたため、結果を保存できませんでした")
+
+    async def _ls_run_cell(self, job: dict[str, Any], profile: dict[str, Any],
+                           base_env: dict[str, str], label: str,
+                           overrides: dict[str, str], *, copy: bool = False,
+                           par_n: int = 1,
+                           par_threshold: float | None = None) -> dict[str, Any]:
+        """llm-server 1 セル: 起動 → /health 待ち → greedy 計測 (+ 条件付き並行ガード) → 停止。"""
+        env = {**base_env, **{k: str(v) for k, v in overrides.items()}}
+        clone = {**profile, "env": env}
+        if profile.get("_resolved_env"):
+            clone["_resolved_env"] = env
+        try:
+            sess = await self._ft_start(job, clone)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)[:200]}
+        sid = sess["id"]
+        try:
+            await self._ft_wait_ready(job, sess)
+            out = await self._ft_probe(job, sess, copy=copy)
+            if not out.get("ok"):
+                return out
+            out["latency"] = self._ls_stats_excerpt(sess)
+            out["log"] = sess.get("log", "")
+            if par_n >= 2 and (par_threshold is None or float(out["score"]) > par_threshold):
+                par = await self._ft_probe_parallel(job, sess, min(par_n, 4))
+                out["par"] = par.get("score") if par.get("ok") else None
+                out["par_error"] = par.get("error", "")
+            return out
+        except RuntimeError as e:
+            return {"ok": False, "error": str(e)[:400]}
+        finally:
+            with contextlib.suppress(Exception):
+                await self.manager.stop(sid)
+
+    async def _run_llm_server(self, job: dict[str, Any],
+                              profile: dict[str, Any]) -> dict[str, Any]:
+        """llm-server の品質中立 CUDA / 投機デコード環境変数 (LK_*) を座標降下 1 パスで校正する。
+
+        基準セルの起動ログから MoE 常駐状態と投機デコード有無を判別し、無関係なノブはスキップ。
+        単流スコアが +1.5% 超改善し、かつ並行上限 (max_seqs >= 2) で 2% 超悪化しない候補だけ
+        採用し、勝者の LK_* 環境変数をプロファイルの env へ書き戻す。"""
+        base_env = self._ft_base_env(profile)
+        par_n = self._ls_par_n(profile)
+        init_spec = ls_has_spec(profile, "")
+        cells: list[dict[str, Any]] = []
+
+        async def cell(label: str, overrides: dict[str, str], *, copy: bool,
+                       par_threshold: float | None) -> dict[str, Any]:
+            if job["id"] in self._cancel:
+                raise _Cancelled()
+            job["step"] = label
+            out = await self._ls_run_cell(job, profile, base_env, label, overrides,
+                                          copy=copy, par_n=par_n, par_threshold=par_threshold)
+            out["label"] = label
+            cells.append(out)
+            return out
+
+        base = await cell("baseline", {}, copy=init_spec, par_threshold=None)
+        if not base.get("ok"):
+            raise CalibrateError(f"基準 (現在の設定) の llm-server が起動 / 計測できませんでした: "
+                                 f"{base.get('error', '')}")
+        base_score = float(base["score"])
+        best_score = base_score
+        best_par = float(base["par"]) if base.get("par") is not None else None
+        best_latency = base.get("latency", "")
+        self._append_log(
+            job,
+            f"[cell] baseline: 単流 {best_score:.2f} tok/s"
+            + (f" / {min(par_n, 4)}並行 {best_par:.2f} tok/s" if best_par is not None else ""),
+        )
+
+        base_log = self._ft_read_log(base.get("log", ""))
+        has_spec = ls_has_spec(profile, base_log)
+        grid, skipped = ls_grid_for(profile, base_log)
+        if skipped:
+            self._append_log(job, "[llm-server] 対象外ノブをスキップ: " + ", ".join(skipped))
+
+        winner = {param: (str(base_env.get(param) or "").strip() or LLM_SERVER_DEFAULTS[param])
+                  for param, _vals in grid}
+
+        for param, _vals in grid:
+            for val in ls_candidates(param, winner):
+                trial = {**winner, param: val}
+                r = await cell(f"{ls_short(param)}={val}", trial, copy=has_spec,
+                               par_threshold=best_score * (1 + LS_IMPROVE))
+                if not r.get("ok"):
+                    self._append_log(job, f"[cell] {r['label']}: 失敗 ({r.get('error', '')}) — 継続")
+                    continue
+                score = float(r["score"])
+                delta = (score / best_score - 1) * 100
+                par_v = float(r["par"]) if r.get("par") is not None else None
+                par_ok = (par_v is None or best_par is None
+                          or par_v >= best_par * (1 - LS_PAR_REGRESS))
+                if score > best_score * (1 + LS_IMPROVE) and par_ok:
+                    winner, best_score = trial, score
+                    if par_v is not None:
+                        best_par = par_v
+                    best_latency = r.get("latency", best_latency)
+                    self._append_log(
+                        job,
+                        f"[cell] {r['label']}: 単流 {score:.2f} tok/s ({delta:+.1f}%)"
+                        + (f" / 並行 {par_v:.2f} tok/s" if par_v is not None else "")
+                        + " ← 採用",
+                    )
+                else:
+                    why = (f"並行 {par_v:.2f} tok/s が {LS_PAR_REGRESS * 100:.0f}% 超の悪化"
+                           if (not par_ok and par_v is not None)
+                           else f"{delta:+.1f}% が +{LS_IMPROVE * 100:.1f}% 未満")
+                    self._append_log(job, f"[cell] {r['label']}: 単流 {score:.2f} tok/s ({why})")
+
+        drop_keys = [k for k in LLM_SERVER_DEFAULTS if k not in winner]
+        self._ls_write_env(profile, winner, drop_keys=drop_keys)
+        self._append_log(
+            job,
+            "profile env に適用: " + ", ".join(f"{k}={v}" for k, v in winner.items()),
+        )
+
+        report: dict[str, Any] = {
+            "schema_version": 1, "backend": "llm-server",
+            "baseline_score": base["score"], "best_score": round(best_score, 2),
+            "improvement_pct": round((best_score / base_score - 1) * 100, 1),
+            "winner": winner, "cells": cells, "latency": best_latency,
+        }
+        with contextlib.suppress(OSError):
+            (self.root / "data" / "calibrations"
+             / f"calibration-{job['id']}.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), "utf-8")
+        return report
 
     async def _strata_profiles(self, python: str, module_dir: Path) -> list[dict[str, Any]]:
         """保存済み Strata profile の一覧 (JSON)。"""
@@ -1908,6 +2291,9 @@ class CalibrationManager:
             elif job["kind"] == "freetoken" and job.get("mode") not in ("cli", "cli-multi"):
                 # FreeToken: CLI 実行ではなく launcher 内でエンジン再起動 + greedy 計測
                 result["freetoken"] = await self._run_freetoken(job, profile)
+            elif job["kind"] == "llm-server":
+                # llm-server: launcher 内で LK_* 環境変数を差し替えながら再起動 + 実測
+                result["llm-server"] = await self._run_llm_server(job, profile)
             else:
                 for step in steps:
                     if job["id"] in self._cancel:
@@ -2098,6 +2484,12 @@ def _summary(kind: str, result: dict[str, Any]) -> dict[str, Any]:
         if rep.get("backend") in ("freetoken-lookup", "freetoken-multi", "freetoken-auto"):
             return rep          # lookup / multi (fork CLI) / auto (トーナメント) は UI 形のまま返す
         return {"tuned": True, "backend": "freetoken", "applied": True,
+                "settings": rep.get("winner") or {},
+                "improvement_pct": rep.get("improvement_pct"),
+                "latency": rep.get("latency", "")}
+    if kind == "llm-server":
+        rep = result.get("llm-server") or {}
+        return {"tuned": True, "backend": "llm-server", "applied": True,
                 "settings": rep.get("winner") or {},
                 "improvement_pct": rep.get("improvement_pct"),
                 "latency": rep.get("latency", "")}

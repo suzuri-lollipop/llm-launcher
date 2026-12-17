@@ -1788,9 +1788,9 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
     rec.kv = tight ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減` }
            : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先` };
   else if (backend === "llm-server")
-    rec.kv = tight && ccMin >= 8
-      ? { v: "fp8", why: `${vramTxt} — MLA を FP8 (E4M3 c_kv + FP16 k_pe)、SWA をリング KV で圧縮し GPU0 エキスパート常駐枠を最大化` }
-      : { v: "auto", why: `エンジン既定 (576次元 MLA=FP8 / Indexer=FP16 / SWA=リング KV を自動選択)` };
+    rec.kv = (tight || ctxN >= 131072)
+      ? { v: "int8", why: `${vramTxt} / ${CF_TOK(ctxN)} — grouped-64 int8 KV (262K ≒ 2.2GiB) と SWA リング KV で圧縮し GPU エキスパート常駐枠を最大化` }
+      : { v: "auto", why: `エンジン既定 (FP16 KV + SWA リング KV)` };
   else if (backend === "basalt")
     /* 家系が受け付ける形式のみから選ぶ (不正値はエンジンが起動を拒否する)。
        タイトなら圧縮形式を先頭に探す — Hy4-flash / Gemma 4 は fp8 が圧縮の受け口で
@@ -2092,17 +2092,17 @@ const RUNCFG = {
            hint: "dynamic はエンジン内で読みます。常駐 VRAM は使いません。off にすると画像リクエストはエラーになります",
            opts: [["dynamic", "dynamic", ""], ["off", "off", ""], ["cpu", "cpu", ""]], cur: v => v } },
   /* llm-server: Rust Core + C/CUDA エンジン。GGUF / .basalt を --model で直接指定。
-     コンテキスト長 (--context-len)、最大同時系列数 (--max-seqs)、KV 精度 (--kv-cache-dtype) を設定する。 */
+     コンテキスト長 (--context-len)、最大同時系列数 (--max-seqs)、KV 精度 (--kv) を設定する。 */
   "llm-server": { regen: false, model: "model",
     ctx: { key: "context_len", label: "最大コンテキスト長",
-           hint: "1 リクエストの最大コンテキスト長です (8K〜1M)。KV は GPU0 上で常駐エキスパートティアと VRAM を共有します (Hy4 は SWA リング KV + FP8 圧縮で長文でも省 VRAM)",
+           hint: "1 リクエストの最大コンテキスト長です (8K〜1M)。KV は GPU0 上で常駐エキスパートティアと VRAM を共有します (Hy4 は SWA リング KV + int8 圧縮で 262K でも約 2.2GiB)",
            opts: [["8192", "8K", "既定"], ["32768", "32K", ""],
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
-    kv:  { key: "kv_cache_dtype", label: "KVキャッシュ形式",
-           hint: "576 次元 MLA キャッシュの格納精度です。auto / fp8 で FP8 (E4M3 c_kv + FP16 k_pe)、Indexer は FP16 で VRAM を大幅節約します",
-           opts: [["auto", "auto", "既定 (MLA=FP8)"], ["fp8", "fp8", "省VRAM"],
-                  ["fp16", "fp16", ""], ["f32", "f32", "検証用"]], cur: v => v || "auto" },
+    kv:  { key: "kv", label: "KVキャッシュ形式",
+           hint: "KV キャッシュの格納精度です。int8 (grouped-64 対称量子化) で 262K コンテキストも約 2.2GiB に圧縮し、GPU エキスパート常駐枠を最大化します",
+           opts: [["auto", "auto", "既定 (FP16)"], ["int8", "int8", "省VRAM"],
+                  ["f16", "f16", ""], ["f32", "f32", "検証用"]], cur: v => v || "auto" },
     par: { key: "max_seqs", label: "最大同時リクエスト数",
            hint: "継続的バッチングで同時に処理するリクエスト数の上限です (Hy4-flash は 4〜8 目安)",
            opts: [["1", "1", ""], ["2", "2", ""], ["4", "4", ""],
@@ -2429,6 +2429,10 @@ async function renderConfig() {
     const sec = cfg[id]; if (!sec) continue;
     curs[id] = String(v[sec.key] ?? "")
       || (sec.config ? String(W.cfgArgs[sec.flag] || "") : "");
+    if (W.backend === "llm-server" && id === "kv" && !curs[id] && v.kv_cache_dtype) {
+      const legacy = String(v.kv_cache_dtype).trim().toLowerCase();
+      curs[id] = legacy === "fp8" ? "int8" : (legacy === "fp16" ? "f16" : String(v.kv_cache_dtype).trim());
+    }
   }
   /* Inkling の GPU 方式 / カーネルは values でなく tp_size + env が正 — 現在値を復元 */
   if (cfg.tp && cfg.tp.inkGpus) {
@@ -2879,10 +2883,14 @@ function applyLlmServerDefaults(vals, on, mp) {
   }
   if (mp && /\.basalt$/i.test(mp)) {
     if (!vals.host_experts) vals.host_experts = true;
-    if (!String(vals.kv_cache_dtype || "").trim()) {
-      vals.kv_cache_dtype = "fp8";
-      if (on) on.kv_cache_dtype = true;
+    const legacyKv = String(vals.kv_cache_dtype || "").trim().toLowerCase();
+    if (!String(vals.kv || "").trim()) {
+      vals.kv = legacyKv === "fp16" ? "f16"
+        : (legacyKv === "f32" || legacyKv === "auto" || legacyKv === "f16" ? legacyKv : "int8");
+      if (on) on.kv = true;
     }
+    if ("kv_cache_dtype" in vals) delete vals.kv_cache_dtype;
+    if (on && "kv_cache_dtype" in on) delete on.kv_cache_dtype;
     if (!String(vals.decode_prefill_tokens || "").trim()) {
       vals.decode_prefill_tokens = "16";
       if (on) on.decode_prefill_tokens = true;
@@ -2895,9 +2903,17 @@ function applyLlmServerDefaults(vals, on, mp) {
           if (on) on.expert_profile = true;
         }
       }
+      const vram0 = Number((((W.hw || {}).gpus || [])[0] || {}).vramGiB) || 0;
+      const ramGiB = Number((W.hw || {}).ramGiB) || 0;
+      // 単一大容量 GPU (VRAM ≥ 88 GiB、例: RTX PRO 6000 96 GB) かつ中容量 RAM (< 192 GiB、例: 128 GB):
+      // 全 20,992 エキスパート (77.84 GiB) が GPU VRAM に 100% 常駐するため、匿名 RAM への 78 GiB 複製
+      // (stage_experts_in_ram) を省き 59 GiB Engram ページキャッシュ用の RAM を温存する
+      if (vram0 >= 88 && ramGiB > 0 && ramGiB < 192 && !vals.pin_experts) {
+        vals.no_stage_experts = true;
+      }
       // 384 GiB 以上 RAM がある環境でのみ --stage-engram を自動有効化
       // (256 GiB 級では 78 GiB experts + 59 GiB anon + ページキャッシュが競合するため既定のバックグラウンド温めが最速)
-      if ((W.hw && W.hw.ramGiB || 0) >= 384 && !vals.stage_engram) {
+      if (ramGiB >= 384 && !vals.stage_engram) {
         vals.stage_engram = true;
       }
     }
@@ -3032,6 +3048,7 @@ async function renderCal() {
     }
     $("#ca-time").textContent = (profs.find(p => (p.backend || "").includes("freetoken"))
       ? "FreeToken は目安 3〜4 時間かかります"
+      : W.backend === "llm-server" ? "llm-server: 目安 3〜8 分 (GPU カーネル・投機デコード環境変数の実測)"
       : W.backend === "maya" ? "Maya: GLM 約 10〜15 分 / DeepSeek 約 35〜70 分 / Hy4-Flash は drafter A/B で数分〜"
       : "目安 10〜30 分");
     /* Maya: drafter の速度計測もここに含まれる (セットアップでは計測しない)。
@@ -3047,6 +3064,8 @@ async function renderCal() {
       caInfo += "\nInkling 2 Mini: エンジン本体の調整は不要です (起動ごとにこの PC へ合わせます)。drafting が auto のときはここで計測記録を消し、次回起動時にエンジンが再計測します (~1 分・最初の回答の前)。";
     if (W.backend === "strata" && /^strata-(hy4-flash|inkling-2-mini)/.test(cn))
       caInfo += "\nこのモデルは調整不要です (エンジンが起動ごとに速度とメモリ配置をこの PC へ自動で合わせます)。スキップしてください。";
+    if (W.backend === "llm-server")
+      caInfo += "\nllm-server: この GPU の SM 数・VRAM 常駐状態に合わせて CUDA カーネル分割や投機デコードの環境変数 (LK_*) を実測比較し、プロファイルの env に自動設定します。";
     if (calIsFt() && ftIsInkling((W.calPick || {}).values, (W.calPick || {}).name))
       caInfo += "\nInkling-2-Mini: MTP ヘッドは無いため、single は DSpark (公式 drafter) vs none の自動選定になります (DSpark は TP1 専用)。multi は並行 / MoE ノブを校正します。";
     if (calIsFt() && ftIsErnie((W.calPick || {}).values, (W.calPick || {}).name))

@@ -45,8 +45,8 @@ def test_table_matches_clap_args_in_submodule():
     assert table["--spec"]["type"] == "int"
     assert table["--decode-prefill-tokens"]["type"] == "int"
     assert table["--decode-prefill-interval"]["type"] == "int"
-    assert table["--kv-cache-dtype"]["type"] == "str"
-    assert table["--kv-cache-dtype"]["default"] == "auto"
+    assert table["--kv"]["type"] == "str"
+    assert table["--kv"]["default"] == "auto"
     assert table["--no-decode-pcie-split"]["type"] == "bool"
     assert table["--no-suffix-draft"]["type"] == "bool"
 
@@ -75,7 +75,7 @@ def test_required_and_default_off_fields():
     b = backends.BACKENDS["llm-server"]
     assert {f["key"] for f in b["fields"] if f.get("required")} == {"model", "host", "port"}
     off = {f["key"] for f in b["fields"] if f.get("default_on") is False}
-    for key in ("tokenizer", "device", "kv_blocks", "kv_cache_dtype", "context_len", "max_seqs",
+    for key in ("tokenizer", "device", "kv_blocks", "kv", "context_len", "max_seqs",
                 "decode_prefill_tokens", "decode_prefill_interval",
                 "expert_profile", "route_tail_skip", "route_prior", "spec"):
         assert key in off
@@ -118,7 +118,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "max_seqs": "8",
             "decode_prefill_tokens": "16",
             "decode_prefill_interval": "2",
-            "kv_cache_dtype": "fp8",
+            "kv": "int8",
             "route_tail_skip": "8",
             "no_decode_pcie_split": True,
             "no_suffix_draft": True,
@@ -131,7 +131,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "max_seqs": True,
             "decode_prefill_tokens": True,
             "decode_prefill_interval": True,
-            "kv_cache_dtype": True,
+            "kv": True,
             "route_tail_skip": True,
         },
     }
@@ -141,10 +141,55 @@ def test_render_argv_gguf_and_basalt_profiles():
     assert argv2[argv2.index("--max-seqs") + 1] == "8"
     assert argv2[argv2.index("--decode-prefill-tokens") + 1] == "16"
     assert argv2[argv2.index("--decode-prefill-interval") + 1] == "2"
-    assert argv2[argv2.index("--kv-cache-dtype") + 1] == "fp8"
+    assert argv2[argv2.index("--kv") + 1] == "int8"
     assert argv2[argv2.index("--route-tail-skip") + 1] == "8"
     assert "--no-decode-pcie-split" in argv2
     assert "--no-suffix-draft" in argv2
+
+
+def test_render_argv_migrates_legacy_kv_cache_dtype():
+    b = backends.BACKENDS["llm-server"]
+    bin_path = "/r/module/llm-server/target/release/llm-server"
+    p_fp8 = {
+        "values": {
+            "model": "/models/Hy4-flash-NVFP4.basalt",
+            "backend": "cuda",
+            "kv_cache_dtype": "fp8",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv_cache_dtype": True},
+    }
+    argv = backends.render_argv(b, p_fp8, python="py", binary=bin_path, root=Path("/r"))
+    assert "--kv" in argv
+    assert argv[argv.index("--kv") + 1] == "int8"
+    assert "--kv-cache-dtype" not in argv
+
+    p_fp16 = {
+        "values": {
+            "model": "/models/Hy4-flash-NVFP4.basalt",
+            "backend": "cuda",
+            "kv_cache_dtype": "fp16",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv_cache_dtype": True},
+    }
+    argv16 = backends.render_argv(b, p_fp16, python="py", binary=bin_path, root=Path("/r"))
+    assert argv16[argv16.index("--kv") + 1] == "f16"
+
+    p_off = {
+        "values": {
+            "model": "/models/Hy4-flash-NVFP4.basalt",
+            "backend": "cuda",
+            "kv_cache_dtype": "fp8",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv_cache_dtype": False},
+    }
+    argv_off = backends.render_argv(b, p_off, python="py", binary=bin_path, root=Path("/r"))
+    assert "--kv" not in argv_off
 
 
 def test_render_argv_requires_binary():
@@ -152,6 +197,54 @@ def test_render_argv_requires_binary():
     with pytest.raises(ValueError, match="llm-server が見つかりません"):
         backends.render_argv(b, {"values": {"model": "m.gguf", "host": "0.0.0.0", "port": "8080"}},
                              python="py", binary="", root=Path("/r"))
+
+
+def test_render_argv_rejects_non_integer_route_tail_skip_and_int_fields():
+    b = backends.BACKENDS["llm-server"]
+    bin_path = "/r/module/llm-server/target/release/llm-server"
+    base = {
+        "model": "/models/Hy4-flash-NVFP4.basalt",
+        "backend": "cuda",
+        "host": "0.0.0.0",
+        "port": "1919",
+    }
+
+    # --route-tail-skip に小数 0.05 (送信 ON) → --route-prior を案内しつつ拒否
+    p_bad_tail = {
+        "values": {**base, "route_tail_skip": "0.05"},
+        "on": {"backend": True, "route_tail_skip": True},
+    }
+    with pytest.raises(ValueError) as exc_info:
+        backends.render_argv(b, p_bad_tail, python="py", binary=bin_path, root=Path("/r"))
+    msg = str(exc_info.value)
+    assert "--route-tail-skip" in msg
+    assert "--route-prior" in msg
+    assert "0.05" in msg
+
+    # その他の int 項目 (--max-seqs) の小数も拒否
+    p_bad_seqs = {
+        "values": {**base, "max_seqs": "4.5"},
+        "on": {"backend": True, "max_seqs": True},
+    }
+    with pytest.raises(ValueError, match="--max-seqs"):
+        backends.render_argv(b, p_bad_seqs, python="py", binary=bin_path, root=Path("/r"))
+
+    # 送信 OFF の --route-tail-skip は値が入っていても無視される
+    p_off_tail = {
+        "values": {**base, "route_tail_skip": "0.05"},
+        "on": {"backend": True, "route_tail_skip": False},
+    }
+    argv_off = backends.render_argv(b, p_off_tail, python="py", binary=bin_path, root=Path("/r"))
+    assert "--route-tail-skip" not in argv_off
+
+    # --route-prior (float) への 0.05 と --route-tail-skip (int) への 8 は通る
+    p_ok = {
+        "values": {**base, "route_tail_skip": "8", "route_prior": "0.05"},
+        "on": {"backend": True, "route_tail_skip": True, "route_prior": True},
+    }
+    argv_ok = backends.render_argv(b, p_ok, python="py", binary=bin_path, root=Path("/r"))
+    assert argv_ok[argv_ok.index("--route-tail-skip") + 1] == "8"
+    assert argv_ok[argv_ok.index("--route-prior") + 1] == "0.05"
 
 
 # ------------------------------------------------------------------ インストーラ (cargo)
@@ -302,3 +395,120 @@ def test_frontend_wires_llm_server():
     assert 'bid === "llm-server"' in editor_js
     assert '"llm-server"' in models_js
     assert ".chip.llm-server" in app_css
+
+
+def test_apply_llm_server_defaults_sets_no_stage_experts_for_96gb_128gb():
+    import json
+    import re
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    setup_js = (ROOT / "src/llm_launcher/static/setup.js").read_text("utf-8")
+    m = re.search(r"function applyLlmServerDefaults\(vals, on, mp\) \{.*?\n\}", setup_js, re.S)
+    assert m, "applyLlmServerDefaults not found in setup.js"
+    driver = (
+        m.group(0)
+        + """
+const spec = () => ({ hy4_profile: "module/basalt/data/profiles/hy4flash-42x512.prof" });
+global.W = { hw: { gpus: [{ vramGiB: 96 }], ramGiB: 128 } };
+const v1 = { context_len: "262144", kv_cache_dtype: "fp8" };
+const o1 = { context_len: true, kv_cache_dtype: true };
+applyLlmServerDefaults(v1, o1, "/models/Hy4-flash-NVFP4.basalt");
+
+global.W = { hw: { gpus: [{ vramGiB: 24 }, { vramGiB: 24 }], ramGiB: 247 } };
+const v2 = { context_len: "131072" };
+const o2 = { context_len: true };
+applyLlmServerDefaults(v2, o2, "/models/Hy4-flash-NVFP4.basalt");
+
+console.log(JSON.stringify({ v1, o1, v2, o2 }));
+"""
+    )
+    out = subprocess.run([node, "-e", driver], capture_output=True, text=True, check=True)
+    res = json.loads(out.stdout)
+    assert res["v1"]["kv"] == "int8"
+    assert "kv_cache_dtype" not in res["v1"]
+    assert res["o1"]["kv"] is True
+    assert "kv_cache_dtype" not in res["o1"]
+    assert res["v1"]["no_stage_experts"] is True
+    assert res["v1"]["expert_profile"] == "module/basalt/data/profiles/hy4flash-42x512.prof"
+
+    assert res["v2"]["kv"] == "int8"
+    assert res["v2"].get("no_stage_experts") is None
+    assert res["v2"].get("stage_engram") is None
+
+
+def test_llm_server_calibration_grid_and_profile_env_writeback(tmp_path):
+    """module/maya・strata の有無に依存せず llm-server のキャリブレーション契約を検証する。"""
+    import asyncio
+    import json
+    from llm_launcher import calibrate
+    from llm_launcher.store import JsonStore
+
+    assert calibrate.CAL_BACKENDS["llm-server"] == "llm-server"
+    bin_path = tmp_path / "module" / "llm-server" / "target" / "release" / "llm-server"
+    bin_path.parent.mkdir(parents=True)
+    bin_path.write_text("#!/bin/sh\nexit 0\n", "utf-8")
+    bin_path.chmod(0o755)
+    model = tmp_path / "Hy4-flash-NVFP4.basalt"
+    model.write_bytes(b"fake")
+
+    prof = {
+        "id": "p_ls_unit",
+        "name": "hy4",
+        "backend": "llm-server",
+        "values": {"model": str(model), "max_seqs": "6"},
+        "on": {},
+        "env": {"USER_VAR": "keep"},
+    }
+    (tmp_path / "profiles.json").write_text(json.dumps([prof]), "utf-8")
+    profs = JsonStore(tmp_path / "profiles.json", [])
+    cals = JsonStore(tmp_path / "calibrations.json", [])
+
+    class _Mgr:
+        sessions = {}
+
+        def resolve_python(self, _bid):
+            return "python3"
+
+        async def stop(self, _sid):
+            pass
+
+    mgr = calibrate.CalibrationManager(tmp_path, profs, cals, _Mgr())
+    log_path = tmp_path / "data" / "logs" / "full-vram.log"
+    log_path.parent.mkdir(parents=True)
+    log_path.write_text(
+        "INFO expert tier on the GPU slots=20992\n"
+        "INFO all routed experts resident in GPU VRAM; full-VRAM speculative draft policy active\n"
+        "INFO speculative decoding enabled spec_k=5\n",
+        "utf-8",
+    )
+
+    async def fake_cell(job, profile, base_env, label, overrides, *, copy=False,
+                        par_n=1, par_threshold=None):
+        if label == "baseline":
+            return {"ok": True, "score": 60.0, "par": 180.0, "log": "data/logs/full-vram.log", "latency": ""}
+        if label == "moe_row_mult=6":
+            return {"ok": True, "score": 66.0, "par": 185.0, "log": "", "latency": ""}
+        if label == "dfly_graph=1":
+            return {"ok": True, "score": 69.0, "par": 186.0, "log": "", "latency": ""}
+        return {"ok": True, "score": 60.0, "par": 180.0, "log": "", "latency": ""}
+
+    mgr._ls_run_cell = fake_cell
+
+    async def go():
+        j = await mgr.start(prof, "llm-server")
+        while mgr.jobs[j["id"]]["status"] in ("queued", "running"):
+            await asyncio.sleep(0.02)
+        return mgr.jobs[j["id"]]
+
+    job = asyncio.run(go())
+    assert job["status"] == "done", job.get("error")
+    assert job["report"]["improvement_pct"] == 15.0
+    saved_env = json.loads((tmp_path / "profiles.json").read_text())[0]["env"]
+    assert saved_env["USER_VAR"] == "keep"
+    assert saved_env["LK_GPU_MOE_DISPATCH"] == "1"
+    assert saved_env["LK_MOE_ROW_MULT"] == "6"
+    assert saved_env["LK_DFLY_GRAPH"] == "1"
