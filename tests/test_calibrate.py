@@ -2708,3 +2708,191 @@ def test_auto_micro_adopts_wiring_for_mtp_winner(tmp_path):
     saved = json.loads((tmp_path / "profiles.json").read_text())[0]
     assert saved["env"]["FREETOKEN_MTP_WIRING"] == "norm_mix_fc"
     assert "micro-mtp_wiring=norm_mix_fc" in [c[0] for c in calls["final"]]
+
+
+# ---------------------------------------------------------------- llm-server (LK_* env sweep)
+
+
+def _ls_setup(tmp_path: Path, *, model_name: str = "Hy4-flash-NVFP4.basalt",
+              env: dict | None = None, max_seqs: str = "6", spec: str = "",
+              create_bin: bool = True, create_model: bool = True) -> dict:
+    mod = tmp_path / "module" / "llm-server" / "target" / "release"
+    mod.mkdir(parents=True, exist_ok=True)
+    if create_bin:
+        b = mod / "llm-server"
+        b.write_text("#!/bin/sh\nexit 0\n", "utf-8")
+        b.chmod(0o755)
+    model_path = tmp_path / "models" / model_name
+    if create_model:
+        model_path.parent.mkdir(parents=True, exist_ok=True)
+        model_path.write_bytes(b"fake")
+    values = {"model": str(model_path), "max_seqs": max_seqs}
+    if spec:
+        values["spec"] = spec
+    prof = {"id": "p_ls", "name": "hy4-ls", "backend": "llm-server",
+            "values": values, "on": {},
+            "env": dict(env or {"KEEP_ME": "1"}),
+            "_resolved_env": dict(env or {"KEEP_ME": "1"})}
+    _seed_profiles(tmp_path, prof)
+    return prof
+
+
+def test_llm_server_supported_in_cal_backends_and_api(tmp_path):
+    from llm_launcher import app as app_mod
+    assert calibrate.CAL_BACKENDS["llm-server"] == "llm-server"
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    app = app_mod.create_app(tmp_path)
+
+    async def go():
+        st, doc = await _asgi(app, "GET", "/api/calibrations")
+        assert st == 200 and "llm-server" in doc["supported"]
+    asyncio.run(go())
+
+
+def test_llm_server_preflight_requires_binary_and_model(tmp_path):
+    # バイナリ未ビルドは即失敗
+    prof_nobin = _ls_setup(tmp_path / "a", create_bin=False, create_model=True)
+    mgr_a = _mgr(tmp_path / "a", tmp_path / "a", _FakeManager())
+
+    async def go_nobin():
+        with pytest.raises(calibrate.CalibrateError, match="ビルド済みバイナリ"):
+            await mgr_a.start(prof_nobin, "llm-server")
+    asyncio.run(go_nobin())
+    assert mgr_a.active_id is None
+
+    # モデルファイル不在も即失敗
+    prof_nomod = _ls_setup(tmp_path / "b", create_bin=True, create_model=False)
+    mgr_b = _mgr(tmp_path / "b", tmp_path / "b", _FakeManager())
+
+    async def go_nomod():
+        with pytest.raises(calibrate.CalibrateError, match="--model"):
+            await mgr_b.start(prof_nomod, "llm-server")
+    asyncio.run(go_nomod())
+    assert mgr_b.active_id is None
+
+
+def test_llm_server_sweep_adopts_winners_guards_parallel_and_writes_env(tmp_path):
+    """座標降下: +1.5% 超の改善かつ並行 2% 以内だけ採用。起動ログから非該当ノブを飛ばし、
+    勝者の LK_* 環境変数を profile.env と _resolved_env へ書き戻す (無関係 env は保持)。"""
+    prof = _ls_setup(tmp_path, env={"KEEP_ME": "1", "LK_GPU_MOE_DISPATCH": "0"})
+    mgr = _mgr(tmp_path, tmp_path, _FakeManager())
+    # 基準起動ログ: MoE 層あり + 投機あり、ただし部分 VRAM (全常駐行なし)
+    # -> LK_GPU_MOE_DISPATCH はスキップされ、profile.env からも古いキーを除去する
+    log_file = tmp_path / "data" / "logs" / "ls-base.log"
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_file.write_text(
+        "INFO expert tier on the GPU slots=9000\n"
+        "INFO speculative decoding enabled spec_k=5\n"
+        "INFO tier hit rate 89.2% tier_slots=9000\n"
+        "INFO speculative decoding stats req=1 rounds=50 mean_committed=2.60 accept_pct=60.0%\n",
+        "utf-8",
+    )
+    seen: list[tuple[str, dict]] = []
+
+    async def fake_cell(job, profile, base_env, label, overrides, *, copy=False,
+                        par_n=1, par_threshold=None):
+        seen.append((label, dict(overrides)))
+        if label == "baseline":
+            return {"ok": True, "score": 50.0, "par": 120.0,
+                    "log": "data/logs/ls-base.log",
+                    "latency": "speculative decoding stats mean_committed=2.60 | tier hit rate 89.2%"}
+        if label == "q8_tc_min_m=4":
+            # +10% 改善、並行維持 → 採用
+            return {"ok": True, "score": 55.0, "par": 121.0,
+                    "log": "", "latency": "mean_committed=2.80"}
+        if label == "q8_dp4a=1":
+            # 単流は速いが並行が -5% 悪化 → 並行ガードで不採用
+            return {"ok": True, "score": 58.0, "par": 114.0, "log": "", "latency": ""}
+        if label == "dfly_graph=1":
+            # 候補失敗はジョブを落とさず継続
+            return {"ok": False, "error": "capture failed"}
+        if label == "mla_splitk_mult=2":
+            # +1.0% (< +1.5% 閾値) → ノイズ帯なので不採用
+            return {"ok": True, "score": 55.55, "par": 121.0, "log": "", "latency": ""}
+        return {"ok": True, "score": 50.0, "par": 120.0, "log": "", "latency": ""}
+
+    mgr._ls_run_cell = fake_cell
+
+    async def go():
+        job = await mgr.start(prof, "llm-server")
+        while mgr.jobs[job["id"]]["status"] in ("queued", "running"):
+            await asyncio.sleep(0.02)
+        return mgr.jobs[job["id"]]
+    job = asyncio.run(go())
+    assert job["status"] == "done", job.get("error")
+    assert job["steps"] == ["lk-sweep"]
+    labels = [lbl for lbl, _ in seen]
+    assert "gpu_moe_dispatch=0" not in labels and "gpu_moe_dispatch=1" not in labels
+    assert "q8_tc_min_m=4" in labels and "q8_dp4a=1" in labels and "dfly_graph=1" in labels
+    rep = job["report"]
+    assert rep["backend"] == "llm-server" and rep["applied"] is True
+    assert rep["improvement_pct"] == 10.0
+    assert rep["settings"]["LK_Q8_TC_MIN_M"] == "4"
+    assert rep["settings"]["LK_Q8_DP4A"] == "0"     # 並行悪化で不採用
+    assert "LK_GPU_MOE_DISPATCH" not in rep["settings"]
+    saved = json.loads((tmp_path / "profiles.json").read_text())[0]
+    assert saved["env"]["KEEP_ME"] == "1"
+    assert saved["env"]["LK_Q8_TC_MIN_M"] == "4"
+    assert saved["env"]["LK_Q8_DP4A"] == "0"
+    assert "LK_GPU_MOE_DISPATCH" not in saved["env"]
+    assert saved["_resolved_env"]["LK_Q8_TC_MIN_M"] == "4"
+    assert "LK_GPU_MOE_DISPATCH" not in saved["_resolved_env"]
+
+
+def test_llm_server_preflight_rejects_invalid_route_tail_skip_and_spec_zero(tmp_path):
+    assert calibrate.ls_has_spec({"values": {"model": "/m/Hy4.basalt", "spec": "0"}}) is False
+
+    prof = _ls_setup(tmp_path)
+    prof["values"]["route_tail_skip"] = "0.05"
+    prof["on"]["route_tail_skip"] = True
+    mgr = _mgr(tmp_path, tmp_path, _FakeManager())
+
+    async def go():
+        with pytest.raises(calibrate.CalibrateError, match="--route-tail-skip"):
+            await mgr.start(prof, "llm-server")
+    asyncio.run(go())
+    assert mgr.active_id is None
+
+
+def test_ft_crash_excerpt_and_ls_run_cell_surface_real_error_past_long_argv(tmp_path):
+    """長い argv ヘッダ行が 500 文字超あっても、起動失敗の実際の clap エラー行が
+    先頭に残って UI / ジョブログから切れずに読めること。"""
+    prof = _ls_setup(tmp_path)
+    log_rel = "data/logs/s_crash.log"
+    log_path = tmp_path / log_rel
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    long_argv = 'argv: ["/very/long/' + ("segment/" * 60) + 'llm-server", "--route-tail-skip", "0.05"]'
+    assert len(long_argv) > 500
+    clap_err = "error: invalid value '0.05' for '--route-tail-skip <ROUTE_TAIL_SKIP>': invalid digit found in string"
+    log_path.write_text(
+        "\n"
+        "===== llm-launcher start 2026-12-17 09:08:03 =====\n"
+        f"{long_argv}\n"
+        "[oom] oom_score_adj=-700 を 1 プロセス に適用  # 2026-12-17 09:08:03\n"
+        f"{clap_err}\n"
+        "\n"
+        "For more information, try '--help'.\n"
+        "===== exited code=2 2026-12-17 09:08:03 =====\n",
+        "utf-8",
+    )
+
+    class _CrashManager(_FakeManager):
+        async def start(self, profile, force=False):
+            sid = "s_crash"
+            sess = {"id": sid, "port": 1919, "status": "exited", "log": log_rel}
+            self.sessions[sid] = sess
+            return sess
+
+    mgr = _mgr(tmp_path, tmp_path, _CrashManager())
+    job = {"id": "cal_crash", "logs": []}
+
+    async def go():
+        return await mgr._ls_run_cell(job, prof, {}, "baseline", {})
+
+    out = asyncio.run(go())
+    assert out["ok"] is False
+    assert clap_err in out["error"]
+    assert "argv: [" not in out["error"]
+    assert "===== llm-launcher start" not in out["error"]
+    # UI の短縮表示 (.slice(0, 120)) でもエラー本体が見える位置にあること
+    assert "invalid value '0.05'" in out["error"][:120]

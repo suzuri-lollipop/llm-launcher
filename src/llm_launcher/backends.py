@@ -864,9 +864,9 @@ def build_llm_server() -> dict[str, Any]:
         F("--kv-blocks", "KV ブロック数", section="sched",
           placeholder="空 = 自動 (tokens = blocks × block-size)"),
         F("--block-size", "KV ブロックサイズ", section="sched", placeholder="空 = 既定 (16)"),
-        F("--kv-cache-dtype", "KV キャッシュ精度", section="cache",
-          choices=["auto", "fp8", "fp16", "f32"], default="auto",
-          help="CUDA: KV キャッシュ格納形式 (auto = 576次元 MLA を FP8 E4M3 + k_pe FP16、Indexer を FP16 で自動圧縮 / fp8 / fp16 / f32)"),
+        F("--kv", "KV キャッシュ精度", section="cache",
+          choices=["auto", "int8", "f16", "f32"], default="auto",
+          help="CUDA: KV キャッシュ格納形式 (auto = 既定 FP16 / int8 = grouped-64 対称量子化・262K 等の長文省 VRAM 推奨 / f16 / f32)"),
         F("--max-batched-tokens", "1ステップ総トークン予算", section="sched", placeholder="空 = 既定 (4096)"),
         F("--max-prefill-tokens", "1ステップ prefill 予算", section="sched", placeholder="空 = 既定 (3072)"),
         F("--chunk-cap", "リクエスト単位 chunk 上限", section="sched", placeholder="空 = 既定 (1024)"),
@@ -972,7 +972,7 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
                "max_context", "kv", "ple_io"},
     # llm-server: エンジン既定値に任せる任意項目は既定 OFF (--backend は既定 ON で cuda/cpu を明示)
     "llm-server": {"tokenizer", "chat_template", "device", "kv_blocks", "block_size",
-                   "kv_cache_dtype", "context_len", "max_seqs", "max_batched_tokens",
+                   "kv", "context_len", "max_seqs", "max_batched_tokens",
                    "max_prefill_tokens", "chunk_cap", "decode_prefill_tokens",
                    "decode_prefill_interval", "threads", "expert_slots", "vram_reserve_mib",
                    "expert_profile", "route_tail_skip", "route_prior", "spec"},
@@ -1765,6 +1765,39 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
     return cfg
 
 
+def _normalize_llm_server_kv(raw: str) -> str:
+    """llm-server の旧プロファイル値 (fp8 / fp16) を現行 --kv (int8 / f16) へ正規化する。"""
+    low = raw.lower()
+    if low == "fp8":
+        return "int8"
+    if low == "fp16":
+        return "f16"
+    return raw
+
+
+def _validate_llm_server_scalar(field: dict[str, Any], sval: str) -> None:
+    """llm-server (clap) が受け取れる整数 / 浮動小数か事前検証する。"""
+    ftype = field.get("type")
+    flag = field.get("flag") or field.get("key") or ""
+    label = field.get("label") or flag
+    if ftype == "int":
+        if not re.fullmatch(r"[+-]?\d+", sval):
+            if field.get("key") == "route_tail_skip":
+                raise ValueError(
+                    f"--route-tail-skip ({label}) は 0 始まりの順位整数 "
+                    f"(0=無効、Hy4-flash 推奨は 8) で指定してください (現在値: {sval})。"
+                    "スコア加算の小数は --route-prior です"
+                )
+            raise ValueError(f"{flag} ({label}) は整数で指定してください (現在値: {sval})")
+    elif ftype == "float":
+        try:
+            v = float(sval)
+        except ValueError as e:
+            raise ValueError(f"{flag} ({label}) は数値で指定してください (現在値: {sval})") from e
+        if not math.isfinite(v):
+            raise ValueError(f"{flag} ({label}) は数値で指定してください (現在値: {sval})")
+
+
 def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str,
                 binary: str, root: Path) -> list[str]:
     """バックエンド + プロファイルから最終 argv を組み立てる。"""
@@ -1843,17 +1876,27 @@ def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str
                 continue
             # 送信 ON/OFF: on dict が明示されたプロファイルのみ尊重 (無い=旧来動作=値があれば送信)
             if on is not None and field["type"] != "bool" and not field.get("required"):
-                if not bool(on.get(key, field.get("default_on", True))):
+                if (backend.get("id") == "llm-server" and key == "kv"
+                        and key not in on and "kv_cache_dtype" in on):
+                    if not bool(on.get("kv_cache_dtype", field.get("default_on", True))):
+                        continue
+                elif not bool(on.get(key, field.get("default_on", True))):
                     continue
             val = values.get(key)
+            if backend.get("id") == "llm-server" and key == "kv" and not str(val or "").strip():
+                val = values.get("kv_cache_dtype")
             if val is None:
                 continue
             sval = str(val).strip()
+            if backend.get("id") == "llm-server" and key == "kv" and sval:
+                sval = _normalize_llm_server_kv(sval)
             if field["type"] == "bool":
                 if sval.lower() in TRUTHY:
                     argv.append(field["flag"])
             else:
                 if sval and field["flag"]:
+                    if backend.get("id") == "llm-server":
+                        _validate_llm_server_scalar(field, sval)
                     argv += [field["flag"], sval]
         # FreeToken fork: 1人あたり ctx が trained 超えなら YaRN で rope を伸ばす
         # (--num-tokens は KV 総量だけで、エンジンの 1 リクエスト上限は rope テーブル)。
