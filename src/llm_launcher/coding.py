@@ -2077,7 +2077,7 @@ class CodingManager:
         外部実行は GPU を使わないため実走排他ロックを取らない (ベンチ / キャリブと共存可)。"""
         ext = params.get("external")
         if self.active_id:
-            raise CodingError("他のコーディングベンチマークが実行中です。完了を待つか取り消してください")
+            raise CodingError("他のコーディングベンチマークが実行中です。完了を待つか中断してください")
         if not ext and self.exclusive is not None and not self.exclusive.acquire(
                 f"coding:{(profile or {}).get('id', '')}"):
             raise CodingError("ベンチマーク / キャリブレーションが実行中です。完了を待つか中断してください"
@@ -2150,7 +2150,7 @@ class CodingManager:
         if not run:
             raise KeyError(rid)
         if run.get("status") not in ("queued", "running"):
-            raise CodingError("この実行は取り消せません (完了済み)")
+            raise CodingError("この実行は中断できません (完了済み)")
         self._cancel.add(rid)
 
     def delete(self, rid: str) -> None:

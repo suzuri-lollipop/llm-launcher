@@ -5,13 +5,13 @@
 VIEWS.profiles = `
   <section id="view-profiles" class="view hidden">
     <div class="row" style="margin-bottom:10px">
-      <h2 class="view-title" style="margin:0">プロファイル管理 <span class="muted">1プロファイル = 1バックエンド</span></h2>
+      <h2 class="view-title" style="margin:0">プロファイル管理 <span class="muted">1 プロファイル = 1 バックエンド</span></h2>
       <div class="grow"></div>
-      <button class="ghost need-edit" id="pm-batch-btn" onclick="toggleBatch()"><svg class=ic aria-hidden=true><use href=#i-checkbox /></svg> 一括</button>
-      <button class="ghost need-edit" onclick="exportAll()"><svg class=ic aria-hidden=true><use href=#i-download /></svg> 全部エクスポート</button>
+      <button class="ghost need-edit" id="pm-batch-btn" onclick="toggleBatch()"><svg class=ic aria-hidden=true><use href=#i-checkbox /></svg> 一括操作</button>
+      <button class="ghost need-edit" onclick="exportAll()"><svg class=ic aria-hidden=true><use href=#i-download /></svg> すべてエクスポート</button>
       <button class="ghost need-edit" onclick="$('#import-file').click()"><svg class=ic aria-hidden=true><use href=#i-upload /></svg> インポート</button>
       <input type="file" id="import-file" accept="application/json,.json" style="display:none" onchange="importFile(this)">
-      <button class="primary need-edit" title="ガイド付きでプロファイルを作成し、キャリブレーションまで実行します (インストール / ダウンロードなし)" onclick="openProfileWizard()"><svg class=ic aria-hidden=true><use href=#i-wrench /></svg> ウィザード作成</button>
+      <button class="primary need-edit" title="ガイド付きでプロファイルを作成し、キャリブレーションまで実行します (インストール / ダウンロードなし)" onclick="openProfileWizard()"><svg class=ic aria-hidden=true><use href=#i-wrench /></svg> ウィザードで作成</button>
       <button class="primary need-edit" onclick="openEditor()">＋ 新規</button>
     </div>
     <div class="row" style="margin-bottom:10px;gap:8px">
@@ -24,14 +24,14 @@ VIEWS.profiles = `
       </select>
     </div>
     <div class="filters" id="pm-filters"></div>
-    <div id="batch-bar" class="card hidden" style="border-color:#c6dafc;padding:10px 14px">
+    <div id="batch-bar" class="card notice info hidden" style="padding:10px 14px">
       <div class="row">
         <label class="row" style="gap:6px;cursor:pointer;font-size:13.5px">
           <input type="checkbox" id="pm-selall" style="width:16px;height:16px;accent-color:var(--acc)" onchange="selectAllProfiles(this.checked)"> 全選択</label>
         <b style="font-size:13.5px" id="pm-sel-count"></b>
         <span class="grow"></span>
-        <button class="ghost" style="min-height:34px;font-size:12.5px" onclick="exportSelected()">選択分エクスポート</button>
-        <button class="ghost danger" style="min-height:34px;font-size:12.5px" onclick="deleteSelected()">選択分削除</button>
+        <button class="ghost" style="min-height:34px;font-size:12.5px" onclick="exportSelected()">選択した項目をエクスポート</button>
+        <button class="ghost danger" id="pm-delsel-btn" style="min-height:34px;font-size:12.5px" onclick="deleteSelected()">選択した項目を削除</button>
       </div>
     </div>
     <div class="grid" id="profiles-grid"></div>
@@ -87,13 +87,13 @@ function renderProfiles() {
   const chips = [{id:"all", name:"すべて", n: all.length}, ...bks.map(bb =>
     ({id: bb.id, name: bb.name, n: all.filter(p => p.backend === bb.id).length}))];
   patchChips(f, chips, S.pm.backend, chips.map(bb =>
-    `<button class="fchip ${S.pm.backend===bb.id?"on":""}" onclick="S.pm.backend='${bb.id}';renderProfiles()">${esc(bb.name)} <span class="muted" style="color:inherit">${bb.n}</span></button>`).join(""),
+    `<button class="fchip ${S.pm.backend===bb.id?"on":""}" onclick="S.pm.backend='${bb.id}';userRender(renderProfiles)">${esc(bb.name)} <span class="muted" style="color:inherit">${bb.n}</span></button>`).join(""),
     "pm-filters", renderProfiles);
   $("#batch-bar").classList.toggle("hidden", !S.pm.batch);
   const ps = pmFilterSort(all);
   if (!ps.length) {
     setHtml(g, `<div class="empty">${all.length ? "条件に合うプロファイルがありません。" :
-      "プロファイルを作成すると、ここに・起動タブに並びます。<br><br><button class='primary' onclick='openProfileWizard()'>ウィザードで作成 (調整付き)</button> <button class='primary' onclick='openEditor()'>＋ プロファイルを作成</button>"}</div>`,
+      "プロファイルを作成すると、ここと「起動」タブに表示されます。<br><br><button class='primary' onclick='openProfileWizard()'>ウィザードで作成 (キャリブレーション付き)</button> <button class='primary' onclick='openEditor()'>＋ プロファイルを作成</button>"}</div>`,
       "profiles-grid", renderProfiles);
     return;
   }
@@ -113,22 +113,22 @@ function renderProfiles() {
       <div class="kvs" style="margin-top:10px">
         <span>モデル</span><span class="v ellip" title="${esc(model)}">${esc(model || "-")}</span>
         <span>エンドポイント</span><span class="v mono">${port ? esc(`${S.state.system.ip}:${port}`) : "-"}</span>
-        <span>有効パラメータ</span><span class="v">${profOnCount(p)} 個のフラグを送信</span>
+        <span>有効パラメータ</span><span class="v">${profOnCount(p)} 個のフラグを指定</span>
         <span>使用履歴</span><span class="v">${u.count ? `${u.count} 回 · 最終 ${fmtAgo(u.last)}${u.fails ? ` <span style="color:var(--err)">(異常終了 ${u.fails})</span>` : ""}` : "未使用"}</span>
-        ${p.extra_args ? `<span>追加引数(legacy)</span><span class="v ellip mono">${esc(p.extra_args)}</span>` : ""}
+        ${p.extra_args ? `<span>追加引数 (レガシー)</span><span class="v ellip mono">${esc(p.extra_args)}</span>` : ""}
         <span>更新</span><span class="v">${fmtAgo(p.updated_at)}</span>
       </div>
       ${p.note ? `<div class="muted" style="margin-top:8px">${esc(p.note)}</div>` : ""}
       <div class="row" style="margin-top:12px">
-        ${s ? `<button class="danger" onclick="stopSession('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-stop /></svg> 停止</button>`
-            : `<button class="primary" onclick="startProfile('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-play /></svg> 起動</button>`}
+        ${s ? `<button class="danger" onclick="stopSession('${s.id}')" ${S.busy[s.id]?"disabled":""}>${S.busy[s.id]?'<span class="spin"></span>':'<svg class=ic aria-hidden=true><use href=#i-stop /></svg>'} 停止</button>`
+            : `<button class="primary" onclick="startProfile('${p.id}')" ${S.busy[p.id]?"disabled":""}>${S.busy[p.id]?'<span class="spin"></span>':'<svg class=ic aria-hidden=true><use href=#i-play /></svg>'} 起動</button>`}
         <button class="need-edit" onclick="openEditor('${p.id}')">編集</button>
         <button class="need-bench" onclick="openBench('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> Bench</button>
-        ${calSupports(p.backend) ? `<button class="need-cal" title="この PC 向け調整をワンクリック実行 (Maya / Strata / FreeToken / llm-server)" onclick="calProfileQuick('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブ</button>` : ""}
-        <button class="ghost need-edit" onclick="dupProfile('${p.id}')">複製</button>
+        ${calSupports(p.backend) ? `<button class="need-cal" title="この PC 向けのキャリブレーションをワンクリック実行 (Maya / Strata / FreeToken / llm-server)" onclick="calProfileQuick('${p.id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブレーション</button>` : ""}
+        <button class="ghost need-edit" onclick="dupProfile('${p.id}')" ${S.busy["dup:"+p.id]?"disabled":""}>${S.busy["dup:"+p.id]?'<span class="spin"></span> ':""}複製</button>
         <button class="ghost need-edit" onclick="exportProfiles(['${p.id}'])">エクスポート</button>
         <span class="grow"></span>
-        ${!s ? `<button class="ghost danger need-edit" onclick="delProfile('${p.id}')">削除</button>` : ""}
+        ${!s ? `<button class="ghost danger need-edit" onclick="delProfile('${p.id}')" ${S.busy["del:"+p.id]?"disabled":""}>${S.busy["del:"+p.id]?'<span class="spin"></span> ':""}削除</button>` : ""}
       </div>
     </div>`;
   }).join("");
@@ -157,17 +157,25 @@ function syncBatchBar() {
   const c = $("#pm-sel-count"); if (c) c.textContent = `選択 ${S.pm.sel.size} 件`;
   const sa = $("#pm-selall");
   if (sa) sa.checked = S.pm.sel.size > 0 && S.pm.sel.size === (S.state.profiles || []).length;
+  const db = $("#pm-delsel-btn");
+  if (db) {
+    const busy = !!S.busy["pm-delsel"];
+    db.disabled = busy;
+    db.innerHTML = busy ? '<span class="spin"></span> 削除中…' : "選択した項目を削除";
+  }
 }
 async function deleteSelected() {
   const ids = [...S.pm.sel];
   if (!ids.length) return toast("選択されていません");
-  if (!confirm(`${ids.length} 件を削除しますか? 起動中のものはスキップされます`)) return;
-  let ok = 0, skip = 0;
-  for (const id of ids) {
-    try { await api(`/api/profiles/${id}`, {method:"DELETE"}); ok++; }
-    catch { skip++; }
-  }
-  S.pm.sel.clear(); toast(`${ok} 件削除${skip ? ` / ${skip} 件スキップ (起動中等)` : ""}`); refresh(false);
+  if (!confirm(`${ids.length} 件を削除しますか？ 稼働中のものはスキップされます`)) return;
+  await act("pm-delsel", async () => {
+    let ok = 0, skip = 0;
+    for (const id of ids) {
+      try { await api(`/api/profiles/${id}`, {method:"DELETE"}); ok++; }
+      catch { skip++; }
+    }
+    S.pm.sel.clear(); toast(`${ok} 件削除${skip ? ` / ${skip} 件スキップ (起動中等)` : ""}`);
+  });
 }
 
 /* ---- エクスポート / インポート (JSON) ---- */
@@ -214,21 +222,25 @@ async function importFile(input) {
   try {
     const data = JSON.parse(await file.text());
     const list = Array.isArray(data) ? data : (data.profiles || []);
-    if (!Array.isArray(list) || !list.length) return toast("プロファイル配列ではありません");
-    if (!confirm(`${list.length} 件をインポートしますか?`)) return;
+    if (!Array.isArray(list) || !list.length) return toast("プロファイルの配列 (JSON) ではありません");
+    if (!confirm(`${list.length} 件をインポートしますか？`)) return;
     importProfiles(list);
-  } catch (e) { toast("読み込み失敗: " + e.message); }
+  } catch (e) { toast("読み込みに失敗しました: " + e.message); }
 }
 async function dupProfile(pid) {
   const p = profileById(pid); if (!p) return;
-  try {
-    await api("/api/profiles", {method:"POST", body: {...p, name: p.name + " のコピー"}});
-    toast("複製しました"); refresh(false);
-  } catch (e) { toast("失敗: " + e.message); }
+  await act("dup:" + pid, async () => {
+    try {
+      await api("/api/profiles", {method:"POST", body: {...p, name: p.name + " のコピー"}});
+      toast("複製しました");
+    } catch (e) { toast("複製に失敗しました: " + e.message); }
+  });
 }
 async function delProfile(pid) {
-  if (!confirm("このプロファイルを削除しますか?")) return;
-  try { await api(`/api/profiles/${pid}`, {method:"DELETE"}); toast("削除しました"); refresh(false); }
-  catch (e) { toast("削除失敗: " + e.message); }
+  if (!confirm("このプロファイルを削除しますか？")) return;
+  await act("del:" + pid, async () => {
+    try { await api(`/api/profiles/${pid}`, {method:"DELETE"}); toast("削除しました"); }
+    catch (e) { toast("削除に失敗しました: " + e.message); }
+  });
 }
 

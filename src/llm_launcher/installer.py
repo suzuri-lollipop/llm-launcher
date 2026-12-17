@@ -150,7 +150,7 @@ INSTALL_SPECS: dict[str, dict[str, Any]] = {
         "venv_pip": True,                # 標準 venv+pip (upstream setup.py が -m pip を使う)
         "tools_step": True,              # strata_tools.py で純正 pip_install(runtime_packages())
         "tools_driver": "strata_tools.py",
-        "tools_label": "依存パッケージを導入 (純正セットアップ経由)",
+        "tools_label": "依存パッケージを導入 (公式セットアップ経由)",
         "check_files": [".venv/.strata-pip.json"],   # 導入の stamp (import だけだと依存未導入でも通る)
     },
     # Project Maya (https://github.com/mw00/project-maya): サブモジュール。純正 maya.sh と
@@ -984,7 +984,7 @@ class InstallManager:
         job["status"] = "running"
         self._save()
         self._append_log(job, proxy_log_line())
-        self._append_log(job, f"{name} 純正セットアップを --yes (非対話) で実行します — "
+        self._append_log(job, f"{name} 公式セットアップを --yes (非対話) で実行します — "
                               "モデルのダウンロードは再開対応です (中断しても続きから)")
         if is_maya:
             self._append_log(job, "エンジンビルド (家系別・初回 10-30 分) と pack 作成もこの中で走ります "

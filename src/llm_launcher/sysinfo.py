@@ -122,7 +122,7 @@ async def gpu_snapshot() -> dict[str, Any]:
                     if not gpus:
                         err = "nvidia-smi 出力を解析できませんでした"
                 else:
-                    err = f"nvidia-smi 失敗 (rc={proc.returncode}): {b.decode('utf-8', 'replace')[:160]}"
+                    err = f"nvidia-smi の実行に失敗しました (rc={proc.returncode}): {b.decode('utf-8', 'replace')[:160]}"
             except asyncio.TimeoutError:
                 if proc is not None and proc.returncode is None:
                     with contextlib.suppress(ProcessLookupError):
@@ -131,6 +131,6 @@ async def gpu_snapshot() -> dict[str, Any]:
                         await proc.wait()
                 err = "nvidia-smi がタイムアウトしました"
             except OSError as e:
-                err = f"nvidia-smi 起動失敗: {e}"
+                err = f"nvidia-smi を起動できませんでした: {e}"
         _gpu_cache.update(ts=time.monotonic(), gpus=gpus, error=err)
         return {"gpus": gpus, "error": err}

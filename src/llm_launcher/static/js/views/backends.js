@@ -24,7 +24,7 @@ function renderOomCard(){
   const vcol = o.level === "off" ? "var(--sub)" : `var(--${o.level === "ok" ? "acc" : o.level})`;
   const html = `
     <div class="row"><b style="font-size:15px"><svg class=ic aria-hidden=true><use href=#i-shield /></svg> OOM 対策</b>
-      <span class="muted" style="font-size:12px">重い CLI と同居する環境でモデルが最初に kill されるのを防ぐ</span>
+      <span class="muted" style="font-size:12px">重い CLI と同居する環境でモデルが真っ先に強制終了されるのを防ぎます</span>
       <span class="grow"></span>${badge}</div>
     <div class="mono" data-f="verdict" style="margin-top:8px;white-space:pre-wrap;word-break:break-all;font-size:12.5px;color:${vcol}">${esc(o.verdict)}</div>
     <div class="meter" style="margin-top:10px"><div class="m-hd"><b>空きメモリ (MemAvailable)</b>
@@ -44,7 +44,7 @@ function renderOomCard(){
       <label class="f" style="margin:0">ガード<select id="oom-mode" style="width:auto;margin-left:6px">${
         ["block","warn","off"].map(m => `<option value="${m}"${o.guard_mode === m ? " selected" : ""}>${m}</option>`).join("")}</select></label>
       <label class="row" style="gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="oom-reapply" ${o.reapply?"checked":""} style="width:16px;height:16px;accent-color:var(--acc)"> 定期再適用</label>
-      <label class="row" style="gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="oom-swift" ${o.swift_stop?"checked":""} style="width:16px;height:16px;accent-color:var(--acc)"> 逼迫時 safety stop</label>
+      <label class="row" style="gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="oom-swift" ${o.swift_stop?"checked":""} style="width:16px;height:16px;accent-color:var(--acc)"> メモリ逼迫時に安全停止</label>
       <span class="grow"></span>
       <button class="primary need-oom" onclick="saveOom()">OOM 設定を保存 / 再適用</button>
     </div>
@@ -68,8 +68,8 @@ async function saveOom(){
     S.sys.oom = o;
     stampForm($("#oom-card"));   // 保存済み = 今の入力値を基準に (dirty 解除)
     renderOomCard();
-    toast(o.level === "ok" ? "OOM 設定を適用しました" : "保存しました (権限が足りず未適用): " + o.verdict.split("\n")[0]);
-  } catch (e) { toast("保存失敗: " + e.message); }
+    toast(o.level === "ok" ? "OOM 設定を適用しました" : "保存しましたが、権限不足のため適用されていません: " + o.verdict.split("\n")[0]);
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
 }
 function bkCardInner(b) {
     const det = b.detection;
@@ -83,12 +83,12 @@ function bkCardInner(b) {
       <div class="row">
         <span class="chip ${esc(b.id)}">${esc(b.name)}</span>
         <b class="grow ellip" style="font-size:15px">${esc(b.name)}</b>
-        <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="redetect('${b.id}')">再検出</button>
+        <button class="ghost" id="bk-det-btn-${esc(b.id)}" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="redetect('${b.id}')" ${S.busy["bk-det:"+b.id]?"disabled":""}>${S.busy["bk-det:"+b.id]?'<span class="spin"></span> 検出中…':"再検出"}</button>
       </div>
       <div class="row" style="margin-top:8px">${mod} ${inst}
         ${b.installable ? (det.installed
-          ? `<button class="ghost need-install" style="min-height:28px;padding:3px 10px;font-size:12px" title="セットアップ画面で依存を入れ直します" onclick="setupTab('${b.id}')"><svg class=ic aria-hidden=true><use href=#i-box /></svg> 再インストール</button>`
-          : `<button class="primary need-install" style="min-height:28px;padding:3px 10px;font-size:12px" title="clone / .venv / ${esc(insToolLabel((S.ins || {}).tool))} をこの画面から実行します" onclick="setupTab('${b.id}')"><svg class=ic aria-hidden=true><use href=#i-box /></svg> インストール</button>`) : ""}
+          ? `<button class="ghost need-install" style="min-height:28px;padding:3px 10px;font-size:12px" title="セットアップ画面で依存を入れ直します" onclick="setupTab('${b.id}')"><svg class=ic aria-hidden=true><use href=#i-download /></svg> 再インストール</button>`
+          : `<button class="primary need-install" style="min-height:28px;padding:3px 10px;font-size:12px" title="clone / .venv / ${esc(insToolLabel((S.ins || {}).tool))} をこの画面から実行します" onclick="setupTab('${b.id}')"><svg class=ic aria-hidden=true><use href=#i-download /></svg> インストール</button>`) : ""}
         <a class="muted" href="${esc(b.repo)}" target="_blank" rel="noopener" style="font-size:12px">${esc(b.repo.replace("https://github.com/",""))}</a>
       </div>
       <div class="kvs" style="margin-top:10px">
@@ -99,11 +99,11 @@ function bkCardInner(b) {
       <label class="f">コマンド上書き <span class="muted">(空 = 既定)</span></label>
       <input type="text" class="mono" id="bk-cmd-${b.id}" value="${esc(b.command !== b.default_command ? b.command : "")}" placeholder="${esc(b.default_command)}">
       <label class="f">${b.kind === "python" ? "Python パス ({python} に展開)" : "バイナリパス ({llama_server} に展開)"}</label>
-      <input type="text" class="mono" id="bk-py-${b.id}" value="${esc(b.kind==="python" ? (b.python_override || det.python || "") : (b.binary_override || ""))}" placeholder="${b.kind==="python" ? "既定: 自動検出 (module/.venv → GUI .venv → launcher)" : "既定: 自動検出 (build/bin or PATH)"}">
-      ${b.kind === "python" ? `<div class="muted" style="font-size:11px;margin-top:3px">既定の解決順: ${esc(b.module_path)}/.venv → GUI(llm-launcher)の .venv → launcher 自身。検出は各候補で実際の import を試し、成功したものを使用します</div>` : ""}
+      <input type="text" class="mono" id="bk-py-${b.id}" value="${esc(b.kind==="python" ? (b.python_override || det.python || "") : (b.binary_override || ""))}" placeholder="${b.kind==="python" ? "既定: 自動検出 (module/.venv → GUI .venv → launcher)" : "既定: 自動検出 (build/bin または PATH)"}">
+      ${b.kind === "python" ? `<div class="muted" style="font-size:11px;margin-top:3px">既定の解決順: ${esc(b.module_path)}/.venv → GUI (llm-launcher) の .venv → launcher 自身。検出は各候補で実際の import を試し、成功したものを使用します</div>` : ""}
       <div class="row" style="margin-top:12px">
-        <button class="primary need-backend" onclick="saveBackend('${b.id}')">保存</button>
-        <button class="ghost need-backend" onclick="resetBackend('${b.id}')">リセット</button>
+        <button class="primary need-backend" id="bk-save-btn-${esc(b.id)}" onclick="saveBackend('${b.id}')" ${S.busy["bk-save:"+b.id]?"disabled":""}>${S.busy["bk-save:"+b.id]?'<span class="spin"></span> 保存中…':"保存"}</button>
+        <button class="ghost need-backend" id="bk-reset-btn-${esc(b.id)}" onclick="resetBackend('${b.id}')" ${S.busy["bk-reset:"+b.id]?"disabled":""}>${S.busy["bk-reset:"+b.id]?'<span class="spin"></span> ':""}リセット</button>
         <span class="grow"></span>
         <button class="ghost need-edit" onclick="newProfileFor('${b.id}')">このバックエンドで新規プロファイル</button>
       </div>`;
@@ -126,29 +126,63 @@ function renderBackends() {
   bs.forEach((b, i) => setHtml(cards[i], bkCardInner(b), "bk-" + b.id, renderBackends));
 }
 async function saveBackend(bid) {
+  const key = "bk-save:" + bid;
+  if (S.busy[key]) return;
   const b = backendById(bid);
   const body = {
     command: inputVal(`#bk-cmd-${bid}`) || "",
     python: b.kind === "python" ? (inputVal(`#bk-py-${bid}`) || "") : null,
     command_binary: b.kind !== "python" ? (inputVal(`#bk-py-${bid}`) || "") : null,
   };
+  const btn = $(`#bk-save-btn-${bid}`);
+  S.busy[key] = true;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 保存中…'; }
   try {
     await api(`/api/backends/${bid}`, {method:"PUT", body});
     const card = $(`#backends-grid [data-bk="${bid}"]`); if (card) stampForm(card);   // 保存済み = dirty 解除
-    toast("保存しました"); refresh(false);
-  } catch (e) { toast("失敗: " + e.message); }
+    toast("保存しました");
+    await refresh(false);
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
+  finally {
+    S.busy[key] = false;
+    const b2 = $(`#bk-save-btn-${bid}`);
+    if (b2) { b2.disabled = false; b2.textContent = "保存"; }
+  }
 }
 async function resetBackend(bid) {
-  if (!confirm("このバックエンドの上書き設定を初期化しますか?")) return;
+  const key = "bk-reset:" + bid;
+  if (S.busy[key]) return;
+  if (!confirm("このバックエンドの上書き設定をリセットしますか？")) return;
+  const btn = $(`#bk-reset-btn-${bid}`);
+  S.busy[key] = true;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> リセット'; }
   try {
     await api(`/api/backends/${bid}`, {method:"PUT", body:{reset:true}});
-    const card = $(`#backends-grid [data-bk="${bid}"]`); if (card) formReset(card);   // 既定値へ巻き戻してよい
-    toast("初期化しました"); refresh(false);
-  } catch (e) { toast("失敗: " + e.message); }
+    const card = $(`#backends-grid [data-bk="${bid}"]`);
+    if (card) { formReset(card); _htmlCache.delete(card); }   // 既定値へ巻き戻してよい + 同一 HTML でも data-base を張り直す
+    toast("リセットしました");
+    await refresh(false);
+    if (card && card.isConnected) stampForm(card);
+  } catch (e) { toast("リセットに失敗しました: " + e.message); }
+  finally {
+    S.busy[key] = false;
+    const b2 = $(`#bk-reset-btn-${bid}`);
+    if (b2) { b2.disabled = false; b2.textContent = "リセット"; }
+  }
 }
 async function redetect(bid) {
-  try { await api(`/api/backends/${bid}/detect`, {method:"POST"}); refresh(false); }
-  catch (e) { toast("検出失敗: " + e.message); }
+  const key = "bk-det:" + bid;
+  if (S.busy[key]) return;
+  const btn = $(`#bk-det-btn-${bid}`);
+  S.busy[key] = true;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 検出中…'; }
+  try { await api(`/api/backends/${bid}/detect`, {method:"POST"}); await refresh(false); }
+  catch (e) { toast("再検出に失敗しました: " + e.message); }
+  finally {
+    S.busy[key] = false;
+    const b2 = $(`#bk-det-btn-${bid}`);
+    if (b2) { b2.disabled = false; b2.textContent = "再検出"; }
+  }
 }
 function newProfileFor(bid) {
   const b = backendById(bid); if (!b) return;

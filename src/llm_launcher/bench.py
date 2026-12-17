@@ -705,7 +705,7 @@ class BenchManager:
                     sess = self.manager.sessions.get(sid) if sid else None
                     if sess and sess.get("status") in ("running", "starting", "stopping"):
                         r["error"] += (" / 自動起動したサーバーが残っています "
-                                       "(必要ならサーバータブで停止してください)")
+                                       "(必要なら「稼働中」タブで停止してください)")
                         r["server_left_running"] = True
                 changed = True
         if changed:
@@ -720,7 +720,7 @@ class BenchManager:
     async def start(self, profile: dict[str, Any], params: dict[str, Any],
                     backend_name: str) -> dict[str, Any]:
         if self.active_id:
-            raise BenchError("他のベンチマークが実行中です。完了を待つか取り消してください")
+            raise BenchError("他のベンチマークが実行中です。完了を待つか中断してください")
         if not self.claim_exclusive(f"bench:{profile['id']}"):
             raise BenchError("キャリブレーションが実行中です。完了を待つか中断してください"
                              " (同じ GPU を使うため同時に実走できません)")
@@ -769,7 +769,7 @@ class BenchManager:
         if not run:
             raise KeyError(rid)
         if run.get("status") not in ("queued", "running"):
-            raise BenchError("このベンチマークは取り消せません (完了済み)")
+            raise BenchError("このベンチマークは中断できません (完了済み)")
         self._cancel.add(rid)
 
     def delete(self, rid: str) -> None:
@@ -1033,8 +1033,8 @@ class BenchManager:
                     None)
         if not live:
             if not params.get("auto_start", True):
-                raise BenchError("プロファイルが起動していません。起動タブでスタートするか、"
-                                 "「起動済みでない場合は自動起動」を ON にしてください")
+                raise BenchError("プロファイルが起動していません。「起動」タブで起動するか、"
+                                 "「未起動ならサーバーを自動起動」を ON にしてください")
             self._progress(run, phase="launching")
             self._save(run, force=True)
             try:
@@ -1058,12 +1058,12 @@ class BenchManager:
             self._check_cancel(run)
             s = self.manager.sessions.get(sid)
             if s and s.get("status") not in ("running", "starting"):
-                raise BenchError("サーバーが起動途中で終了しました。サーバータブのログを確認してください")
+                raise BenchError("サーバーが起動途中で終了しました。「稼働中」タブのログを確認してください")
             if await asyncio.to_thread(_health_ok, f"{base}{health}", auth):
                 return
             if time.monotonic() - t0 > timeout:
-                raise BenchError(f"{timeout}s 経ってもサーバーが health に応答しません。"
-                                 "サーバータブのログを確認してください")
+                raise BenchError(f"{timeout}s 経ってもサーバーがヘルスチェックに応答しません。"
+                                 "「稼働中」タブのログを確認してください")
             await asyncio.sleep(1.5)
 
     async def _resolve_model(self, base: str,

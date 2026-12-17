@@ -281,7 +281,7 @@ def build_vllm() -> dict[str, Any]:
     fields = [
         F("--model", "モデル", placeholder="Qwen/Qwen2.5-7B-Instruct またはローカルパス"),
         F("--served-model-name", "提供モデル名", placeholder="省略時は --model"),
-        F("--tokenizer", "トークナイザ (任意)", placeholder="モデルと異なる場合のみ"),
+        F("--tokenizer", "トークナイザー (任意)", placeholder="モデルと異なる場合のみ"),
         F("--revision", "リビジョン/ブランチ (任意)"),
         F("--chat-template", "チャットテンプレートファイル (任意)"),
         F("--chat-template-content-format", "テンプレート内容形式", choices=None),
@@ -290,14 +290,14 @@ def build_vllm() -> dict[str, Any]:
         F("--quantization", "量子化"),
         F("--load-format", "ウェイト読み込み形式"),
         F("--kv-cache-dtype", "KVキャッシュ量子化", help="fp8 系で KV メモリを削減"),
-        F("--download-dir", "DLキャッシュDIR (任意)"),
+        F("--download-dir", "ダウンロード先ディレクトリ (任意)"),
         F("--trust-remote-code", "trust-remote-code"),
-        F("--seed", "乱数seed", placeholder="空=ランダム"),
+        F("--seed", "乱数シード", placeholder="空=ランダム"),
         F("--generation-config", "生成設定"),
-        F("--tensor-parallel-size", "Tensor並列数 (TP)", section="parallel"),
-        F("--pipeline-parallel-size", "Pipeline並列数 (PP)", section="parallel", placeholder="1"),
-        F("--data-parallel-size", "Data並列数 (DP)", section="parallel", placeholder="1"),
-        F("--enable-expert-parallel", "Expert並列 (MoE)", section="parallel"),
+        F("--tensor-parallel-size", "Tensor 並列数 (TP)", section="parallel"),
+        F("--pipeline-parallel-size", "Pipeline 並列数 (PP)", section="parallel", placeholder="1"),
+        F("--data-parallel-size", "Data 並列数 (DP)", section="parallel", placeholder="1"),
+        F("--enable-expert-parallel", "Expert 並列 (MoE)", section="parallel"),
         F("--distributed-executor-backend", "実行バックエンド", section="parallel", help="空=自動"),
         F("--gpu-memory-utilization", "GPUメモリ使用率", section="sched"),
         F("--cpu-offload-gb", "CPUオフロード (GB)", section="sched", placeholder="0"),
@@ -309,15 +309,15 @@ def build_vllm() -> dict[str, Any]:
         F("--enforce-eager", "eager モード (CUDA graph 無効)", section="sched"),
         F("--host", "ホスト", section="server", default="0.0.0.0"),
         F("--port", "ポート", section="server"),
-        F("--api-key", "APIキー", section="server", placeholder="設定すると Bearer 認証"),
+        F("--api-key", "API キー", section="server", placeholder="設定すると Bearer 認証"),
         F("--root-path", "ルートパス (任意)", section="server", help="リバースプロキシ配下運用時"),
         F("--uvicorn-log-level", "uvicornログレベル", section="server"),
         F("--disable-uvicorn-access-log", "accessログ無効", section="server"),
         F("--disable-fastapi-docs", "/docs 無効", section="server"),
         F("--allow-credentials", "CORS credentials", section="server"),
         F("--enable-auto-tool-choice", "auto tool choice", section="tools", help="--tool-call-parser と併用必須"),
-        F("--tool-call-parser", "ツールコールパーサ", section="tools"),
-        F("--reasoning-parser", "reasoningパーサ", section="tools"),
+        F("--tool-call-parser", "ツール呼び出しパーサー", section="tools"),
+        F("--reasoning-parser", "思考 (reasoning) パーサー", section="tools"),
         F("--enable-lora", "LoRA有効", section="tools"),
         F("--max-loras", "LoRA最大数", section="tools"),
         F("--max-lora-rank", "LoRA最大ランク", section="tools", placeholder="16"),
@@ -332,7 +332,7 @@ def build_sglang() -> dict[str, Any]:
     F = lambda flag, label, **kw: fld(b, flag, label, **kw)  # noqa: E731
     fields = [
         F("--model-path", "モデル", placeholder="Qwen/Qwen2.5-7B-Instruct またはローカルパス"),
-        F("--tokenizer-path", "トークナイザパス (任意)"),
+        F("--tokenizer-path", "トークナイザーパス (任意)"),
         F("--served-model-name", "提供モデル名 (任意)"),
         F("--chat-template", "チャットテンプレート (任意)"),
         F("--context-length", "最大コンテキスト長", placeholder="空=モデル設定に従う"),
@@ -341,13 +341,13 @@ def build_sglang() -> dict[str, Any]:
         F("--kv-cache-dtype", "KVキャッシュ量子化"),
         F("--quantization", "量子化"),
         F("--load-format", "ウェイト読み込み形式"),
-        F("--download-dir", "DLキャッシュDIR (任意)"),
+        F("--download-dir", "ダウンロード先ディレクトリ (任意)"),
         F("--revision", "リビジョン/ブランチ (任意)"),
         F("--trust-remote-code", "trust-remote-code"),
-        F("--tp-size", "Tensor並列数 (TP)", section="parallel"),
-        F("--pp-size", "Pipeline並列数 (PP)", section="parallel", placeholder="1"),
-        F("--dp-size", "Data並列数 (DP)", section="parallel", placeholder="1"),
-        F("--ep-size", "Expert並列数 (EP)", section="parallel", placeholder="1"),
+        F("--tp-size", "Tensor 並列数 (TP)", section="parallel"),
+        F("--pp-size", "Pipeline 並列数 (PP)", section="parallel", placeholder="1"),
+        F("--dp-size", "Data 並列数 (DP)", section="parallel", placeholder="1"),
+        F("--ep-size", "Expert 並列数 (EP)", section="parallel", placeholder="1"),
         F("--enable-dp-attention", "DP attention", section="parallel"),
         F("--nnodes", "ノード数", section="parallel", placeholder="1"),
         F("--node-rank", "このノードの rank", section="parallel", placeholder="0"),
@@ -376,17 +376,17 @@ def build_sglang() -> dict[str, Any]:
         F("--cpu-offload-gb", "CPUオフロード (GB)", section="exec", placeholder="0"),
         F("--base-gpu-id", "開始GPU ID", section="exec"),
         F("--gpu-id-step", "GPU IDステップ", section="exec"),
-        F("--random-seed", "乱数seed", section="exec", placeholder="空=ランダム"),
+        F("--random-seed", "乱数シード", section="exec", placeholder="空=ランダム"),
         F("--host", "ホスト", section="server", default="0.0.0.0"),
         F("--port", "ポート", section="server"),
-        F("--api-key", "APIキー", section="server", placeholder="設定すると Bearer 認証"),
-        F("--admin-api-key", "管理者APIキー (任意)", section="server"),
-        F("--tokenizer-worker-num", "トークナイザworker数", section="server"),
-        F("--detokenizer-worker-num", "デトークナイザworker数", section="server", placeholder="1"),
+        F("--api-key", "API キー", section="server", placeholder="設定すると Bearer 認証"),
+        F("--admin-api-key", "管理者 API キー (任意)", section="server"),
+        F("--tokenizer-worker-num", "トークナイザー worker 数", section="server"),
+        F("--detokenizer-worker-num", "デトークナイザー worker 数", section="server", placeholder="1"),
         F("--skip-server-warmup", "ウォームアップスキップ", section="server"),
         F("--fastapi-root-path", "ルートパス (リバースプロキシ用)", section="server"),
-        F("--tool-call-parser", "ツールコールパーサ", section="tools"),
-        F("--reasoning-parser", "reasoningパーサ", section="tools"),
+        F("--tool-call-parser", "ツール呼び出しパーサー", section="tools"),
+        F("--reasoning-parser", "思考 (reasoning) パーサー", section="tools"),
         F("--log-level", "ログレベル", section="logs"),
         F("--log-requests", "リクエスト内容をログ", section="logs"),
         F("--log-requests-level", "リクエストログ詳細度", section="logs", placeholder="0-3"),
@@ -410,8 +410,8 @@ def build_llamacpp() -> dict[str, Any]:
         F("--jinja", "Jinjaテンプレートエンジン"),
         F("--reasoning", "reasoning出力"),
         F("--lora", "LoRAアダプタ (任意)", placeholder=".gguf LoRAパス"),
-        F("--mmproj", "ビジョン射影塔 (mmproj GGUF)", placeholder="例: ~/models/mmproj-BF16.gguf",
-          help="画像入力に使う多モーダル射影塔。llama.cpp はローカル GGUF の隣を自動探索しないため、"
+        F("--mmproj", "画像プロジェクター (mmproj GGUF)", placeholder="例: ~/models/mmproj-BF16.gguf",
+          help="画像入力に使うマルチモーダル用プロジェクター。llama.cpp はローカル GGUF の隣を自動探索しないため、"
                "画像を使うなら必ず指定する (--hf-repo からのダウンロード時は自動で取られる)"),
         # common/arg.cpp に実在する multi-GPU ノブ (正表の型が弱い項目はここで明示)
         F("--device", "使用デバイス", section="parallel", ftype="str", placeholder="例: CUDA0,CUDA1 (空=自動)"),
@@ -431,10 +431,10 @@ def build_llamacpp() -> dict[str, Any]:
         F("--cache-type-k", "KVキャッシュ型 (K)", section="cache", help="q8_0 等でVRAM削減"),
         F("--cache-type-v", "KVキャッシュ型 (V)", section="cache"),
         F("--defrag-thold", "KV defrag閾値", section="cache", ftype="float", placeholder="有効時 0.1 程度"),
-        F("--spec-type", "推測的デコード方式", section="exec"),
+        F("--spec-type", "投機デコード方式", section="exec"),
         F("--host", "ホスト", section="server", default="0.0.0.0"),
         F("--port", "ポート", section="server"),
-        F("--api-key", "APIキー", section="server", placeholder="設定すると Bearer 認証"),
+        F("--api-key", "API キー", section="server", placeholder="設定すると Bearer 認証"),
         F("--no-webui", "WebUI を無効化", section="server"),
         F("--webui-path", "WebUI静的ファイル先 (任意)", section="server"),
         F("--metrics", "/metrics (Prometheus)", section="server"),
@@ -450,7 +450,7 @@ def build_llamacpp() -> dict[str, Any]:
         F("--repeat-penalty", "反復ペナルティ", section="sampling"),
         F("--presence-penalty", "presence ペナルティ", section="sampling"),
         F("--frequency-penalty", "frequency ペナルティ", section="sampling"),
-        F("--seed", "乱数seed", section="sampling", placeholder="-1=ランダム"),
+        F("--seed", "乱数シード", section="sampling", placeholder="-1=ランダム"),
     ]
     return _backend_meta(b, fields)
 
@@ -467,10 +467,10 @@ def build_freetoken(bid: str = "freetoken") -> dict[str, Any]:
         F("--max-output-tokens", "最大出力トークン", default="32768",
           placeholder="空=エンジン既定", help="max_tokens 省略時の1応答の生成上限。コード生成向け既定 32K"),
         F("--sampling-defaults", "サンプリング既定"),
-        F("--tp-size", "Tensor並列数 (TP)", section="parallel"),
+        F("--tp-size", "Tensor 並列数 (TP)", section="parallel"),
         F("--gpu", "GPUデバイス指定", section="parallel", placeholder="0 または 0,1 (空=自動)"),
         F("--cuda-graph-max-bs", "CUDA graph 最大bs", section="parallel", placeholder="自動"),
-        F("--num-tokenizer", "トークナイザ数", section="parallel", placeholder="自動"),
+        F("--num-tokenizer", "トークナイザー数", section="parallel", placeholder="自動"),
         F("--disable-pynccl", "PyNCCL 無効", section="parallel"),
         F("--dummy-weight", "ダミーウェイト (動作確認用)", section="parallel"),
         F("--max-running-requests", "最大実行中リクエスト", section="sched", placeholder="自動"),
@@ -513,16 +513,16 @@ def build_freetoken(bid: str = "freetoken") -> dict[str, Any]:
           help="既定は FreeToken クライアント用 origin。Web から叩く場合は * 等を追加"),
         F("--enable-cache-report", "キャッシュレポート", section="server"),
         F("--shell-mode", "シェルモード (対話)", section="server", help="Webサーバーではなく対話シェルで起動する"),
-        F("--tool-call-parser", "ツールコールパーサ", section="tools"),
-        F("--reasoning-parser", "reasoningパーサ", section="tools"),
+        F("--tool-call-parser", "ツール呼び出しパーサー", section="tools"),
+        F("--reasoning-parser", "思考 (reasoning) パーサー", section="tools"),
         F("--decode-log-interval", "decodeログ間隔", section="logs"),
     ]
     if bid == "freetoken-fork":
         # fork ソース (suzuri/develop) の server/args.py に実在する fork 独自の追加項目。
         # 型・choices・既定値は fields/freetoken-fork.json 正表 (gen_fields 生成) から解決される。
         fields += [
-            F("--mmproj", "ビジョン射影塔 (mmproj GGUF)", placeholder="例: ~/.local/share/Freetoken-data/models/…/mmproj-BF16.gguf",
-              help="GGUF モデルのビジョン射影塔。省略時はモデルファイルと同じフォルダの *mmproj*.gguf を"
+            F("--mmproj", "画像プロジェクター (mmproj GGUF)", placeholder="例: ~/.local/share/Freetoken-data/models/…/mmproj-BF16.gguf",
+              help="GGUF モデルのマルチモーダル用プロジェクター。省略時はモデルファイルと同じフォルダの *mmproj*.gguf を"
                    "自動探索 (BF16 > F32 > F16)。量子化がサブフォルダ・mmproj がルートの repo"
                    " (Qwen4-35B-A3B 等) では自動探索されないため、Wizard は DL 時に --mmproj を自動設定する"),
             F("--image-max-tokens", "画像最大トークン", placeholder="自動"),
@@ -532,7 +532,7 @@ def build_freetoken(bid: str = "freetoken") -> dict[str, Any]:
             F("--kv-cache-quant-scale", "KV量子化スケール", section="cache", ftype="float", placeholder="1.0"),
             F("--mm-embed-cache-device", "画像埋め込みキャッシュDEV", section="cache"),
             F("--mm-encoder-weights", "エンコーダ重み配置", section="cache"),
-            F("--allowed-local-media-path", "ローカルメディア許可DIR", section="server",
+            F("--allowed-local-media-path", "ローカルメディア許可ディレクトリ", section="server",
               help="file:// 画像参照の読み込み許可ディレクトリ"),
             F("--allowed-media-domains", "メディアURL許可domain", section="server",
               placeholder="カンマ区切り", help="クライアント指定の画像URLのホスト許可リスト"),
@@ -546,7 +546,7 @@ def build_freetoken(bid: str = "freetoken") -> dict[str, Any]:
               help="入力埋め込みテーブルをbf16のまま保持 (既定はfp8-e4m3化してVRAMをMoEスロットへ回す)"),
             F("--no-decode-fetch-overlap", "デコードfetch overlap無効", section="exec", ftype="bool",
               help="MoEデコードのhit/missフェッチオーバーラップを無効化 (既定ON、無効化で直列化し低速)"),
-            F("--speculative-algorithm", "推測的デコード", section="exec",
+            F("--speculative-algorithm", "投機デコード", section="exec",
               choices=["mtp", "dflash", "dspark"],
               help="mtp = チェックポイントの MTP ヘッドで先読みしデコードを高速化 (Qwen3.5 / 3.6 / 3.8 系)。"
                    "dflash は別途ドラフト checkpoint (--speculative-draft-model-path) が必要。"
@@ -595,7 +595,7 @@ def build_strata(bid: str = "strata") -> dict[str, Any]:
           help="setup.sh / setup.py が生成する実行設定。モデル・コンテキスト長・MTP などはこの args に入る"),
         F("--engine", "エンジン", default="strata",
           help="strata = 実エンジン / mock = モデル不要の偽エンジン (API 疎通確認用)"),
-        F("--tokenizer", "トークナイザ DIR",
+        F("--tokenizer", "トークナイザーディレクトリ",
           help="空 = config の tokenizer (setup が設定済み。通常は触らない)"),
         F("--gpu", "GPU 指定", section="parallel", placeholder="0 / 0,2 (層分割)",
           help="nvidia-smi の番号。空 = config の gpu"),
@@ -618,14 +618,14 @@ def build_strata(bid: str = "strata") -> dict[str, Any]:
         F("--host", "ホスト", section="server", default="0.0.0.0",
           help="0.0.0.0 で LAN 公開 (その場合は APIキーを推奨)。127.0.0.1 = この PC のみ"),
         F("--port", "ポート", section="server", default="8080"),
-        F("--api-key", "APIキー", section="server", placeholder="key1,key2",
+        F("--api-key", "API キー", section="server", placeholder="key1,key2",
           help="/v1/* で Bearer / x-api-key を必須 (--host 0.0.0.0 と併用)。カンマ区切りで複数"),
         F("--open", "起動時にブラウザを開く", section="server"),
         F("--api-monitor", "/api-monitor 有効", section="server",
           help="直近 100 リクエストのプロンプト/回答をメモリ保持"),
         F("--fit-max-tokens", "max_tokens を残り長さに clamp", section="server",
           help="OFF はコンテキスト超過を 400 で拒否 (llama.cpp と同じ既定)"),
-        F("--slot-save-path", "スロット保存 DIR", section="server",
+        F("--slot-save-path", "スロット保存先ディレクトリ", section="server",
           help="POST /slots/0?action=save|restore (llama-server 互換 API) を有効化"),
         F("--before-load", "再ロード前に実行するコマンド", section="server",
           placeholder="例: 他サーバーのモデルを降ろすスクリプト"),
@@ -705,7 +705,7 @@ def build_maya() -> dict[str, Any]:
         F("--host", "ホスト", section="server", default="0.0.0.0",
           help="0.0.0.0 で LAN 公開 (その場合は APIキーを推奨)。127.0.0.1 = この PC のみ"),
         F("--port", "ポート", section="server", default="8080"),
-        F("--api-key", "APIキー", section="server", placeholder="LAN 公開時は必須",
+        F("--api-key", "API キー", section="server", placeholder="LAN 公開時は必須",
           help="API クライアントとダッシュボードにキーを必須化する"),
     ]
     return _backend_meta(b, fields)
@@ -738,7 +738,7 @@ def build_basalt() -> dict[str, Any]:
           placeholder="dynamic / off / cpu / GPU番号",
           help="dynamic = エンジン内実行 (expert-cache 枠を間借り、常駐 VRAM なし・既定) / off = 画像拒否 / "
                "cpu = 低速だが VRAM 不使用 / GPU番号 = サイドカーをそのカードに常駐。未設定のまま保存すると画像は使えない"),
-        F("--tokenizer", "トークナイザ DIR",
+        F("--tokenizer", "トークナイザーディレクトリ",
           help="空 = リポジトリの pack/full/tokenizer (mock エンジン用。通常は触らない)"),
         # コンテキスト長 / KV 形式はモデル項目 (basalt_config.json の models[] に入る)。
         # section 省略だと既定の model に暗黙で入るため明示する
@@ -748,7 +748,7 @@ def build_basalt() -> dict[str, Any]:
                "KV はプールから各スロットへ必要量だけ配られる。設定 JSON の models に書かれる"),
         F("--kv", "KV キャッシュ形式", section="model", placeholder="空=モデル既定 (fp16)",
           choices=["fp16", "int8", "fp8", "nvfp4", "k8v5", "q4_0", "k8v4"],
-          help="家系で受け入れ値が違う (設定 JSON の models に書かれ、不正値は起動を拒否される): "
+          help="系統で受け入れ値が違う (設定 JSON の models に書かれ、不正値は起動を拒否される): "
                "Qwen3.8-Flash-Next / Qwen4-35B = fp16,int8,q4_0,nvfp4,k8v4,k8v5 / "
                "Qwen3.8-27B・Qwen3.6-35B = fp16,int8,nvfp4,k8v5 / Hy4-flash・Gemma 4 = fp16,fp8 / "
                "DeepSeek-V4.1・ERNIE 5.5 = fp8,fp16 / Inkling-2-Mini = fp16,fp8,int8,nvfp4"),
@@ -769,8 +769,8 @@ def build_basalt() -> dict[str, Any]:
           help="ram=起動時に表ごと RAM へ取り込み、行取得を RAM 読み速さにする (Hy4-flash は約59GiB 必要)。"
                "direct (エンジン既定) は pack を 4 KiB ランダム読みで行単位に読み、DirectFile の 256 スレッドで"
                "発行するため、256K 級の長プロンプトでは --stall-seconds 既定60秒の stall 停止を招く "
-               "(2026-12-12 Qwen4-35B-A3B 実測) — このランチャーは PLE 表を持つ家系では RAM に載る箱で ram を"
-               "強制し direct を選ばせない。PLE 非搭載の家系はエンジンが起動を拒否する "
+               "(2026-12-12 Qwen4-35B-A3B 実測) — このランチャーは PLE 表を持つ系統では RAM に収まるマシンで ram を"
+               "強制し direct を選ばせない。PLE 非搭載の系統はエンジンが起動を拒否する "
                "(Inkling-2-Mini / Gemma 4 / ERNIE 5.5 / Qwen3.8-27B / Qwen3.6 / GLM)。設定 JSON の engine にはいる"),
         F("--stall-seconds", "無進捗でエンジンを停止する秒", section="sched", default_on=False,
           ftype="int", placeholder="空=既定 (60。0=停止しない)",
@@ -809,7 +809,7 @@ def build_basalt() -> dict[str, Any]:
         F("--host", "ホスト", section="server", default="0.0.0.0",
           help="0.0.0.0 で LAN 公開 (その場合は APIキーを推奨)。127.0.0.1 = この PC のみ"),
         F("--port", "ポート", section="server", default="8080"),
-        F("--api-key", "APIキー", section="server", placeholder="key (コマンドラインのみ)",
+        F("--api-key", "API キー", section="server", placeholder="key (コマンドラインのみ)",
           help="/v1/* で Bearer / x-api-key を必須 (--host 0.0.0.0 と併用)。--config には書けない"),
         F("--open", "起動時にブラウザを開く", section="server", default_on=False,
           help="モデルが ready になった時点でローカルページ ( stats ページ) を開く"),
@@ -823,7 +823,7 @@ def build_basalt() -> dict[str, Any]:
           help="この origin の Web ページに /v1/* を使わせる (追記で複数可)"),
         F("--image-url-host", "画像 URL 許可 HOST[:PORT]", section="server",
           placeholder="例: img.example.com", help="他マシンからのリクエストの http(s) 画像 URL をこの host に限定 (追記で複数可)"),
-        F("--image-dir", "画像ファイル許可 DIR", section="server",
+        F("--image-dir", "画像ファイル許可ディレクトリ", section="server",
           placeholder="例: module/basalt/models", help="他マシンからのリクエストにこの配下のファイルを名指しさせる (追記で複数可)"),
         F("--image-remote-only", "自マシンも remote 扱い", section="server", default_on=False,
           help="自マシンのリクエストにも data: URL と許可 host/dir のみ通す (プロキシ併用環境向け)"),
@@ -853,9 +853,9 @@ def build_llm_server() -> dict[str, Any]:
         F("--model", "モデル (.gguf / .basalt)",
           placeholder="GGUF (分割は先頭シャード) または .basalt ファイル",
           help="GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等) または Basalt .basalt v2 パック (Hy4-flash)"),
-        F("--tokenizer", "トークナイザ DIR (任意)",
-          placeholder="空 = モデル内蔵トークナイザ",
-          help="HF トークナイザディレクトリ (tokenizer.json)。省略時はモデル内蔵語彙を使用"),
+        F("--tokenizer", "トークナイザーディレクトリ (任意)",
+          placeholder="空 = モデル内蔵トークナイザー",
+          help="HF トークナイザーディレクトリ (tokenizer.json)。省略時はモデル内蔵語彙を使用"),
         F("--chat-template", "チャットテンプレート (Jinja・任意)",
           placeholder="空 = モデル既定"),
         F("--device", "CUDA デバイス番号", section="parallel", placeholder="0"),
@@ -884,16 +884,16 @@ def build_llm_server() -> dict[str, Any]:
                "GPU ホットティア + NUMA CPU / PCIe ストリーミングで実行"),
         F("--expert-profile", "エキスパートプロファイル (.prof)", section="cache",
           placeholder="例: module/basalt/data/profiles/hy4flash-42x512.prof",
-          help="Basalt ルーティングプロファイル (.prof) で GPU エキスパートティアを起動時に事前充填"),
+          help="Basalt ルーティングプロファイル (.prof) で GPU エキスパートティアを起動時に事前ロード"),
         F("--expert-slots", "GPU 常駐エキスパートスロット数", section="cache",
           placeholder="空 = 空き VRAM から自動決定"),
         F("--vram-reserve-mib", "VRAM 予約空き容量 (MiB)", section="cache", placeholder="1536"),
-        F("--cpu-experts", "非駐留エキスパートを CPU 計算", section="cache",
-          help="CUDA: GPU 非駐留エキスパートを NUMA-striped RAM から CPU 計算 (.basalt + --host-experts 時は自動有効)"),
+        F("--cpu-experts", "非常駐エキスパートを CPU 計算", section="cache",
+          help="CUDA: GPU 非常駐エキスパートを NUMA-striped RAM から CPU 計算 (.basalt + --host-experts 時は自動有効)"),
         F("--no-cpu-experts", "CPU エキスパート計算を無効化", section="cache",
           help="CUDA: NUMA CPU ティアを無効化し PCIe ストリーミングで実行"),
         F("--no-decode-pcie-split", "decode 時 CPU+PCIe ハイブリッド分散を無効化", section="cache",
-          help="CUDA: decode/verify の非駐留エキスパートを GPU0/GPU1 PCIe ストリーミングへ分散せず CPU のみで実行"),
+          help="CUDA: decode/verify の非常駐エキスパートを GPU0/GPU1 PCIe ストリーミングへ分散せず CPU のみで実行"),
         F("--no-stage-experts", "エキスパートの RAM コピーを無効化 (mmap)", section="cache",
           help=".basalt パックのエキスパートを匿名 RAM へコピーせず mmap から読む"),
         F("--pin-experts", "エキスパートバッファを page-lock", section="cache",
@@ -903,17 +903,17 @@ def build_llm_server() -> dict[str, Any]:
         F("--no-warm-engram", "Engram バックグラウンド温めを無効化", section="cache"),
         F("--backend", "計算バックエンド", section="exec", choices=["cuda", "cpu"], default="cuda",
           help="cuda = NVIDIA GPU (CUDA ビルド) / cpu = CPU (AVX2 / 純 Rust FP32 参照)"),
-        F("--spec", "投機的デコード最大ドラフト数 (DFly2)", section="exec",
+        F("--spec", "投機デコード最大ドラフト数 (DFly2)", section="exec",
           placeholder="空 = 自動 (.basalt は既定 5) / 0 = 無効"),
         F("--no-suffix-draft", "n-gram SuffixDrafter 併用を無効化", section="exec",
           help="履歴 n-gram サフィックス一致による 0ms バイパスおよび DFly2 の最大窓 8 拡張を無効化"),
         F("--route-tail-skip", "損失的ルーティング: tail-skip 順位", section="exec",
           placeholder="0 = 無効 / Hy4-flash (top-16) 推奨は 8 (4 以下は非推奨)",
-          help="CUDA decode 窓限定: 非駐留エキスパートの順位が R 以下 (0 始まり) ならスキップ。"
-               "Hy4-flash (top-16) では 8 が速度・精度バランス良好。4 以下は非駐留エキスパートの 75% 以上を落とし DFly2 採択率が急落するため非推奨"),
-        F("--route-prior", "損失的ルーティング: GPU 駐留バイアス", section="exec",
+          help="CUDA decode 窓限定: 非常駐エキスパートの順位が R 以下 (0 始まり) ならスキップ。"
+               "Hy4-flash (top-16) では 8 が速度・精度バランス良好。4 以下は非常駐エキスパートの 75% 以上を落とし DFly2 採択率が急落するため非推奨"),
+        F("--route-prior", "損失的ルーティング: GPU 常駐バイアス", section="exec",
           placeholder="0 = 無効",
-          help="CUDA decode 窓限定: GPU 駐留エキスパートの選択スコアに L を加算してヒット率を向上"),
+          help="CUDA decode 窓限定: GPU 常駐エキスパートの選択スコアに L を加算してヒット率を向上"),
         F("--no-c-kernels", "C/AVX2/ASM カーネル無効 (CPU/ホスト)", section="exec",
           help="C/AVX2/x86_64 ASM ホストカーネル (量子化 GEMV・FP32 4-acc dot・Engram E4M3 先読み LUT・"
                "CPU MoE Phase-2 リダクション) を無効化して純 Rust 参照パスへ切替"),
@@ -1087,9 +1087,9 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "module_path": "module/strata", "kind": "python",
         "desc": "MoE エキスパートを RAM/SSD に階層化して consumer GPU で大型モデルを動かすエンジン"
                 " (OpenAI/Anthropic 互換)。初回はセットアップタブ (📦) で .venv・依存パッケージを入れ"
-                " (Maya と同じく純正の pip step 経由)、エンジン受信 / ビルド・モデル設定"
+                " (Maya と同じく公式の pip step 経由)、エンジンの取得 / ビルド・モデル設定"
                 " (選択・ダウンロード・strata-<model>.json 生成) はセットアップ画面 ② が"
-                "純正 setup.py を非対話で走らせて完結させる。手動なら module/strata で setup.sh も可。",
+                "公式 setup.py を非対話で走らせて完結させる。手動なら module/strata で setup.sh も可。",
         # serve/server.py は __file__ から自リポジトリを解決するので cwd 依存ではない。
         # 0.2.16+ は terminal/serve/server.py (backend_for が実 location に解決する)
         "default_command": "{python} {root}/module/strata/serve/server.py",

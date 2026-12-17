@@ -4,7 +4,7 @@
 "use strict";
 VIEWS.home = `
   <section id="view-home" class="view">
-    <h2 class="view-title">ダッシュボード <span class="muted" id="home-clock">--:--:--</span></h2>
+    <h2 class="view-title">ホーム <span class="muted" id="home-clock">--:--:--</span></h2>
     <div id="home-notices"></div>
     <div class="tiles" id="home-tiles"></div>
     <div class="dash-2col" style="margin-top:12px">
@@ -70,35 +70,35 @@ function renderHomeNotices(){
   const el = $("#home-notices"); const notes = [];
   const o = S.sys && S.sys.oom;
   if (o) {
-    if (o.level === "warn") notes.push(`<div class="card" style="border-color:#f0c674;background:#fef7e0">
+    if (o.level === "warn") notes.push(`<div class="card notice warn">
       <div class="row"><b style="color:var(--warn)"><svg class=ic aria-hidden=true><use href=#i-shield /></svg> OOM 対策が効いていません</b><span class="grow"></span>
-      <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="switchTab('backends')">OOM 対策設定へ →</button></div>
+      <button class="ghost sm" onclick="switchTab('backends')">OOM 対策設定へ →</button></div>
       <div class="muted mono" style="margin-top:4px;white-space:pre-wrap;word-break:break-all">${esc(o.verdict)}</div></div>`);
-    if (o.state === "crit") notes.push(`<div class="card" style="border-color:#f5c0bb;background:#fce8e6">
+    if (o.state === "crit") notes.push(`<div class="card notice err">
       <div class="row"><b style="color:var(--err)"><svg class=ic aria-hidden=true><use href=#i-error /></svg> メモリ逼迫: 空き ${esc(o.available_gb)}GB / 予約 ${esc(o.min_available_gb)}GB</b><span class="grow"></span>
       <span class="muted">スワップ ${fmtGB(o.swap_free)} 空き</span></div>
       <div class="muted" style="margin-top:4px">この状態で起動すると OOM kill される可能性が高いです。重いプロセス (Cline 等) を止めるか、稼働中のサーバーを停止してください。</div></div>`);
-    else if (o.state === "warn") notes.push(`<div class="card" style="border-color:#f0c674;background:#fef7e0">
-      <div class="row"><b style="color:var(--warn)"><svg class=ic aria-hidden=true><use href=#i-alert /></svg> メモリが少なくなってきます: 空き ${esc(o.available_gb)}GB (予約 ${esc(o.min_available_gb)}GB)</b></div></div>`);
-    if (o.oom_kills) notes.push(`<div class="card" style="border-color:#f5c0bb;background:#fce8e6">
+    else if (o.state === "warn") notes.push(`<div class="card notice warn">
+      <div class="row"><b style="color:var(--warn)"><svg class=ic aria-hidden=true><use href=#i-alert /></svg> メモリが少なくなっています: 空き ${esc(o.available_gb)}GB (予約 ${esc(o.min_available_gb)}GB)</b></div></div>`);
+    if (o.oom_kills) notes.push(`<div class="card notice err">
       <div class="row"><b style="color:var(--err)"><svg class=ic aria-hidden=true><use href=#i-error /></svg> cgroup 内で OOM kill が ${esc(o.oom_kills)} 回発生</b><span class="grow"></span>
       <span class="muted mono">${esc(o.self_unit || "unit 不明")}${o.oomd ? " / systemd-oomd 動作中" : ""}</span></div>
       <div class="muted" style="margin-top:4px">セッションの異常終了ログと照合してください。モデル側が犠牲になっているなら保護設定を見直してください。</div></div>`);
   }
   const broken = (S.state.backends||[]).filter(b => !b.detection.installed);
-  if (broken.length) notes.push(`<div class="card" style="border-color:#f5c0bb;background:#fce8e6">
+  if (broken.length) notes.push(`<div class="card notice err">
     <div class="row"><b style="color:var(--err)"><svg class=ic aria-hidden=true><use href=#i-alert /></svg> ${broken.length} 個のバックエンドが未検出</b><span class="grow"></span>
-    <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="switchTab('backends')">設定へ →</button></div>
-    <div class="muted" style="margin-top:4px">${broken.map(b=>esc(b.name)).join(", ")} — インポート/ビルドが見つかりません</div></div>`);
+    <button class="ghost sm" onclick="switchTab('backends')">設定へ →</button></div>
+    <div class="muted" style="margin-top:4px">${broken.map(b=>esc(b.name)).join(", ")} — モジュールの import またはビルド済みバイナリが見つかりません</div></div>`);
   const failed = (S.state.sessions||[]).filter(s => s.status === "failed").slice(0,1);
-  for (const s of failed) notes.push(`<div class="card" style="border-color:#f5c0bb;background:#fce8e6">
-    <div class="row"><b style="color:var(--err)"><svg class=ic aria-hidden=true><use href=#i-block /></svg> 異常終了: ${esc(s.profile_name)}</b><span class="grow"></span>
+  for (const s of failed) notes.push(`<div class="card notice err">
+    <div class="row"><b style="color:var(--err)"><svg class=ic aria-hidden=true><use href=#i-error /></svg> 異常終了: ${esc(s.profile_name)}</b><span class="grow"></span>
     <span class="muted">${fmtAgo(s.finished_at)}</span>
-    <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="switchTab('history');openLog('${s.id}')">ログ確認 →</button></div>
+    <button class="ghost sm" onclick="switchTab('history');openLog('${s.id}')">ログ確認 →</button></div>
     ${s.error?`<div class="muted mono" style="margin-top:4px;color:var(--err);word-break:break-all">${esc(s.error)}</div>`:""}</div>`);
-  if (!S.state.profiles.length) notes.push(`<div class="card" style="border-color:#c6dafc">
+  if (!S.state.profiles.length) notes.push(`<div class="card notice info">
     <div class="row"><b><svg class=ic aria-hidden=true><use href=#i-info /></svg> ようこそ</b><span class="grow"></span>
-    <button class="primary" style="min-height:32px;padding:4px 12px;font-size:12.5px" onclick="openEditor()">＋ プロファイル作成</button></div>
+    <button class="primary sm" onclick="openEditor()">＋ プロファイルを作成</button></div>
     <div class="muted" style="margin-top:4px">まずプロファイルを作成して、起動するサーバーを設定しましょう。</div></div>`);
   setHtml(el, notes.join(""), "home-notices", renderHome);
 }
@@ -113,12 +113,12 @@ function renderHomeTiles(){
   const gpuLoad = S.sys && S.sys.gpus && S.sys.gpus.length
     ? Math.round(S.sys.gpus.reduce((a,g)=>a+(g.util||0),0)/S.sys.gpus.length) : null;
   const tiles = [
-    {k:"ok", ic:"<svg class=ic aria-hidden=true><use href=#i-circle /></svg>", v:`${ready}`, s:`稼働中 / 起動含め ${running}`, t:"稼働中", go:"running"},
+    {k:"ok", ic:"<svg class=ic aria-hidden=true><use href=#i-monitor /></svg>", v:`${ready}`, s:`稼働中 (起動中を含め ${running})`, t:"稼働中", go:"running"},
     {k:"acc", ic:"<svg class=ic aria-hidden=true><use href=#i-clipboard /></svg>", v:`${S.state.profiles.length}`, s:"プロファイル", t:"起動画面", go:"launch"},
     {k: installed===totalB?"ok":"warn", ic:"<svg class=ic aria-hidden=true><use href=#i-puzzle /></svg>", v:`${installed}/${totalB}`, s:"バックエンド検出", t:"バックエンド", go:"backends"},
-    {k: gpuLoad==null?"":(gpuLoad>=90?"err":gpuLoad>=70?"warn":"ok"), ic:"<svg class=ic aria-hidden=true><use href=#i-game /></svg>", v: gpuLoad==null?"-":gpuLoad+"%", s:"GPU 平均使用率", t:"", go:""},
-    {k: recentFails?"err":"", ic:"<svg class=ic aria-hidden=true><use href=#i-block /></svg>", v:`${recentFails}`, s:"異常終了履歴", t:"セッション履歴", go:"history"},
-    {k:"", ic:"<svg class=ic aria-hidden=true><use href=#i-speed /></svg>", v: h&&h.uptime?upHuman(h.uptime):"-", s:"ホスト稼働時間", t:"", go:""},
+    {k: gpuLoad==null?"":(gpuLoad>=90?"err":gpuLoad>=70?"warn":"ok"), ic:"<svg class=ic aria-hidden=true><use href=#i-chip /></svg>", v: gpuLoad==null?"-":gpuLoad+"%", s:"GPU 平均使用率", t:"", go:""},
+    {k: recentFails?"err":"", ic:"<svg class=ic aria-hidden=true><use href=#i-error /></svg>", v:`${recentFails}`, s:"異常終了履歴", t:"セッション履歴", go:"history"},
+    {k:"", ic:"<svg class=ic aria-hidden=true><use href=#i-clock /></svg>", v: h&&h.uptime?upHuman(h.uptime):"-", s:"ホスト稼働時間", t:"", go:""},
   ];
   setHtml($("#home-tiles"), tiles.map(t=>
     `<button class="tile ${t.k}" ${t.go?`onclick="switchTab('${t.go}')"`:""} title="${esc(t.t||"")}">
@@ -177,7 +177,7 @@ function renderHomeMeters(){
   if (h.disk) html += meter("ディスク", h.disk.used, h.disk.total, (u,t)=>`${fmtGB(u)} / ${fmtGB(t)}`);
   if (h.load && h.cpu_count){
     const pct = Math.min(100, h.load[0]/h.cpu_count*100);
-    html += `<div class="meter"><div class="m-hd"><b>CPU負荷</b><span class="r">${h.load[0].toFixed(2)} / ${h.cpu_count} cores</span></div>
+    html += `<div class="meter"><div class="m-hd"><b>CPU 負荷</b><span class="r">${h.load[0].toFixed(2)} / ${h.cpu_count} コア</span></div>
       <div class="mbar"><i class="${meterPct(pct)}" style="width:${pct}%"></i></div></div>`;
   }
   const out = html || `<span class="muted">計測項目なし</span>`;
@@ -195,9 +195,9 @@ const VRAM_PARTS = [
   {k:"swa", label:"SWA", c:"#1a73e8"},
   {k:"moe", label:"MoE", c:"#b06000"},
   {k:"mamba", label:"GDN", c:"#8430ce"},
-  {k:"overhead", label:"予備", c:"#9aa0a6"},
-  {k:"residual", label:"残余", c:"#bdc1c6"},
-  {k:"free", label:"空き(推定)", c:"#f1f3f4"},
+  {k:"overhead", label:"オーバーヘッド", c:"#9aa0a6"},
+  {k:"residual", label:"その他", c:"#bdc1c6"},
+  {k:"free", label:"空き (推定)", c:"var(--surface-3)"},
 ];
 function vramRowsForGpu(g){
   const out = [];
@@ -251,7 +251,7 @@ function renderHomeGpus(){
   const el = $("#home-gpus"); const s = S.sys;
   if (s === undefined){ setHtml(el, `<span class="muted"><span class="spin"></span> GPU 検出中…</span>`, "home-gpus", renderHomeGpus); return; }
   if (s === null || !s.gpus || !s.gpus.length){
-    setHtml(el, `<span class="muted">${esc((s&&s.error)||"GPU がありません")}</span>`, "home-gpus", renderHomeGpus); return;
+    setHtml(el, `<span class="muted">${esc((s&&s.error)||"GPU が見つかりません")}</span>`, "home-gpus", renderHomeGpus); return;
   }
   /* カードの顔ぶれ (UUID / index) が変わらない限り in-place 更新: メーターは幅と
      数値だけ (width トランジション維持)、温度 / 電力はテキストだけ、VRAM 割り当て
@@ -282,7 +282,7 @@ function renderHomeLive(){
   const c = $("#home-live-count"); c.className = "badge " + (live.some(s=>s.ready)?"ok":"info");
   const ch = `<span class="dot"></span>${live.length}`;
   if (c.innerHTML !== ch) c.innerHTML = ch;
-  if (!live.length){ setHtml(el, `<div class="empty" style="padding:16px 12px">起動中のサーバーはありません。<br>
+  if (!live.length){ setHtml(el, `<div class="empty" style="padding:16px 12px">稼働中のサーバーはありません。<br>
     <button class="primary" style="margin-top:10px" onclick="switchTab('launch')"><svg class=ic aria-hidden=true><use href=#i-play /></svg> 起動する</button></div>`, "home-live", renderHome); return; }
   const html = live.map(s=>{
     const url = s.port?`http://${esc(S.state.system.ip)}:${s.port}`:"";
@@ -291,11 +291,11 @@ function renderHomeLive(){
       <span class="chip ${esc(s.backend)}">${esc(s.backend_name)}</span>
       <b class="grow ellip" style="font-size:13.5px">${esc(s.profile_name)}</b>
       <span class="lact">
-        ${url?`<a class="btn" style="min-height:0;padding:4px 8px;font-size:12px" href="${url}" target="_blank" rel="noopener" title="OpenAI互換APIのルートを開く">:${s.port}↗</a>`:""}
-        ${s.ready?`<button class="ghost" style="min-height:0;padding:4px 8px;font-size:12px" title="プレイグラウンドでチャット" onclick="openPlayground('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-flask /></svg></button>`:""}
+        ${url?`<a class="btn" style="min-height:0;padding:4px 8px;font-size:12px" href="${url}" target="_blank" rel="noopener" title="OpenAI 互換 API のルートを開く">:${s.port}↗</a>`:""}
+        ${s.ready?`<button class="ghost" style="min-height:0;padding:4px 8px;font-size:12px" title="プレイグラウンドでチャット" onclick="openPlayground('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-chat /></svg></button>`:""}
         ${s.ready?`<button class="ghost" style="min-height:0;padding:4px 8px;font-size:12px" title="ベンチマーク" onclick="openBench('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg></button>`:""}
         <span class="muted upt mono" data-sid="${s.id}" data-pfx="稼働 " style="font-size:11.5px"></span>
-        <button class="danger" style="min-height:0;padding:4px 10px;font-size:12px" onclick="stopSession('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-stop /></svg></button>
+        <button class="danger" style="min-height:0;padding:4px 10px;font-size:12px" onclick="stopSession('${s.id}')" ${S.busy[s.id]?"disabled":""}>${S.busy[s.id]?'<span class="spin"></span>':'<svg class=ic aria-hidden=true><use href=#i-stop /></svg>'}</button>
       </span>
     </div>`;
   }).join("");
@@ -323,7 +323,7 @@ function renderHomeRecent(){
     <span class="grow ellip" style="font-size:13px">${esc(s.profile_name)}</span>
     <span class="chip ${esc(s.backend)}">${esc(s.backend_name)}</span>
     <span class="muted" style="font-size:11.5px">${
-      isLive(s)?`<span class="upt" data-sid="${s.id}" data-pfx="稼働 "></span>` : (s.finished_at? fmtAgo(s.finished_at)+" に"+(s.status==="failed"?"異常終了":"終了") : "-")
+      isLive(s)?`<span class="upt" data-sid="${s.id}" data-pfx="稼働 "></span>` : (s.finished_at? fmtAgo(s.finished_at)+"に"+(s.status==="failed"?"異常終了":"終了") : "-")
     }</span>
   </div>`).join(""), "home-recent", renderHome);   // 「N 分前」等が変わった行だけ
   patchUptime(el, ss.filter(isLive));   // 稼働時間は in-place (行クリックのホバーを毎秒飛ばさない)
@@ -349,7 +349,7 @@ function parInit(){
   if (!S.homePar) {
     S.homePar = { sid: "", samples: [], latest: null, error: "",
                   busy: false, timer: null, slotLast: {},
-                  daily: { data: null, error: "", busy: false, last: 0 } };
+                  daily: { data: null, error: "", busy: false, last: 0, again: false, seq: 0 } };
     setTimeout(parPoll, 0);
     S.homePar.timer = setInterval(parPoll, 1000);
     // 非表示タブの 1 秒タイマーはブラウザに 1 分/回へ絞られる (Chrome/Firefox の
@@ -374,7 +374,7 @@ function parChoose(sid){
   p.latest = null;
   p.error = "";
   p.slotLast = {};
-  p.daily = { data: null, error: "", busy: false, last: 0 };
+  p.daily = { data: null, error: "", busy: false, last: 0, again: false, seq: 0 };
   renderHomeParallel();
   parPoll(true);
   parDailyPoll(true);
@@ -600,7 +600,7 @@ function renderHomeParallel(){
     setHtml(el, `<div class="par-empty">
       デコード速度 (/metrics / /v1/stats) を公開するサーバーが稼働していません。<br>
       グラフを描くには、起動タブからサーバーを起動してください。<br>
-      <span class="muted">スロット毎の内訳は Strata / Basalt / FreeToken / llama.cpp (--slots)。SGLang は --enable-metrics、llama.cpp の合算は --metrics が必要です。</span>
+      <span class="muted">スロットごとの内訳に対応: Strata / Basalt / FreeToken / llama.cpp (--slots)。SGLang は --enable-metrics、llama.cpp の合算は --metrics が必要です。</span>
     </div>`, "home-par", renderHomeParallel);
     if (dailyEl) setHtml(dailyEl, "", "par-daily", renderHomeParallel);
     return;
@@ -638,7 +638,7 @@ function renderHomeParallel(){
   const dPeak = daily ? parNum(daily.peak) : null;
   const peakTip = dPeak != null ? ` · ピーク ${parF1(dPeak)} 本 (${parDailyWhen(daily.peak_at)})` : "";
   const actHtml = dAvg != null
-    ? `<span class="par-act" title="${parDailyWhen(daily.window_start)} からのアクティブ (処理中) リクエスト本数の平均 · リセット時刻 ${esc(daily.reset_time || "")} · 観測 ${parInt(daily.minutes)} 分${peakTip}${parNum(live.active) != null ? ` · 現在 ${parInt(live.active)} 本` : ""}">1日平均 <b>${parF1(dAvg)}</b><span class="par-unit">本</span>${dPeak != null ? `・ピーク <b>${parF1(dPeak)}</b><span class="par-unit">本</span>` : ""}</span>`
+    ? `<span class="par-act" title="${parDailyWhen(daily.window_start)} からのアクティブ (処理中) リクエスト本数の平均 · リセット時刻 ${esc(daily.reset_time || "")} · 観測 ${parInt(daily.minutes)} 分${peakTip}${parNum(live.active) != null ? ` · 現在 ${parInt(live.active)} 本` : ""}">1 日平均 <b>${parF1(dAvg)}</b><span class="par-unit">本</span>${dPeak != null ? `・ピーク <b>${parF1(dPeak)}</b><span class="par-unit">本</span>` : ""}</span>`
     : "";
   rateEl.innerHTML = (nowTok != null
     ? `<b>${parF1(nowTok)}</b><span class="par-unit">tok/s</span><span class="par-sub">全スロット合算</span>`
@@ -705,42 +705,57 @@ function parDailyWhen(ts){
 }
 async function parDailyPoll(force){
   const p = parInit();
-  if (!p.sid || p.daily.busy) return;
+  if (!p.sid) return;
+  if (p.daily.busy) { if (force) p.daily.again = true; return; }
   if (!force && Date.now() / 1000 - p.daily.last < PAR_DAILY_EVERY) return;
   p.daily.busy = true;
+  p.daily.again = false;
   const sid = p.sid;
+  const seq = p.daily.seq || 0;
   try {
     const data = await api(`/api/sessions/${encodeURIComponent(sid)}/parallel/daily`);
-    if (p.sid !== sid) return;             // 選択が切り替わったら古い結果は捨てる
+    if (p.sid !== sid || (p.daily.seq || 0) !== seq) return;             // 選択切替や PUT 後の古い応答は捨てる
     p.daily.data = data;
     p.daily.error = "";
   } catch (e) {
-    if (p.sid !== sid) return;
+    if (p.sid !== sid || (p.daily.seq || 0) !== seq) return;
     p.daily.error = (e.status === 404 || e.status === 405)
       ? "平均アクティブ数の取得用 API が見つかりません。llm-launcher を再起動すると有効になります。"
       : (e.message || String(e));
   } finally {
     p.daily.busy = false;
     if (p.sid === sid) p.daily.last = Date.now() / 1000;
+    if (p.daily.again) { p.daily.again = false; setTimeout(() => parDailyPoll(true), 0); }
   }
   renderHomeParallel();
 }
 async function parDailyResetTime(v){
-  if (!/^\d{2}:\d{2}$/.test(v || "")) return;
+  const p = parInit();
+  const dailyEl = $("#home-par-daily");
+  const inp = $("#home-par-reset-time");
+  if (!/^\d{2}:\d{2}$/.test(v || "")) {
+    if (inp && inp.dataset.base !== undefined) inp.value = inp.dataset.base;
+    return;
+  }
+  const seq = (p.daily.seq = (p.daily.seq || 0) + 1);
   try {
     await api("/api/parallel/daily/settings", {method: "PUT", body: {reset_time: v}});
+    if ((p.daily.seq || 0) === seq && p.daily.data) p.daily.data.reset_time = v;
     toast(`平均アクティブ数のリセット時刻を ${v} にしました`);
-    formReset($("#home-par-daily"));   // 保存済み = 入力値の巻き戻し許可 (dirty 解除)
-  } catch (e) { toast(e.message || String(e)); }
+    if (dailyEl) stampForm($("#home-par-daily"));   // 保存済み = 今の入力値を基準に (dirty 解除)
+  } catch (e) {
+    if (inp && inp.dataset.base !== undefined) inp.value = inp.dataset.base;
+    toast(e.message || String(e));
+  }
   parDailyPoll(true);
 }
 async function parDailyReset(){
   const p = parInit();
   if (!p.sid) return;
-  if (!confirm("平均アクティブ数の 1 日窓をリセットしますか?\n窓の開始からの蓄積を捨て、今この時点から新しい窓を開始します。")) return;
+  if (!confirm("1 日の集計をリセットしますか？\nこれまでの集計を破棄し、今から集計し直します。")) return;
   try {
     await api(`/api/sessions/${encodeURIComponent(p.sid)}/parallel/daily/reset`, {method: "POST"});
-    toast("1 日窓をリセットしました");
+    toast("1 日の集計をリセットしました");
   } catch (e) { toast(e.message || String(e)); }
   parDailyPoll(true);
 }
@@ -765,7 +780,7 @@ function parDailyChart(d){
   if (avg != null) {
     const py = y(avg);
     out += `<line x1="0" y1="${py.toFixed(1)}" x2="${W}" y2="${py.toFixed(1)}" stroke="var(--warn)" stroke-width="1.4" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`;
-    lab = `<span class="par-cl" style="top:${(py / H * 100).toFixed(1)}%;color:var(--warn)">1日平均 ${parF1(avg)}</span>`;
+    lab = `<span class="par-cl" style="top:${(py / H * 100).toFixed(1)}%;color:var(--warn)">1 日平均 ${parF1(avg)}</span>`;
   }
   // ピーク (1 分平均の最大) の点 + 数値ラベル (yMax が 15% の余白を持つので
   // ラベルは常に点の上に収まる)。
@@ -785,17 +800,17 @@ function parDailySection(p){
   const d = p.daily && p.daily.data;
   const rt = d && d.reset_time ? d.reset_time : "00:00";
   const head = `<div class="par-daily-h">
-    <b>アクティブ数 ・ 1日</b>
-    <span class="muted">${d ? `開始 ${parDailyWhen(d.window_start)} ・ 観測 ${parInt(d.minutes)} 分${parNum(d.peak) != null ? ` ・ ピーク ${parF1(d.peak)} 本 (${parDailyWhen(d.peak_at)})` : ""} ・ リセット毎日 ${esc(rt)}` : "1 分バケットで蓄積中…"}</span>
+    <b>アクティブ数 ・ 1 日</b>
+    <span class="muted">${d ? `開始 ${parDailyWhen(d.window_start)} ・ 観測 ${parInt(d.minutes)} 分${parNum(d.peak) != null ? ` ・ ピーク ${parF1(d.peak)} 本 (${parDailyWhen(d.peak_at)})` : ""} ・ 毎日 ${esc(rt)} にリセット` : "1 分単位で集計中…"}</span>
     <span class="grow"></span>
     <label class="par-lab" for="home-par-reset-time">リセット時刻</label>
     <input type="time" id="home-par-reset-time" class="par-time" value="${esc(rt)}" onchange="parDailyResetTime(this.value)" aria-label="平均アクティブ数のリセット時刻">
-    <button class="ghost" style="min-height:28px;padding:4px 10px;font-size:12px" title="窓の開始からの蓄積を捨て、今この時点から新しい窓を開始" onclick="parDailyReset()">今すぐリセット</button>
+    <button class="ghost" style="min-height:28px;padding:4px 10px;font-size:12px" title="これまでの集計を破棄し、今から集計し直します" onclick="parDailyReset()">今すぐリセット</button>
   </div>`;
   let body;
   if (p.daily && p.daily.error) body = `<div class="par-note err">${esc(p.daily.error)}</div>`;
   else if (!d) body = `<div class="par-chart-empty par-daily-empty"><span class="spin"></span> 1 日データを読み込み中…</div>`;
-  else if (!(d.buckets || []).length) body = `<div class="par-note">まだアクティブ数のサンプルがありません。サーバー稼働中は launcher が数秒毎に蓄積します (1 分バケット)。平均は観測できた分の平均です。</div>`;
+  else if (!(d.buckets || []).length) body = `<div class="par-note">まだアクティブ数のサンプルがありません。サーバー稼働中は launcher が数秒ごとに集計します (1 分単位)。平均は観測できた分の平均です。</div>`;
   else body = parDailyChart(d);
   return `<div class="par-daily">${head}${body}</div>`;
 }
