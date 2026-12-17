@@ -17,7 +17,8 @@ function runningSig() {
   return liveSessions().map(s =>
     [s.id, s.status, s.ready ? 1 : 0, s.pid, s.detached ? 1 : 0, s.port ?? "", s.mem_state || "",
      s.oom_suspect ? 1 : 0, s.oom_swift_stop ? 1 : 0,
-     s.oom ? `${s.oom.applied}/${s.oom.denied}/${s.oom.score}` : "",
+     s.oom ? `${s.oom.applied}/${s.oom.denied}/${s.oom.score}/${s.oom.via || ""}/${s.oom.error || ""}` : "",
+     s.error || "", S.busy[s.id] ? 1 : 0,
      S.openLogs.has(s.id) ? 1 : 0].join(":")).join("|");
 }
 function renderRunning(force) {
@@ -28,8 +29,8 @@ function renderRunning(force) {
   if (!live.length) {
     if (S._ssSig !== "empty") {
       S._ssSig = "empty";
-      list.innerHTML = `<div class="empty">起動中のサーバーはありません。<br>
-        <span class="muted">「起動」タブからプロファイルを選んでスタートしてください。</span><br>
+      list.innerHTML = `<div class="empty">稼働中のサーバーはありません。<br>
+        <span class="muted">「起動」タブでプロファイルを選んで起動してください。</span><br>
         <button class="primary" style="margin-top:10px" onclick="switchTab('launch')"><svg class=ic aria-hidden=true><use href=#i-play /></svg> 起動する</button></div>`;
     }
     return;
@@ -44,7 +45,7 @@ function renderRunning(force) {
   if (!force && uiBusyIn(list) && list.childElementCount) { deferRender("run-list", () => renderRunning()); return; }
   S._ssSig = sig;
   // 行単位: 状態が変わったセッションのカードだけ組み直す (他のカードのログ選択等を守)
-  patchRows(list, live.map(sessionCard).join(""), "run-list", () => renderRunning());
+  patchRows(list, live.map(sessionCard).join(""), "run-list", () => { S._ssSig = ""; renderRunning(); });
   restoreLogBuffers();
 }
 function sessionCard(s) {
@@ -58,7 +59,7 @@ function sessionCard(s) {
       ? `<svg class=ic aria-hidden=true><use href=#i-shield /></svg> 保護中 (oom_score_adj ${s.oom.score}${s.oom.via === "helper" ? " · sudo 経由" : ""} · ${s.oom.applied} プロセス)`
       : (s.oom && s.oom.error)
         ? `<span style="color:var(--warn)"><svg class=ic aria-hidden=true><use href=#i-shield /></svg> 未適用 — ${esc(s.oom.error)}</span>`
-        : `<span class="muted">保護 未適用 / 設定オフ</span>`;
+        : `<span class="muted">OOM 保護: 未適用 (設定オフ)</span>`;
   const memTxt = (s.mem_state && s.mem_state !== "ok")
     ? ` <span style="color:${s.mem_state === "crit" ? "var(--err)" : "var(--warn)"}">· 空き ${esc(s.mem_available_gb)}GB</span>` : "";
   return `<div class="card" data-sid="${s.id}" data-row="${s.id}">
@@ -68,7 +69,7 @@ function sessionCard(s) {
       <span class="chip ${esc(s.backend)}">${esc(s.backend_name)}</span>
     </div>
     <div class="kvs" style="margin-top:8px">
-      <span>PID</span><span class="v mono">${s.pid}${s.detached ? ' <span class="muted">(前マネージャーから引き継ぎ)</span>' : ""}</span>
+      <span>PID</span><span class="v mono">${s.pid}${s.detached ? ' <span class="muted">(以前の launcher から引き継ぎ)</span>' : ""}</span>
       <span>稼働時間</span><span class="v"><span class="upt" data-sid="${s.id}">${fmtUp(s.uptime)}</span></span>
       <span>API</span><span class="v mono">${url ? `<a href="${url}" target="_blank" rel="noopener">:${s.port} ↗</a>` : "-"}</span>
       <span>OOM</span><span class="v" style="font-size:12.5px">${oomTxt}${memTxt}</span>
@@ -76,12 +77,12 @@ function sessionCard(s) {
     <pre class="cmdprev" style="max-height:44px">${esc(s.argv.join(" "))}</pre>
     ${s.error ? `<div class="muted" style="color:var(--err);margin-top:6px">${esc(s.error)}</div>` : ""}
     <div class="row" style="margin-top:10px">
-      <button class="danger" onclick="stopSession('${s.id}')" ${S.busy[s.id]?"disabled":""}>${S.busy[s.id]?'<span class="spin"></span>':'<svg class=ic aria-hidden=true><use href=#i-stop /></svg> 停止'}</button>
-      <button onclick="restartSession('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg> 再起動</button>
-      <button onclick="toggleLog('${s.id}')">${open ? "ログ閉じる" : "<svg class=ic aria-hidden=true><use href=#i-article /></svg> ログ"}</button>
-      ${s.ready && s.port ? `<button onclick="openPlayground('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-flask /></svg> プレイグラウンド</button>` : ""}
-      ${s.ready && s.port ? `<button onclick="openBench('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> ベンチ</button>` : ""}
-      ${calSupports((profileById(s.profile_id) || {}).backend) ? `<button class="need-cal" onclick="calProfileQuick('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブ</button>` : ""}
+      <button class="danger" onclick="stopSession('${s.id}')" ${S.busy[s.id]?"disabled":""}>${S.busy[s.id]?'<span class="spin"></span>':'<svg class=ic aria-hidden=true><use href=#i-stop /></svg>'} 停止</button>
+      <button onclick="restartSession('${s.id}')" ${S.busy[s.id]?"disabled":""}>${S.busy[s.id]?'<span class="spin"></span>':'<svg class=ic aria-hidden=true><use href=#i-refresh /></svg>'} 再起動</button>
+      <button onclick="toggleLog('${s.id}')">${open ? "ログを閉じる" : "<svg class=ic aria-hidden=true><use href=#i-article /></svg> ログ"}</button>
+      ${s.ready && s.port ? `<button onclick="openPlayground('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-chat /></svg> プレイグラウンド</button>` : ""}
+      ${s.ready && s.port ? `<button onclick="openBench('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> ベンチマーク</button>` : ""}
+      ${calSupports((profileById(s.profile_id) || {}).backend) ? `<button class="need-cal" onclick="calProfileQuick('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブレーション</button>` : ""}
     </div>
     ${logPanel(s.id, open)}
   </div>`;

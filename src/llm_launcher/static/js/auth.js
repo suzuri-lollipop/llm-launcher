@@ -29,7 +29,7 @@ function setLoginMode(mode) {
   $("#login-btn").textContent = setup ? "管理者を作成して開始" : "ログイン";
   $("#login-pass").setAttribute("autocomplete", setup ? "new-password" : "current-password");
   $("#login-foot").textContent = setup
-    ? "パスワードは 8 文字以上。PBKDF2-HMAC-SHA256 でハッシュ化して保存し、平文では残しません"
+    ? "パスワードは 8 文字以上で設定してください。PBKDF2-HMAC-SHA256 でハッシュ化して保存し、平文では保存しません"
     : "ログイン失敗が 5 回続くと 30 秒間ロックされます";
   loginError("");
 }
@@ -138,14 +138,14 @@ function renderAcct() {
   $("#ap-sub").textContent = u ? "@" + u.username : "";
   $("#ap-role").innerHTML = u ? roleBadge(u.role) : "";
   const h = S.hdr || {};
-  $("#ap-host").textContent = h.err ? "取得失敗" : (h.host || "-");
+  $("#ap-host").textContent = h.err ? "取得できません" : (h.host || "-");
   $("#ap-ip").textContent = h.err ? "-" : (h.ip || "-");
   const note = $("#ap-note");
   const showNote = !!h.err || !u;
   note.textContent = h.err
-    ? "状態を取得できません (左上のインジケータが赤です)"
+    ? "状態を取得できません (左上のインジケーターが赤になっています)"
     : (AUTH.enabled ? "ログインしていないため、ログアウトはできません"
-                    : "ログアウトはありません (--no-auth / LLM_LAUNCHER_AUTH=0 で起動中)");
+                    : "認証が無効のため、ログアウトは不要です (--no-auth / LLM_LAUNCHER_AUTH=0 で起動中)");
   note.classList.toggle("hidden", !showNote);
   const showLogout = !!u, showUsers = !!AUTH.isAdmin;
   $("#ap-logout").classList.toggle("hidden", !showLogout);
@@ -221,13 +221,21 @@ async function logout() {
 function stopTimers() {
   clearInterval(refreshTimer); clearInterval(logTimer);
   clearInterval(sysTimer); clearInterval(benchTimer);
-  refreshTimer = logTimer = sysTimer = benchTimer = null;
+  clearInterval(calTimer); clearInterval(insTimer); clearInterval(codingTimer);
+  refreshTimer = logTimer = sysTimer = benchTimer = calTimer = insTimer = codingTimer = null;
+  if (typeof clockInterval !== "undefined" && clockInterval) {
+    clearInterval(clockInterval); clockInterval = null;
+  }
+  if (S.homePar && S.homePar.timer) {
+    clearInterval(S.homePar.timer); S.homePar.timer = null;
+  }
+  if (typeof cbStreamClose === "function" && S.coding) cbStreamClose();
 }
 function onUnauthorized() {
   if (!AUTH.booted || !AUTH.user) return;      // boot 前の 401 は boot 側で処理する
   AUTH.user = null; AUTH.isAdmin = false; AUTH.role = ""; AUTH.perms = {}; AUTH.simpleOnly = false;
   stopTimers(); applyAuthUi();
-  showLogin("セッションが切れました。再度ログインしてください");
+  showLogin("ログインの有効期限が切れました。再度ログインしてください");
 }
 async function boot() {
   readLoginHint();                                   // /simple からのログアウト等の案内 (1 回だけ)

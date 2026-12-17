@@ -465,7 +465,7 @@ def _merge_qwen4_family(models: list[dict[str, Any]], sdd: Path | None) -> None:
     # mmproj (vision) / trunk40 (trunk view) / shard2 (PLE) は量子化そのものではなく、
     # 消すと家系が壊れる (mmproj / expert-profile / mtp-rt は共通、trunk40 / shard2 は
     # shard1 から作り直すべき派生物)。shared に載せた分はここからも外す。
-    shared_names = {s["name"] for s in shared}
+    shared_names = {s["name"].lower() for s in shared}
     def _is_shared_or_derived(g: dict[str, Any]) -> bool:
         n = str(g.get("name") or "")
         if n.lower() in shared_names or _qwen4_shared_kind(n):
@@ -795,6 +795,8 @@ def profile_cache_misses(root: Path, profiles: list[dict[str, Any]],
             if not (has_weights or gguf or basalt):
                 continue
             parts = rel.parts
+            if not parts:
+                continue
             if parts[0].startswith("models--"):
                 repo_id = parts[0][len("models--"):].replace("--", "/", 1)
             else:

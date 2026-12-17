@@ -13,7 +13,7 @@ VIEWS.models = `
       <h2 class="view-title" style="margin:0">モデル管理 <span class="muted">全バックエンドのモデルを一覧 / ダウンロード / 削除</span></h2>
       <div class="grow"></div>
       <button class="ghost" onclick="mmRefresh(true)"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg> 再スキャン</button>
-      <button class="ghost" onclick="mmPruneOrphans()" title="どのモデルからも参照されなくなった HF キャッシュの blob 実体を消す (容量だけを占める残骸)">孤立 blob を掃除</button>
+      <button class="ghost" onclick="mmPruneOrphans()" title="どのモデルからも参照されなくなった HF キャッシュの blob 実体を削除します">未使用の blob を削除</button>
       <button class="primary" onclick="mmToggleDl()"><svg class=ic aria-hidden=true><use href=#i-download /></svg> モデルをダウンロード</button>
     </div>
     <div class="muted" id="mm-summary" style="font-size:12.5px;margin-bottom:10px"></div>
@@ -32,7 +32,7 @@ VIEWS.models = `
           <select id="mm-dl-quant" onchange="mmDlQuantPick()"></select>
           <div class="muted" id="mm-dl-quant-note" style="font-size:11.5px;margin-top:3px"></div>
         </div>
-        <div class="fitem"><label class="f" for="mm-dl-repo">repo id (直接入力も可)</label>
+        <div class="fitem"><label class="f" for="mm-dl-repo">リポジトリ ID (直接入力も可)</label>
           <input type="text" id="mm-dl-repo" class="mono" placeholder="org/model-name" oninput="mmDlRepoInput()">
         </div>
         <div class="fitem hidden" id="mm-dl-gguf-wrap"><label class="f" for="mm-dl-gguf">GGUF 取得ファイル</label>
@@ -40,13 +40,13 @@ VIEWS.models = `
         <label class="switch hidden" id="mm-dl-gguf-mmproj-row" style="margin-top:2px"><input type="checkbox" id="mm-dl-gguf-mmproj" checked><span class="track"></span><span class="lab" style="font-size:12.5px">mmproj (画像入力) も取得</span></label>
         <p class="hint hidden" id="mm-dl-gguf-note" style="font-size:12px;margin:4px 0 0"></p>
         <div class="row" style="gap:10px;flex-wrap:wrap">
-          <div class="fitem grow" style="min-width:140px"><label class="f" for="mm-dl-rev">revision (省略可)</label>
+          <div class="fitem grow" style="min-width:140px"><label class="f" for="mm-dl-rev">リビジョン (省略可)</label>
             <input type="text" id="mm-dl-rev" class="mono" placeholder="main"></div>
           <div class="fitem grow" style="min-width:140px"><label class="f" for="mm-dl-kbps">速度上限 KB/s (0 = 無制限)</label>
             <input type="number" id="mm-dl-kbps" min="0" value="0"></div>
         </div>
         <div class="fitem"><label class="f" for="mm-dl-patterns">ファイル絞り込み (カンマ区切り・省略可)</label>
-          <input type="text" id="mm-dl-patterns" class="mono" placeholder="例: *.gguf / pack 1 個だけ">
+          <input type="text" id="mm-dl-patterns" class="mono" placeholder="例: *.gguf (特定の pack だけ取得する場合など)">
         </div>
         <div class="row" style="margin-top:10px">
           <span class="muted" id="mm-dl-note" style="font-size:12px"></span>
@@ -60,11 +60,11 @@ VIEWS.models = `
     <div id="mm-active"></div>
 
     <div class="row" style="margin:12px 0 10px;gap:8px">
-      <input type="text" id="mm-q" class="grow" style="min-width:140px" placeholder="モデル名 / repo id / パスで絞り込み" oninput="S.mm.q=this.value;renderModels()">
-      <select id="mm-parent" style="width:auto" title="どれを大枠 (親) にするか" onchange="S.mm.parent=this.value;mmSaveParent();renderModels()">
-        <option value="family">親: モデル名</option>
-        <option value="backend">親: バックエンド</option>
-        <option value="quant">親: 量子化</option>
+      <input type="text" id="mm-q" class="grow" style="min-width:140px" placeholder="モデル名 / リポジトリ ID / パスで絞り込み" oninput="S.mm.q=this.value;renderModels()">
+      <select id="mm-parent" style="width:auto" title="グループ化の基準" onchange="S.mm.parent=this.value;mmSaveParent();renderModels()">
+        <option value="family">グループ: モデル名</option>
+        <option value="backend">グループ: バックエンド</option>
+        <option value="quant">グループ: 量子化</option>
       </select>
       <select id="mm-sort" style="width:auto" onchange="S.mm.sort=this.value;renderModels()">
         <option value="mtime">新しい順</option>
@@ -100,17 +100,24 @@ function mmInit() {
 }
 async function mmRefresh(force = false) {
   mmInit();
-  if (S.mm.loading) return;
+  if (S.mm.loading) {
+    if (force) S.mm._pendingForce = true;
+    return;
+  }
   if (!force && S.mm.data && Date.now() - S.mm.ts < 60000) return;
   S.mm.loading = true;
   try {
     S.mm.data = await api("/api/models" + (force ? "?refresh=1" : ""));
     S.mm.ts = Date.now();
   } catch (e) {
-    if (force) toast("モデル一覧の取得に失敗: " + e.message);
+    if (force) toast("モデル一覧の取得に失敗しました: " + e.message);
   } finally {
     S.mm.loading = false;
     if (S.tab === "models") renderModels();
+    if (S.mm._pendingForce) {
+      S.mm._pendingForce = false;
+      setTimeout(() => mmRefresh(true), 0);
+    }
   }
 }
 
@@ -121,10 +128,10 @@ async function mmPruneOrphans() {
   if (!confirm("どのモデルからも参照されていない Hugging Face キャッシュの blob を削除します。\n残っているモデルが使う実体は残ります。続けますか？")) return;
   try {
     const r = await api("/api/models/prune-orphans", {method: "POST", body: {}});
-    toast(`孤立 blob を掃除しました: ${mmGB(r.freed_bytes || 0)} を解放`);
+    toast(`未使用の blob を削除しました: ${mmGB(r.freed_bytes || 0)} を解放`);
     S.mm.ts = 0; S.hf = null;
     mmRefresh(true);
-  } catch (e) { toast("孤立 blob の掃除に失敗: " + e.message); }
+  } catch (e) { toast("未使用の blob の削除に失敗しました: " + e.message); }
 }
 
 /* ---------------- 描画 ---------------- */
@@ -251,9 +258,9 @@ function mmSummaryHtml() {
   const ms = d.models || [];
   const total = ms.reduce((s, m) => s + (m.size_bytes || 0), 0);
   const disks = (d.disks || []).map(x => `空き ${mmGB(x.free)}`).join(" / ");
-  return `${mmGroups(ms).length} モデル / ${ms.length} 配置 (計 ${mmGB(total)})`
+  return `${mmGroups(ms).length} モデル / ${ms.length} か所 (計 ${mmGB(total)})`
     + (disks ? ` · ディスク ${disks}` : "")
-    + ` · 置き場: ${(d.dirs || []).filter(x => x.exists).map(x => x.label).join(" / ")}`;
+    + ` · 保存先: ${(d.dirs || []).filter(x => x.exists).map(x => x.label).join(" / ")}`;
 }
 
 /* ---------------- 家系グループ ----------------
@@ -277,10 +284,10 @@ function mmEntryRow(m) {
   const author = mmAuthor(m);
   const detailRows = [
     author ? `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
-        <span class="muted" style="font-size:11px;flex:none">作者 / org</span>
+        <span class="muted" style="font-size:11px;flex:none">作者 / 組織</span>
         <span class="grow ellip mono" style="font-size:11.5px">${esc(author)}</span></div>` : "",
     m.repo_id ? `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
-        <span class="muted" style="font-size:11px;flex:none">repo id</span>
+        <span class="muted" style="font-size:11px;flex:none">リポジトリ ID</span>
         <span class="grow ellip mono" style="font-size:11.5px" title="${esc(m.repo_id)}">${esc(m.repo_id)}</span></div>` : "",
     `<div class="row" style="gap:8px;padding:3px 0;border-top:1px solid var(--line)">
         <span class="muted" style="font-size:11px;flex:none">名前</span>
@@ -292,7 +299,7 @@ function mmEntryRow(m) {
         <span class="grow ellip mono" style="font-size:11.5px" title="${esc(m.delta.format || "")}">${esc(m.delta.source_model || m.delta.format || "")}</span></div>` : "",
   ].filter(Boolean).join("");
   const detail = `<details class="adv" data-detailkey="mm-d-${esc(m.id)}" style="margin-top:6px">
-      <summary style="font-size:11.5px">詳細 (作者 / repo id / 名前)</summary>
+      <summary style="font-size:11.5px">詳細 (作者 / リポジトリ ID / 名前)</summary>
       <div class="inner" style="margin-top:4px">${detailRows}</div>
     </details>`;
   /* FreeToken (fork) のエキスパート bank sidecar (<model>-ftw-banks*) は元モデルの
@@ -305,7 +312,7 @@ function mmEntryRow(m) {
         <span class="mono muted" style="font-size:11px;flex:none">${mmGB(b.size_bytes)}</span>
       </div>`;
   }).join("");
-  const bankNote = banks ? `<div class="muted" style="font-size:11.5px;margin-top:5px">エキスパート bank (FTW) ${banks.length} 本 — モデルと一緒に削除されます</div>${banks}` : "";
+  const bankNote = banks ? `<div class="muted" style="font-size:11.5px;margin-top:5px">エキスパート bank (FTW) ${(m.banks || []).length} 本 — モデルと一緒に削除されます</div>${banks}` : "";
   /* Qwen4-35B-A3B の家系エントリ: 量子化によらず共通のファイル (PLE テーブル /
      mmproj / expert-profile / mtp-rt) と、量子化ごとの Strata pack を併記する。
      どちらも家系フォルダ / 削除対象に属するので、家系の削除と一緒に消える。 */
@@ -333,7 +340,7 @@ function mmEntryRow(m) {
       <div class="inner" style="margin-top:6px">${gg.map(g => `<div class="row" style="gap:8px;padding:4px 0;border-top:1px solid var(--line)">
           <span class="grow ellip mono" style="font-size:12px" title="${esc(g.name)}">${esc(g.name)}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""}</span>
           <span class="mono muted" style="font-size:11.5px;flex:none">${fmtSize(g.size)}</span>
-          <button class="ghost danger" style="min-height:28px;font-size:11.5px" onclick="mmDeleteFile('${esc(m.id)}','${esc(g.name)}')">${IC("trash")} この量子化を削除</button>
+          <button class="ghost danger" style="min-height:28px;font-size:11.5px" data-id="${esc(m.id)}" data-file="${esc(g.name)}" onclick="mmDeleteFile(this.dataset.id,this.dataset.file)" ${S.busy["mm-delf:"+m.id+":"+g.name]?"disabled":""}>${S.busy["mm-delf:"+m.id+":"+g.name]?'<span class="spin"></span> 削除中…':`${IC("trash")} この量子化を削除`}</button>
         </div>`).join("")}</div>
     </details>` : "";
   const qLabel = mmQuantLabel(m);
@@ -357,7 +364,7 @@ function mmEntryRow(m) {
     <div class="row" style="margin-top:9px">
       <button class="ghost" style="min-height:32px;font-size:12px" onclick="mmCopyPath('${esc(m.id)}')">${IC("clipboard")} パスをコピー</button>
       <span class="grow"></span>
-      <button class="ghost danger" style="min-height:32px;font-size:12px" onclick="mmDelete('${esc(m.id)}')">${IC("trash")} 削除</button>
+      <button class="ghost danger" style="min-height:32px;font-size:12px" onclick="mmDelete('${esc(m.id)}')" ${S.busy["mm-del:"+m.id]?"disabled":""}>${S.busy["mm-del:"+m.id]?'<span class="spin"></span> 削除中…':`${IC("trash")} 削除`}</button>
     </div>
   </div>`;
 }
@@ -382,7 +389,7 @@ function mmGroupCard(entries) {
     <div class="row">
       <b class="grow ellip" style="font-size:16px" title="${esc(label)}">${esc(label)}</b>
       ${running ? `<span class="badge ok"><span class="dot"></span>稼働中</span>` : ""}
-      <span class="muted" style="font-size:12px;flex:none">${entries.length} 配置</span>
+      <span class="muted" style="font-size:12px;flex:none">${entries.length} か所</span>
       <span class="mono" style="font-size:13px;flex:none">${mmGB(total)}</span>
     </div>
     <div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">${beBadges}</div>
@@ -465,7 +472,7 @@ const mmParentKey = e => {
 };
 const mmParentLabel = e => {
   const lv = (S.mm && S.mm.parent) || "family";
-  return lv === "backend" ? mmBackendKey(e)
+  return lv === "backend" ? mmBackendLabel(e)
     : lv === "quant" ? mmQuantLabel(e)
     : mmBaseName(e);
 };
@@ -536,7 +543,7 @@ function mmCatalogHtml() {
         <span class="grow ellip" style="min-width:160px;font-size:13px">${esc(s.name || s.repo_id)}</span>
         <span class="muted mono ellip" style="font-size:11.5px;max-width:340px" title="${esc(s.repo_id)}">${esc(s.repo_id)}</span>
         ${s.downloaded ? `<span class="badge ok">取得済み</span>` : ""}
-        ${canDl ? `<button class="ghost" style="min-height:30px;font-size:12px" onclick="mmDlFor('${esc(b.id)}','${esc(s.repo_id)}')">${IC("download")} ${s.downloaded ? "追加 DL" : "DL"}</button>` : ""}
+        ${canDl ? `<button class="ghost" style="min-height:30px;font-size:12px" onclick="mmDlFor('${esc(b.id)}','${esc(s.repo_id)}')">${IC("download")} ${s.downloaded ? "追加ダウンロード" : "ダウンロード"}</button>` : ""}
       </div>`;
       }).join("");
     const wizardBtn = b.wizard
@@ -544,11 +551,11 @@ function mmCatalogHtml() {
     const body = b.wizard
       ? `<div class="muted" style="font-size:12.5px;padding:8px 0">${esc(b.note)}</div>${wizardBtn}`
       : (n ? rows : `<div class="muted" style="font-size:12.5px;padding:8px 0">${esc(b.note)}</div>`
-        + `<button class="ghost" style="min-height:32px;font-size:12px" onclick="mmDlFor('${esc(b.id)}','')">${IC("download")} repo id を指定してダウンロード</button>`);
+        + `<button class="ghost" style="min-height:32px;font-size:12px" onclick="mmDlFor('${esc(b.id)}','')">${IC("download")} リポジトリ ID を指定してダウンロード</button>`);
     return `<details class="adv" data-detailkey="mm-cat-${esc(b.id)}" style="margin-top:8px">
       <summary><span class="chip ${esc(b.id)}">${esc(b.name)}</span>&nbsp;
         ${b.wizard ? "ウィザードでモデル設定" : `対応 ${n} 件 · 取得済み ${dl} 件`}
-        ${b.cloned ? "" : `&nbsp;<span class="badge warn">未 clone</span>`}</summary>
+        ${b.cloned ? "" : `&nbsp;<span class="badge warn">未取得</span>`}</summary>
       <div class="inner">${body}</div>
     </details>`;
   }).join("");
@@ -565,11 +572,13 @@ function renderModels() {
     : (S.ins && S.ins.installable || []).map(e => e.id);
   const bSig = bids.join("|");
   if (dlSel.dataset.sig !== bSig) {
-    dlSel.dataset.sig = bSig;
-    dlSel.innerHTML = bids.map(id => `<option value="${esc(id)}">${esc(mmName(id))}</option>`).join("");
-    if (S.mm.dlBackend && bids.includes(S.mm.dlBackend)) dlSel.value = S.mm.dlBackend;
-    else S.mm.dlBackend = dlSel.value;
-    mmDlSync();
+    const bHtml = bids.map(id => `<option value="${esc(id)}">${esc(mmName(id))}</option>`).join("");
+    if (setOptions(dlSel, bHtml, "mm-dl-backend", renderModels, S.mm.dlBackend || undefined)) {
+      dlSel.dataset.sig = bSig;
+      if (S.mm.dlBackend && bids.includes(S.mm.dlBackend)) dlSel.value = S.mm.dlBackend;
+      else S.mm.dlBackend = dlSel.value;
+      mmDlSync();
+    }
   }
   $("#mm-dl").classList.toggle("hidden", !S.mm.dlOpen);
   if (S.mm.dlOpen) mmDlNote();   // ジョブ実行中は開始ボタンを止め続ける
@@ -579,12 +588,14 @@ function renderModels() {
   const actHtml = act ? insActiveCard(act) : "";
   if (actHtml !== S.mm._actSig) {
     const el = $("#mm-active");
-    // 操作中 (ログの選択 / スクロール / アニメーション) は組み直しを後回し
-    if (uiBusyIn(el) && el.childElementCount) { deferRender("mm-act", renderModels); return; }
-    S.mm._actSig = actHtml;
-    const _ls = logScrollSnap(el);
-    el.innerHTML = actHtml;
-    logScrollBack(el, _ls);
+    // 操作中 (ログの選択 / スクロール / アニメーション) は組み直しを後回し (他セクションは止めない)
+    if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("mm-act", renderModels); }
+    else {
+      S.mm._actSig = actHtml;
+      const _ls = logScrollSnap(el);
+      el.innerHTML = actHtml;
+      logScrollBack(el, _ls);
+    }
   }
   // フィルタ (バックエンド / 置き場): 顔ぶれが変わらなければ選択クラスだけ in-place
   // 数えは家系 (大枠) 単位 — 同じモデルの配置が何枚あっても 1 model として数える
@@ -594,7 +605,7 @@ function renderModels() {
   const fchips = [{id: "all", name: "すべて", n: famCnt(() => true)},
     ...mmBackends().map(b => ({id: b.id, name: b.name, n: cnt(b.id)}))];
   patchChips($("#mm-filters"), fchips, S.mm.backend, fchips.map(f =>
-    `<button class="fchip ${S.mm.backend === f.id ? "on" : ""}" onclick="S.mm.backend='${f.id}';renderModels()">${esc(f.name)} <span class="muted" style="color:inherit">${f.n}</span></button>`).join(""),
+    `<button class="fchip ${S.mm.backend === f.id ? "on" : ""}" onclick="S.mm.backend='${f.id}';userRender(renderModels)">${esc(f.name)} <span class="muted" style="color:inherit">${f.n}</span></button>`).join(""),
     "mm-filters", renderModels);
   const srcs = [...new Set(ms.map(m => m.source))];
   /* 置き場ラベルはサーバーの dirs (source キー付き) から引く — 「データフォルダ」
@@ -603,10 +614,10 @@ function renderModels() {
     const d = ((S.mm.data && S.mm.data.dirs) || []).find(x => x.source === s);
     return d ? d.label : (MM_SRC[s] || ["", s])[1];
   };
-  const schips = [{id: "all", name: "すべての置き場"},
+  const schips = [{id: "all", name: "すべての保存先"},
     ...srcs.map(s => ({id: s, name: dirLabel(s)}))];
   patchChips($("#mm-sources"), schips, S.mm.source, schips.map(f =>
-    `<button class="fchip ${S.mm.source === f.id ? "on" : ""}" onclick="S.mm.source='${esc(f.id)}';renderModels()">${esc(f.name)}</button>`).join(""),
+    `<button class="fchip ${S.mm.source === f.id ? "on" : ""}" onclick="S.mm.source='${esc(f.id)}';userRender(renderModels)">${esc(f.name)}</button>`).join(""),
     "mm-sources", renderModels);
   // 一覧 (中身が変わらなければ組み直さない): 親レベル (S.mm.parent) ごとに 1 カード、
   // 中に次のレベルごとの小カード → 叶子 (mmEntryRow) を並べる
@@ -618,26 +629,31 @@ function renderModels() {
     : (!groups.length ? `<div class="empty">${ms.length ? "条件に合うモデルがありません。" :
         "モデルがまだありません。<br><br>「モデルをダウンロード」から取得するか、セットアップウィザードでバックエンドごとのモデル設定を実行してください。"}</div>`
       : groups.map(mmGroupCard).join(""));
-  const sig = (S.mm.parent || "family") + ":" + html.length + ":" + groups.map(g => g.map(m => m.id + m.size_bytes + m.running + (m.used_by || []).length).join(",")).join("|");
+  const busySig = Object.keys(S.busy).filter(k => S.busy[k] && k.startsWith("mm-")).sort().join(",");
+  const sig = (S.mm.parent || "family") + ":" + html.length + ":" + busySig + ":" + groups.map(g => g.map(m => m.id + m.size_bytes + m.running + (m.used_by || []).length).join(",")).join("|");
   const listEl = $("#mm-list");
   if (sig !== S.mm._sig) {
     // 選択して読んでいる / 操作中は一覧の組み直しを後回し (sig は進めない = 取りこぼさない)
-    if (uiBusyIn(listEl) && listEl.childElementCount) { deferRender("mm-list", renderModels); return; }
-    S.mm._sig = sig;
-    // 量子化削除 details の開閉をポーリング再描画でも保つ (data-detailkey)
-    const _ls = logScrollSnap(listEl);
-    listEl.innerHTML = html;
-    logScrollBack(listEl, _ls);
+    if (!_userIntent && uiBusyIn(listEl) && listEl.childElementCount) { deferRender("mm-list", renderModels); }
+    else {
+      S.mm._sig = sig;
+      // 量子化削除 details の開閉をポーリング再描画でも保つ (data-detailkey)
+      const _ls = logScrollSnap(listEl);
+      listEl.innerHTML = html;
+      logScrollBack(listEl, _ls);
+    }
   }
   // 対応モデル表
   const cat = mmCatalogHtml();
   if (cat !== S.mm._catSig) {
     const el = $("#mm-catalog");
-    if (uiBusyIn(el) && el.childElementCount) { deferRender("mm-cat", renderModels); return; }
-    S.mm._catSig = cat;
-    const _ls = logScrollSnap(el);
-    el.innerHTML = cat;
-    logScrollBack(el, _ls);
+    if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("mm-cat", renderModels); }
+    else {
+      S.mm._catSig = cat;
+      const _ls = logScrollSnap(el);
+      el.innerHTML = cat;
+      logScrollBack(el, _ls);
+    }
   }
 }
 
@@ -701,21 +717,34 @@ function mmDlSync() {
   const wizard = !!(backend && backend.wizard);
   const supported = (backend && backend.supported) || (ins && ins.supported_models) || [];
   const modelSel = $("#mm-dl-model");
+  const prevBid = modelSel.dataset.bid || "";
+  const prevFams = S.mm._dlFams || [];
+  const prevIdx = parseInt(modelSel.value, 10);
+  const prevFam = prevBid === bid && Number.isFinite(prevIdx) && prevFams[prevIdx] ? prevFams[prevIdx].fam : "";
   const sig = bid + "|" + supported.map(s => s.repo_id).join(",");
+  let modelChanged = prevBid !== bid;
   if (modelSel.dataset.sig !== sig) {
     modelSel.dataset.sig = sig;
+    modelSel.dataset.bid = bid;
     /* バックエンド → モデル名 → 量子化の 3 階層。モデル名 (家系) を 1 階層目に、
        量子化違い (repo_id) を 2 階層目 (mmDlQuantPick) に分ける。 */
     const fams = mmDlGroupModels(supported);
     modelSel.innerHTML = `<option value="">モデル名から選択 (${fams.length})</option>`
       + fams.map((f, i) => `<option value="${i}">${esc(f.name)}</option>`).join("");
     S.mm._dlFams = fams;
+    const restoredIdx = prevFam ? fams.findIndex(f => f.fam === prevFam) : -1;
+    if (restoredIdx >= 0) {
+      modelSel.value = String(restoredIdx);
+      modelChanged = false;
+    } else {
+      modelChanged = true;
+    }
   }
   const fams = S.mm._dlFams || [];
   $("#mm-dl-model-wrap").style.display = supported.length && !wizard ? "" : "none";
   ["#mm-dl-repo", "#mm-dl-rev", "#mm-dl-patterns", "#mm-dl-kbps"].forEach(s => { const el = $(s); if (el) el.disabled = wizard; });
-  // 量子化階層はモデル名を選ぶまで隠す
-  mmDlQuantHide();
+  // 量子化階層はモデル変更時・未選択時だけ隠す (同バックエンド再スキャン時は選択を保持)
+  if (wizard || !supported.length || modelChanged || !modelSel.value) mmDlQuantHide();
   $("#mm-dl-start").style.display = wizard ? "none" : "";
   const wiz = $("#mm-dl-wizard");
   wiz.classList.toggle("hidden", !wizard);
@@ -725,7 +754,7 @@ function mmDlSync() {
   }
   const modelData = ins && ins.model_data;
   $("#mm-dl-dest").textContent = wizard ? ""
-    : (modelData ? `保存先: ${modelData}/<org>--<name> (完了後このバックエンドの起動 JSON にも記入)`
+    : (modelData ? `保存先: ${modelData}/<org>--<name> (完了後、このバックエンドの起動 JSON にも書き込みます)`
       : `保存先: HF キャッシュ (${(S.ins && S.ins.cacheDir) || "既定"})`);
   mmDlNote();
 }
@@ -747,7 +776,7 @@ function mmDlModelPick() {
            1 repo に全量子化が入り、別量子化の追加 DL / 途中再開に必要。 */
         const sel = mmGgufSelectable(bid, s);
         const tail = s.downloaded
-          ? (sel ? " (取得済み — 追加の量子化 / 再開も可)" : " (取得済み — 再利用は棚卸しから)")
+          ? (sel ? " (取得済み — 追加の量子化 / 再開も可)" : " (取得済み — 下のモデル一覧から利用できます)")
           : "";
         return `<option value="${i}"${sel ? "" : " disabled"}>${esc(label)}${esc(tail)}</option>`;
       }).join("");
@@ -781,9 +810,10 @@ function mmDlQuantHide() {
   if (n) n.textContent = "";
 }
 function mmDlNote() {
-  const lock = (S.ins && S.ins.active) || (typeof calBusy === "function" && calBusy());
+  const lock = (S.ins && S.ins.active) || (typeof calBusy === "function" && calBusy()) || !!S.busy["mm-dl"];
   $("#mm-dl-start").disabled = !!lock;
-  $("#mm-dl-note").textContent = lock ? "別のセットアップ / キャリブレーションジョブが実行中です (同時に 1 件)" : "";
+  $("#mm-dl-note").textContent = S.busy["mm-dl"] ? "開始中…"
+    : (lock ? "別のセットアップ / キャリブレーションジョブが実行中です (同時に 1 件)" : "");
 }
 function mmDlFor(bid, repo) {
   mmInit();
@@ -810,7 +840,7 @@ function mmDlFor(bid, repo) {
 async function mmDlStart() {
   mmInit();
   const repo = ($("#mm-dl-repo").value || "").trim();
-  if (!repo) return toast("repo id を入力してください");
+  if (!repo) return toast("リポジトリ ID を入力してください");
   if (S.ins && S.ins.active) return toast("別のセットアップジョブが実行中です");
   if (typeof calBusy === "function" && calBusy()) return toast("キャリブレーション実行中は開始できません (同時に 1 件)");
   const bid = $("#mm-dl-backend").value;
@@ -831,12 +861,12 @@ async function mmDlStart() {
                 backend: ins && ins.model_data ? bid : "",
                 allow_patterns: pats,
                 max_kbps: parseInt($("#mm-dl-kbps").value || "0", 10) || 0};
-  try {
-    await api("/api/installs/download", {method: "POST", body});
-    toast("ダウンロードを開始しました");
-    insPoll(true);
-  } catch (e) { toast("開始失敗: " + e.message); }
-  renderModels();
+  await act("mm-dl", async () => {
+    try {
+      await api("/api/installs/download", {method: "POST", body});
+      toast("ダウンロードを開始しました");
+    } catch (e) { toast("ダウンロードの開始に失敗しました: " + e.message); }
+  }, { after: async () => { await insPoll(true); userRender(renderModels); } });
 }
 
 /* ---------------- GGUF 量子化の選択 (DL 前) --------------------------------
@@ -893,7 +923,7 @@ async function mmFetchRepoFiles(repo) {
       $("#mm-dl-gguf-mmproj-row").classList.toggle("hidden", !hasMm);
       if (hasMm)
         $("#mm-dl-gguf-mmproj-row .lab").textContent = `mmproj も取得 (${d.mmproj[0].path} — 画像入力)`;
-      note.textContent = "GGUF リポジトリ: 選択した量子化だけ取得します (repo 全体は全量子化入りで巨大)。";
+      note.textContent = "GGUF リポジトリ: 選択した量子化だけ取得します (リポジトリ全体にはすべての量子化が含まれ、非常に大きいため)。";
     } else if (d.ok) {
       note.classList.add("hidden");                 // GGUF でない repo = 従来どおり全体
     } else {
@@ -932,9 +962,9 @@ async function mmDelete(id) {
   const m = mmModels().find(x => x.id === id);
   if (!m) return toast("エントリが見つかりません。再スキャンしてください");
   if (m.running) return toast("稼働中のサーバーが参照しています。停止してから削除してください");
-  const lines = [`「${m.name}」を削除しますか?`, `場所: ${m.path}`, `サイズ: ${mmGB(m.size_bytes)}`];
+  const lines = [`「${m.name}」を削除しますか？`, `場所: ${m.path}`, `サイズ: ${mmGB(m.size_bytes)}`];
   if ((m.gguf || []).length > 1)
-    lines.push(`この repo には ${m.gguf.length} 量子化が入っています — 削除すると全量子化 (${m.gguf.map(g => mmQuantFormat({gguf: [g]})).join(", ")}) が一緒に消えます`);
+    lines.push(`このリポジトリには ${m.gguf.length} 種類の量子化が含まれています — 削除すると全量子化 (${m.gguf.map(g => mmQuantFormat({gguf: [g]})).join(", ")}) が一緒に消えます`);
   if ((m.banks || []).length)
     lines.push(`エキスパート bank (FTW) ${m.banks.length} 本 (${m.banks.map(b => b.name).join(", ")}) も一緒に削除されます — 起動時に repack し直します`);
   if ((m.shared || []).length)
@@ -945,16 +975,16 @@ async function mmDelete(id) {
   const force = (m.used_by || []).length > 0;
   if (force) lines.push(`⚠ 次のプロファイルが参照しています: ${m.used_by.map(u => u.name || u.id).join(", ")} — 削除すると起動できなくなります`);
   if (!confirm(lines.join("\n"))) return;
-  try {
-    const r = await api("/api/models", {method: "DELETE", body: {id, force}});
-    toast(`削除しました (${mmGB(r.freed_bytes)} 解放)`);
-    S.hf = null;                    // 編集画面の HF ピッカーも再スキャンさせる
-    mmRefresh(true);
-  } catch (e) {
-    if (e.status === 409) toast("削除できません: " + e.message, 8000);
-    else toast("削除失敗: " + e.message);
-    mmRefresh(true);
-  }
+  await act("mm-del:" + id, async () => {
+    try {
+      const r = await api("/api/models", {method: "DELETE", body: {id, force}});
+      toast(`削除しました (${mmGB(r.freed_bytes)} 解放)`);
+      S.hf = null;                    // 編集画面の HF ピッカーも再スキャンさせる
+    } catch (e) {
+      if (e.status === 409) toast("削除できません: " + e.message, 8000);
+      else toast("削除に失敗しました: " + e.message);
+    }
+  }, { after: () => mmRefresh(true) });
 }
 
 /* GGUF 量子化単位の削除 (mmCard の「量子化単位で削除」から)。エントリ全体は
@@ -965,19 +995,19 @@ async function mmDeleteFile(id, file) {
   if (!m) return toast("エントリが見つかりません。再スキャンしてください");
   if (m.running) return toast("稼働中のサーバーが参照しています。停止してから削除してください");
   const g = (m.gguf || []).find(x => x.name === file);
-  const lines = [`「${file}」(量子化) を削除しますか?`, `場所: ${m.path}`,
+  const lines = [`「${file}」(量子化) を削除しますか？`, `場所: ${m.path}`,
     `サイズ: ${g ? fmtSize(g.size) : "-"}`];
   const force = (m.used_by || []).length > 0;
   if (force) lines.push(`⚠ 次のプロファイルが参照しています: ${m.used_by.map(u => u.name || u.id).join(", ")} — 参照している量子化を消すと起動できなくなります`);
   if (!confirm(lines.join("\n"))) return;
-  try {
-    const r = await api("/api/models", {method: "DELETE", body: {id, force, file}});
-    toast(`削除しました (${mmGB(r.freed_bytes)} 解放)`);
-    S.hf = null;                    // 編集画面の HF ピッカーも再スキャンさせる
-    mmRefresh(true);
-  } catch (e) {
-    if (e.status === 409) toast("削除できません: " + e.message, 8000);
-    else toast("削除失敗: " + e.message);
-    mmRefresh(true);
-  }
+  await act("mm-delf:" + id + ":" + file, async () => {
+    try {
+      const r = await api("/api/models", {method: "DELETE", body: {id, force, file}});
+      toast(`削除しました (${mmGB(r.freed_bytes)} 解放)`);
+      S.hf = null;                    // 編集画面の HF ピッカーも再スキャンさせる
+    } catch (e) {
+      if (e.status === 409) toast("削除できません: " + e.message, 8000);
+      else toast("削除に失敗しました: " + e.message);
+    }
+  }, { after: () => mmRefresh(true) });
 }

@@ -10,7 +10,7 @@ VIEWS.coding = `
       <button class="bm-tab" id="cbt-run" role="tab" aria-selected="false" onclick="cbSetTab('run')"><svg class=ic aria-hidden=true><use href=#i-play /></svg> 実行<span class="run-dot hidden" id="cbt-run-dot" title="コーディングベンチ実行中"></span></button>
       <button class="bm-tab" id="cbt-history" role="tab" aria-selected="false" onclick="cbSetTab('history')"><svg class=ic aria-hidden=true><use href=#i-history /></svg> 履歴 <span class="n" id="cbt-hn">0</span></button>
       <button class="bm-tab" id="cbt-viewer" role="tab" aria-selected="false" onclick="cbSetTab('viewer')"><svg class=ic aria-hidden=true><use href=#i-layers /></svg> ビューアー</button>
-      <button class="bm-tab" id="cbt-eval" role="tab" aria-selected="false" onclick="cbSetTab('eval')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> AI評価</button>
+      <button class="bm-tab" id="cbt-eval" role="tab" aria-selected="false" onclick="cbSetTab('eval')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> AI 評価</button>
     </div>
     <div id="cbt-p-run">
     <div id="cb-active"></div>
@@ -51,7 +51,7 @@ VIEWS.coding = `
           <div><label class="f" for="cb-ext-ctx">コンテキスト長 <span class="muted" id="cb-ext-ctx-note">(既定値)</span></label>
             <input type="number" id="cb-ext-ctx" min="1024" max="2000000" value="128000" style="width:110px"></div>
           <button class="ghost" onclick="cbProbeExt('cb-ext',true)" style="align-self:flex-end;min-height:36px">${IC("refresh")} 接続テスト</button>
-          <button class="ghost" onclick="cbMeasureCapabilities('cb-ext')" style="align-self:flex-end;min-height:36px" title="実リクエストで reasoning_effort の語彙を実測します (数リクエスト消費)">${IC("monitor")} パラメータを実測</button>
+          <button class="ghost" onclick="cbMeasureCapabilities('cb-ext')" style="align-self:flex-end;min-height:36px" title="実リクエストで reasoning_effort の対応値を実測します (数リクエスト消費)">${IC("monitor")} パラメータを実測</button>
           <span class="badge" id="cb-ext-check" style="align-self:flex-end"><span class="dot"></span>未確認</span>
         </div>
         <div class="muted" id="cb-ext-error" style="font-size:11px;color:var(--err);margin-top:4px"></div>
@@ -66,7 +66,7 @@ VIEWS.coding = `
       <div style="margin-top:10px">
         <label class="f" for="cb-skills">スキル群フォルダ <span class="muted">(SKILL.md を再帰的に読み込み)</span></label>
         <div class="row" style="gap:6px">
-          <input type="text" id="cb-skills" class="mono grow" placeholder="(デフォルト)" style="min-width:200px">
+          <input type="text" id="cb-skills" class="mono grow" placeholder="(既定)" style="min-width:200px">
           <button class="ghost" onclick="cbResetField('skills')" style="min-height:36px">既定に戻す</button>
         </div>
         <div class="muted" id="cb-skills-note" style="font-size:11px;margin-top:2px"></div>
@@ -74,18 +74,18 @@ VIEWS.coding = `
       <div style="margin-top:8px">
         <label class="f" for="cb-agents">AGENTS.md <span class="muted">(ワークスペースにコピーされ pi が読み込む)</span></label>
         <div class="row" style="gap:6px">
-          <input type="text" id="cb-agents" class="mono grow" placeholder="(デフォルト)" style="min-width:200px">
+          <input type="text" id="cb-agents" class="mono grow" placeholder="(既定)" style="min-width:200px">
           <button class="ghost" onclick="cbResetField('agents')" style="min-height:36px">既定に戻す</button>
         </div>
       </div>
       <div style="margin-top:8px">
         <label class="f" for="cb-backend">バックエンド作成プロンプト <span class="muted">(フェーズ 1)</span></label>
-        <textarea id="cb-backend" class="cb-prompt mono" rows="7" placeholder="(デフォルト)"></textarea>
+        <textarea id="cb-backend" class="cb-prompt mono" rows="7" placeholder="(既定)"></textarea>
         <div class="row" style="gap:6px;margin-top:2px"><button class="ghost" onclick="cbResetField('backend')" style="min-height:32px;padding:4px 10px">既定に戻す</button><span class="muted" id="cb-backend-n" style="font-size:11px"></span></div>
       </div>
       <div style="margin-top:8px">
         <label class="f" for="cb-frontend">フロントエンド作成プロンプト <span class="muted">(フェーズ 2・同じセッションを継続)</span></label>
-        <textarea id="cb-frontend" class="cb-prompt mono" rows="7" placeholder="(デフォルト)"></textarea>
+        <textarea id="cb-frontend" class="cb-prompt mono" rows="7" placeholder="(既定)"></textarea>
         <div class="row" style="gap:6px;margin-top:2px"><button class="ghost" onclick="cbResetField('frontend')" style="min-height:32px;padding:4px 10px">既定に戻す</button><span class="muted" id="cb-frontend-n" style="font-size:11px"></span></div>
       </div>
       <div class="row" style="gap:12px;flex-wrap:wrap;margin-top:10px">
@@ -126,7 +126,7 @@ VIEWS.coding = `
    バックエンド → フロントエンドの順に実装を作らせる。実行はバックエンド
    (POST /api/coding/runs) がサンドボックス内で走らせ、2.5 秒ポーリングで進捗を描画。
    ビューアーは履歴から 2 件選んでプレビュー (生成アプリの起動 + 中継) を並べる。 */
-const CB_KEY = "llm-laun…h.v1";
+const CB_KEY = "llm-launcher.coding-bench.v1";
 const CB_TABS = ["run", "history", "viewer", "eval"];
 const CB_INPUTS = ["cb-profile", "cb-skills", "cb-agents", "cb-backend", "cb-frontend",
                    "cb-model", "cb-thinking", "cb-ptimeout", "cb-autostart",
@@ -136,9 +136,9 @@ const CB_INPUTS = ["cb-profile", "cb-skills", "cb-agents", "cb-backend", "cb-fro
    テンプレートが未知なので chat_template_kwargs は送らない。xhigh/max は
    対応プロバイダのみ通るため UI は標準 5 段階 + off まで) */
 const CB_EXT_LEVELS = ["off", "minimal", "low", "medium", "high"];
-const CB_PHASES = {queued: "待機", launching: "サーバー起動", waiting: "health 待ち",
+const CB_PHASES = {queued: "待機", launching: "サーバー起動", waiting: "起動待ち (ヘルスチェック)",
                    backend: "バックエンド作成", frontend: "フロントエンド作成",
-                   scanning: "走査", done: "完了"};
+                   scanning: "ファイルを確認", done: "完了"};
 
 function cbInit() {
   let d = {};
@@ -157,6 +157,7 @@ function cbInit() {
                evals: [], evalBusy: false, evalOpen: "", extCards: [], judgeCards: [], judgeEfforts: [], _measured: {},
                judgeKind: d.judgeKind || "profile", judgePid: d.judgePid || "",
                judgeExtBase: d.judgeExtBase || "", judgeExtModel: d.judgeExtModel || "",
+               _judgeExtKey: "",
                judgeThinking: d.judgeThinking || "off" };
   const set = (id, v) => { const el = $(id); if (el && v != null && v !== "") {
     if (el.type === "checkbox") el.checked = !!v; else el.value = v; } };
@@ -195,11 +196,18 @@ function cbInit() {
 function cbPersist() {
   if (!S.coding) return;
   const v = id => $(id) ? $(id).value : "";
+  const rst = S.coding._restored || {};
+  const vSel = (id, key) => {
+    const el = $(id);
+    if (!el) return rst[key] || "";
+    if (el.options.length <= 1 && (!el.value || (key === "thinking" && el.value === "off")) && rst[key]) return rst[key];
+    return el.value;
+  };
   try {
     localStorage.setItem(CB_KEY, JSON.stringify({
-      profile: v("#cb-profile"), skills: v("#cb-skills"), agents: v("#cb-agents"),
+      profile: vSel("#cb-profile", "profile"), skills: v("#cb-skills"), agents: v("#cb-agents"),
       backend: v("#cb-backend"), frontend: v("#cb-frontend"),
-      model: v("#cb-model"), thinking: v("#cb-thinking"), ptimeout: v("#cb-ptimeout"),
+      model: vSel("#cb-model", "model"), thinking: vSel("#cb-thinking", "thinking"), ptimeout: v("#cb-ptimeout"),
       name: v("#cb-name"),
       autostart: $("#cb-autostart").checked, stopafter: $("#cb-stopafter").checked,
       sandbox: $("#cb-sandbox").checked,
@@ -222,7 +230,7 @@ function cbTargetChange() {
   $("#cb-model-wrap").classList.toggle("hidden", ext);
   $("#cb-local-opts").style.display = ext ? "none" : "contents";
   $("#cb-target-note").textContent = ext
-    ? "クラウド等の OpenAI 互換 API で実行します (GPU 実走ロック不要・ローカルベンチと共存可)" : "";
+    ? "クラウド等の OpenAI 互換 API で実行します (GPU 占有なし・ローカルベンチと共存可)" : "";
   if (ext) {
     cbApplyModelCard("cb-ext");
     if ($("#cb-ext-base").value.trim()) cbProbeExt("cb-ext", false);
@@ -244,6 +252,7 @@ async function cbProbeExt(prefix, announce) {
   const badge = $(`#${prefix}-check`);
   const errEl = $(`#${prefix}-error`);
   if (errEl) errEl.textContent = "";
+  if (prefix === "cb-ev") { S.coding.judgeExtBase = base; cbPersist(); }
   if (!base) { if (announce) toast("Base URL を入力してください"); return; }
   if (badge) { badge.className = "badge warn"; badge.innerHTML = '<span class="dot"></span>確認中…'; }
   try {
@@ -275,15 +284,15 @@ async function cbProbeExt(prefix, announce) {
       }
     } else {
       if (badge) { badge.className = "badge err"; badge.innerHTML = '<span class="dot"></span>失敗'; }
-      if (errEl) errEl.textContent = `接続失敗: ${r.error || "不明なエラー"}`;
+      if (errEl) errEl.textContent = `接続に失敗しました: ${r.error || "不明なエラー"}`;
       cbFillModelSelect(prefix, []);          // 一覧が取れない API は手入力へ
-      if (announce) toast("接続失敗: " + (r.error || "不明"));
+      if (announce) toast("接続に失敗しました: " + (r.error || "不明"));
     }
   } catch (e) {
     if (badge) { badge.className = "badge err"; badge.innerHTML = '<span class="dot"></span>失敗'; }
-    if (errEl) errEl.textContent = `接続テスト失敗: ${e.message}`;
+    if (errEl) errEl.textContent = `接続テストに失敗しました: ${e.message}`;
     cbFillModelSelect(prefix, []);
-    if (announce) toast("接続テスト失敗: " + e.message);
+    if (announce) toast("接続テストに失敗しました: " + e.message);
   }
 }
 /* 取得したモデル一覧を select に反映。空 (取得失敗) なら手入力欄を出す。
@@ -291,12 +300,12 @@ async function cbProbeExt(prefix, announce) {
 function cbFillModelSelect(prefix, models) {
   const sel = $(`#${prefix}-model-sel`), text = $(`#${prefix}-model`);
   if (!sel) return;
-  const cur = (text && text.value.trim()) || sel.value;
+  const cur = (text && text.value.trim()) || (sel.value && sel.value !== "__manual__" ? sel.value : "");
   const opts = models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`);
   sel.innerHTML = (models.length ? opts.join("") : `<option value="">(一覧を取得できません)</option>`)
     + `<option value="__manual__">(一覧に無いモデルを手入力)</option>`;
   if (models.includes(cur)) sel.value = cur;
-  else if (cur && !models.length) sel.value = "__manual__";
+  else if (cur) sel.value = "__manual__";
   else sel.value = models.length ? models[0] : "__manual__";
   cbSyncManual(prefix);
   // judge は画面再描画時に template から作り直すため、選択を状態にも反映しておく
@@ -328,7 +337,7 @@ function cbSyncManual(prefix) {
   if (!sel || !text) return;
   if (sel.value === "__manual__") {
     text.classList.remove("hidden");
-    if (!text.value.trim()) text.focus();
+    if (!text.value.trim() && document.activeElement === sel) text.focus();
   } else {
     text.classList.add("hidden");
     text.value = sel.value;
@@ -357,8 +366,8 @@ async function cbMeasureCapabilities(prefix, auto) {
       badge.innerHTML = `<span class="dot"></span>${r.validated ? `実測 ${r.efforts.length} 段階` : "判定不能"}`;
     }
     if (!r.validated) {
-      if (errEl && !auto) errEl.textContent = r.note || "語彙を判定できませんでした";
-      if (!auto) toast("語彙を判定できません: " + (r.note || ""));
+      if (errEl && !auto) errEl.textContent = r.note || "対応する reasoning_effort の値を判定できませんでした";
+      if (!auto) toast("対応する reasoning_effort の値を判定できませんでした: " + (r.note || ""));
       return;
     }
     // 結果をカードへ反映 (実行タブは語彙ドロップダウン、judge は judge 用ドロップダウン)
@@ -377,11 +386,11 @@ async function cbMeasureCapabilities(prefix, auto) {
       if (card) { card.supported_reasoning_efforts = r.efforts; card.efforts_source = "measured"; }
     }
     cbPersist();
-    if (!auto) toast(`語彙を実測しました: ${r.efforts.length ? r.efforts.join(" / ") : "なし"}`);
+    if (!auto) toast(`reasoning_effort の対応値を実測しました: ${r.efforts.length ? r.efforts.join(" / ") : "なし"}`);
   } catch (e) {
     if (badge) { badge.className = "badge err"; badge.innerHTML = '<span class="dot"></span>失敗'; }
-    if (errEl) errEl.textContent = `実測失敗: ${e.message}`;
-    toast("実測失敗: " + e.message);
+    if (errEl) errEl.textContent = `実測に失敗しました: ${e.message}`;
+    toast("実測に失敗しました: " + e.message);
   }
 }
 /* judge の thinking は語彙が実測できたときだけその段階を出す (既定は標準段階) */
@@ -483,7 +492,7 @@ async function cbLoadAssets() {
 }
 function cbResetField(kind) {
   const a = S.coding && S.coding.assets;
-  if (!a) { toast("デフォルト資材を取得中です"); return; }
+  if (!a) { toast("既定のプロンプトとスキルを読み込み中です"); return; }
   const map = {skills: ["#cb-skills", a.skills_dir], agents: ["#cb-agents", a.agents_path],
                backend: ["#cb-backend", a.backend_prompt], frontend: ["#cb-frontend", a.frontend_prompt]};
   const [id, v] = map[kind];
@@ -504,10 +513,10 @@ async function cbLoadModelOptions(refresh) {
     return;
   }
   const wantModel = msel.value || (d._restored && d._restored.model) || "";
-  let wantThink = tsel.value || (d._restored && d._restored.thinking) || "off";
+  let wantThink = (tsel.options.length <= 1 && d._restored && d._restored.thinking) || tsel.value || "off";
   let o;
   try { o = await api(`/api/coding/model-options?profile_id=${encodeURIComponent(pid)}`); }
-  catch (e) { if (refresh) toast("モデル情報取得失敗: " + e.message); return; }
+  catch (e) { if (refresh) toast("モデル情報の取得に失敗しました: " + e.message); return; }
   d.modelOpts = o;
   // モデル一覧: 取得できたら先頭を自動選択。未起動なら「開始時に自動解決」
   if (o.models && o.models.length) {
@@ -528,6 +537,7 @@ async function cbLoadModelOptions(refresh) {
   tsel.innerHTML = levels.map(l => `<option value="${l}">${l}</option>`).join("");
   tsel.value = levels.includes(wantThink) ? wantThink : levels[0];
   tsel.disabled = levels.length <= 1;
+  if (d._restored) { d._restored.model = ""; d._restored.thinking = ""; }
   const cap = o.thinking || {};
   $("#cb-think-note").textContent = cap.capable
     ? `根拠: ${cap.source}${cap.qwen ? " (enable_thinking 配線)" : ""}`
@@ -578,7 +588,7 @@ async function cbInstallPi() {
   try {
     await api("/api/coding/pi/install", {method: "POST"});
     toast("pi のインストールを開始しました (npm install -g)");
-  } catch (e) { toast("インストール開始失敗: " + e.message); }
+  } catch (e) { toast("インストールの開始に失敗しました: " + e.message); }
   cbPoll(true);
 }
 async function cbStart() {
@@ -617,27 +627,28 @@ async function cbStart() {
     toast(`コーディングベンチを開始しました: ${run.name}`);
     d.logOpen = false;
     await cbPoll(true);
-  } catch (e) { toast("開始失敗: " + e.message); }
+  } catch (e) { toast("開始に失敗しました: " + e.message); }
   finally { d.busy = false; renderCoding(); }
 }
 async function cbCancel(id) {
-  try { await api(`/api/coding/runs/${id}/cancel`, {method: "POST"}); toast("中断を要求しました"); }
-  catch (e) { toast("中断失敗: " + e.message); }
-  cbPoll(true);
+  await act("cb-cancel:" + id, async () => {
+    try { await api(`/api/coding/runs/${id}/cancel`, {method: "POST"}); toast("中断を要求しました"); }
+    catch (e) { toast("中断の要求に失敗しました: " + e.message); }
+  }, { after: () => cbPoll(true) });
 }
 async function cbDelete(id) {
-  if (!confirm("この実行履歴と生成ファイルを削除しますか?")) return;
+  if (!confirm("この実行履歴と生成ファイルを削除しますか？")) return;
   try { await api(`/api/coding/runs/${id}`, {method: "DELETE"}); toast("削除しました"); }
-  catch (e) { toast("削除失敗: " + e.message); }
+  catch (e) { toast("削除に失敗しました: " + e.message); }
   if (S.coding.selA === id) S.coding.selA = "";
   if (S.coding.selB === id) S.coding.selB = "";
   if (S.coding.tx.rid === id) S.coding.tx = {rid: "", phase: S.coding.tx.phase, data: null, loading: false, error: ""};
   cbPoll(true);
 }
 async function cbClearAll() {
-  if (!confirm("完了済みのコーディングベンチ履歴をすべて削除しますか? (生成ファイルも削除されます)")) return;
+  if (!confirm("完了済みのコーディングベンチ履歴をすべて削除しますか？ (生成ファイルも削除されます)")) return;
   try { const r = await api("/api/coding/runs", {method: "DELETE"}); toast(`${r.removed} 件削除しました`); }
-  catch (e) { toast("削除失敗: " + e.message); }
+  catch (e) { toast("削除に失敗しました: " + e.message); }
   S.coding.tx = {rid: "", phase: S.coding.tx.phase, data: null, loading: false, error: ""};
   cbPoll(true);
 }
@@ -690,13 +701,13 @@ async function cbViewRun(id) {
   const r = d.runs.find(x => x.id === id);
   if (r && !r.preview && !["queued", "running"].includes(r.status)) {
     try { await api(`/api/coding/runs/${id}/preview`, {method: "POST"}); }
-    catch (e) { toast("プレビュー起動失敗: " + e.message); }
+    catch (e) { toast("プレビューの起動に失敗しました: " + e.message); }
   }
   cbPoll(true);
 }
 function cbBadge(st) {
   const map = {completed: ["ok", "完了"], running: ["warn", "実行中"], queued: ["info", "待機"],
-               failed: ["err", "失敗"], cancelled: ["", "中断"], lost: ["purple", "切断"]};
+               failed: ["err", "失敗"], cancelled: ["", "中断"], lost: ["purple", "中断 (launcher 再起動)"]};
   const [cls, label] = map[st] || ["", st || "-"];
   return `<span class="badge ${cls}"><span class="dot"></span>${label}</span>`;
 }
@@ -724,11 +735,11 @@ function cbAgg(r) {
 }
 const CB_METRICS = [
   {k: "secs", label: "実装時間", fmt: v => fmtUp(v), better: "low"},
-  {k: "bsecs", label: "うち backend", fmt: v => fmtUp(v), better: "low"},
-  {k: "fsecs", label: "うち frontend", fmt: v => fmtUp(v), better: "low"},
+  {k: "bsecs", label: "うちバックエンド", fmt: v => fmtUp(v), better: "low"},
+  {k: "fsecs", label: "うちフロントエンド", fmt: v => fmtUp(v), better: "low"},
   {k: "turns", label: "ターン数", fmt: v => v, better: null},
   {k: "calls", label: "ツール呼び出し", fmt: v => v, better: null},
-  {k: "errs", label: "ツールミス (率)", fmt: (v, a) => `${v} (${a.errRate != null ? Math.round(a.errRate * 100) : 0}%)`, better: "low"},
+  {k: "errs", label: "ツールエラー (率)", fmt: (v, a) => `${v} (${a.errRate != null ? Math.round(a.errRate * 100) : 0}%)`, better: "low"},
   {k: "tout", label: "生成トークン", fmt: v => v, better: null},
   {k: "tin", label: "入力トークン", fmt: v => v, better: null},
   {k: "genAvg", label: "平均思考 (生成) 時間/ターン", fmt: v => v != null ? v.toFixed(2) + "s" : "-", better: "low"},
@@ -827,7 +838,7 @@ async function cbTxCopy() {
     // 見えているタイムラインそのまま (ツール実行結果も含める)
     txt = tx.data.items.map(it => {
       if (it.kind === "user") return "--- タスク ---\n" + (it.text || "");
-      if (it.kind === "retry") return `[再試行 attempt ${it.attempt}] ${it.error || ""}`;
+      if (it.kind === "retry") return `[再試行 ${it.attempt} 回目] ${it.error || ""}`;
       if (it.kind === "tool") return toolTxt(it.tool || {});
       const parts = [];
       if (it.thinking) parts.push("[thinking]\n" + it.thinking);
@@ -845,7 +856,7 @@ async function cbTxCopy() {
     }).join("\n\n");
   }
   try { await navigator.clipboard.writeText(txt); toast(`実装セッションをコピーしました (${txt.length.toLocaleString()} 文字)`); }
-  catch { toast("コピー権限がありません。手動選択でお願いします"); }
+  catch { toast("クリップボードにコピーできませんでした。手動で選択してコピーしてください"); }
 }
 function cbTranscriptPanel(r) {
   const tx = S.coding.tx;
@@ -1011,7 +1022,7 @@ function cbSessionTimeline(data, phase, key, live, withPartial = true) {
     else if (it.kind === "assistant") html += cbAssistantHtml(it, key, ai++);
     else if (it.kind === "tool") html += cbToolCard(it.tool, `${key}:x${i}`);
     else if (it.kind === "retry")
-      html += `<div class="cb-s-retry">${IC("alert")} 再試行 (attempt ${esc(it.attempt)}): ${esc(it.error)}</div>`;
+      html += `<div class="cb-s-retry">${IC("alert")} 再試行 (${esc(it.attempt)} 回目): ${esc(it.error)}</div>`;
   });
   const lv = data.live || {};
   if (withPartial && live && lv.generating && lv.partial)
@@ -1317,7 +1328,7 @@ function renderCodingActive(run) {
      書き換えないので選択も解除されない)。全体組み直しは骨格変更時だけ。 */
   if (el.childElementCount && cbActivePatch(el, run, html)) { S.coding._act = html; return; }
   // 骨格変更 (実行切替 / ログ開閉 / 警告の出現 / フェーズ枠の切替): 操作中なら後回し
-  if (el.childElementCount && (uiScrolling() || uiBusyIn(el))) { deferRender("cb-act", () => renderCodingActive(run)); return; }
+  if (el.childElementCount && (uiScrolling() || uiBusyIn(el))) { deferRender("cb-act", () => renderCodingActive(S.coding.runs.find(r => r.id === S.coding.active) || null)); return; }
   S.coding._act = html;
   el._struct = cbActiveStruct(run);
   el.innerHTML = html;
@@ -1328,7 +1339,7 @@ function renderCodingActive(run) {
 function cbActiveStruct(run) {
   const p = run.progress || {};
   return JSON.stringify([run.id, run.status, run.warning || "", S.coding.logOpen,
-    !!p.tool_errors, p.gen_avg != null, !!p.last_tool,
+    !!p.tool_errors, p.gen_avg != null, !!p.last_tool, !!S.busy["cb-cancel:" + run.id],
     ["backend", "frontend"].includes(p.phase),
     run.model || "", run.profile_name, !!(run.params && run.params.sandbox === false)]);
 }
@@ -1351,7 +1362,7 @@ function cbActiveCard(run) {
     <div class="row">
       <b class="grow ellip">${esc(run.name)}</b>
       <span data-f="badge">${cbBadge(run.status)}</span>
-      <button class="danger" onclick="cbCancel('${run.id}')" style="min-height:34px;padding:5px 12px">${IC("stop")} 中断</button>
+      <button class="danger" onclick="cbCancel('${run.id}')" style="min-height:34px;padding:5px 12px" ${S.busy["cb-cancel:"+run.id]?"disabled":""}>${S.busy["cb-cancel:"+run.id]?'<span class="spin"></span> 中断中…':`${IC("stop")} 中断`}</button>
     </div>
     <div class="row" data-f="steps" style="gap:6px;margin-top:8px">${stepHtml}</div>
     <div class="row" style="gap:14px;margin-top:8px;flex-wrap:wrap">
@@ -1410,16 +1421,16 @@ function renderCodingHistory(force) {
       <div class="row" style="gap:12px;margin-top:4px;flex-wrap:wrap">
         <span class="muted">ファイル <b>${r.files ? r.files.count : 0}</b></span>
         <span class="muted">ツール <b>${tools}</b></span>
-        ${terr ? `<span class="muted" style="color:var(--err)">ツールミス <b>${terr}</b></span>` : ""}
-        <span class="muted">出力tok <b>${toks}</b></span>
-        <span class="muted">所要 <b>${secs != null ? fmtUp(secs) : "-"}</b></span>
+        ${terr ? `<span class="muted" style="color:var(--err)">ツールエラー <b>${terr}</b></span>` : ""}
+        <span class="muted">出力トークン <b>${toks}</b></span>
+        <span class="muted">所要時間 <b>${secs != null ? fmtUp(secs) : "-"}</b></span>
         ${a.genAvg != null ? `<span class="muted">平均思考 <b>${a.genAvg.toFixed(2)}s</b>/ターン</span>` : ""}
         ${a.tps != null ? `<span class="muted">デコード <b>${a.tps.toFixed(1)}</b> tok/s</span>` : ""}
         ${r.error ? `<span class="muted" style="color:var(--err)">${esc(r.error.slice(0, 120))}</span>` : ""}
       </div>
       ${r.warning ? `<div class="cb-warn">${IC("alert")} ${esc(r.warning)}</div>` : ""}
       <div class="row" style="gap:6px;margin-top:8px">
-        <button class="primary" ${viewable ? "" : "disabled"} onclick="cbViewRun('${r.id}')" style="min-height:34px;padding:5px 12px">${IC("layers")} 見て比較</button>
+        <button class="primary" ${viewable ? "" : "disabled"} onclick="cbViewRun('${r.id}')" style="min-height:34px;padding:5px 12px">${IC("layers")} ビューアーで比較</button>
         <button class="ghost" onclick="cbToggleTranscript('${r.id}')" style="min-height:34px;padding:5px 12px">${IC("article")} 出力${S.coding.tx.rid === r.id ? " ▴" : ""}</button>
         <button class="ghost" onclick="cbRerun('${r.id}')" style="min-height:34px;padding:5px 12px">${IC("refresh")} 再実行</button>
         <button class="ghost" onclick="cbDelete('${r.id}')" style="min-height:34px;padding:5px 12px;color:var(--err)">${IC("trash")} 削除</button>
@@ -1435,7 +1446,7 @@ function renderCodingHistory(force) {
         <button class="ghost" onclick="cbCmpClear()" style="min-height:32px;padding:4px 10px">クリア</button>
       </div>
       ${cbMetricsTable(cmpRuns, "cbm:hist")}
-      <div class="muted" style="font-size:11px;margin-top:6px">緑 = その行の最良値 (時間・ミスは少ない方、デコード速度は速い方)。ツールミス = pi の引数検証エラー等。平均思考時間 = アシスタント応答の生成開始〜完了の平均。</div>
+      <div class="muted" style="font-size:11px;margin-top:6px">緑 = その行の最良値 (時間・エラーは少ない方、デコード速度は速い方)。ツールエラー = pi の引数検証エラー等。平均思考時間 = アシスタント応答の生成開始〜完了の平均。</div>
     </div>` : "";
   const head = `
     <div class="row" style="margin-bottom:8px">
@@ -1448,9 +1459,10 @@ function renderCodingHistory(force) {
   S.coding._hist = html;
   // 見出し / 比較表 / 行を分離: 変わった行だけ組み直す (patchRows)
   if (!el.querySelector("[data-rows]")) el.innerHTML = `<div data-head></div><div data-cmp></div><div data-rows></div>`;
-  setHtml(el.querySelector("[data-head]"), head, "cb-hist-head", renderCodingHistory);
-  setHtml(el.querySelector("[data-cmp]"), cmpPanel, "cb-hist-cmp", renderCodingHistory);
-  patchRows(el.querySelector("[data-rows]"), rows, "cb-hist", renderCodingHistory);
+  const redoHist = () => { S.coding._hist = ""; renderCodingHistory(); };
+  setHtml(el.querySelector("[data-head]"), head, "cb-hist-head", redoHist);
+  setHtml(el.querySelector("[data-cmp]"), cmpPanel, "cb-hist-cmp", redoHist);
+  patchRows(el.querySelector("[data-rows]"), rows, "cb-hist", redoHist);
 }
 /* ------------------------------------------------------------- viewer (2 実装並列) */
 function cbSel(side, rid) {
@@ -1473,7 +1485,7 @@ function cbMode(side, m) {
   const d = S.coding;
   d["mode" + side] = m;
   d["code" + side] = null;
-  renderCodingViewer();
+  userRender(renderCodingViewer);
   if (m === "files") cbEnsureFiles(side);
 }
 async function cbEnsureFiles(side) {
@@ -1484,7 +1496,7 @@ async function cbEnsureFiles(side) {
     const r = await api(`/api/coding/runs/${rid}/files`);
     d["files" + side] = r.files || [];
     d._fv[side] = rid;
-  } catch (e) { toast("ファイル一覧の取得失敗: " + e.message); d["files" + side] = []; }
+  } catch (e) { toast("ファイル一覧の取得に失敗しました: " + e.message); d["files" + side] = []; }
   renderCodingViewer();
 }
 async function cbPickFile(side, path) {
@@ -1493,7 +1505,7 @@ async function cbPickFile(side, path) {
   try {
     d["code" + side] = await api(`/api/coding/runs/${rid}/file?path=${encodeURIComponent(path)}`);
     d._codeRev++;
-  } catch (e) { toast("ファイル取得失敗: " + e.message); }
+  } catch (e) { toast("ファイルの取得に失敗しました: " + e.message); }
   renderCodingViewer();
 }
 function cbCloseCode(side) {
@@ -1504,14 +1516,14 @@ async function cbPreviewStart(side) {
   const rid = S.coding["sel" + side];
   if (!rid) return;
   try { await api(`/api/coding/runs/${rid}/preview`, {method: "POST"}); }
-  catch (e) { toast("プレビュー起動失敗: " + e.message); }
+  catch (e) { toast("プレビューの起動に失敗しました: " + e.message); }
   cbPoll(true);
 }
 async function cbPreviewStop(side) {
   const rid = S.coding["sel" + side];
   if (!rid) return;
   try { await api(`/api/coding/runs/${rid}/preview`, {method: "DELETE"}); }
-  catch (e) { toast("プレビュー停止失敗: " + e.message); }
+  catch (e) { toast("プレビューの停止に失敗しました: " + e.message); }
   cbPoll(true);
 }
 function cbReload(side) {
@@ -1532,7 +1544,7 @@ function cbPane(side) {
   const mode = d["mode" + side];
   if (!run) {
     return `<div class="cb-pane-hd"><b>実装 ${side}</b></div>
-      <div class="cb-ph muted">上のドロップダウンから実行履歴を選択してください。<br>履歴タブの「見て比較」からも選べます。</div>`;
+      <div class="cb-ph muted">上のドロップダウンから実行履歴を選択してください。<br>履歴タブの「ビューアーで比較」からも選べます。</div>`;
   }
   const pv = run.preview;
   const running = pv && (pv.mode === "static" || pv.port);
@@ -1540,13 +1552,13 @@ function cbPane(side) {
   const tools = (ph.backend ? ph.backend.tool_calls : 0) + (ph.frontend ? ph.frontend.tool_calls : 0);
   const secs = run.started_at != null && run.finished_at != null ? run.finished_at - run.started_at : null;
   const stats = `<div class="muted cb-stats">${esc(run.profile_name)} / ${esc(run.model || "-")} ・
-    ツール ${tools} ・ 出力tok ${(ph.backend ? ph.backend.tokens_out : 0) + (ph.frontend ? ph.frontend.tokens_out : 0)} ・
+    ツール ${tools} ・ 出力トークン ${(ph.backend ? ph.backend.tokens_out : 0) + (ph.frontend ? ph.frontend.tokens_out : 0)} ・
     ${secs != null ? fmtUp(secs) : "-"} ・ ファイル ${run.files ? run.files.count : 0}</div>`;
   let toolbar = `<div class="cb-toolbar">`;
   if (mode === "preview") {
     toolbar += running
       ? `<button onclick="cbPreviewStop('${side}')" style="min-height:32px;padding:4px 10px;color:var(--err)">${IC("stop")} 停止</button>
-         <button onclick="cbReload('${side}')" style="min-height:32px;padding:4px 10px">${IC("refresh")} 再読込</button>
+         <button onclick="cbReload('${side}')" style="min-height:32px;padding:4px 10px">${IC("refresh")} 再読み込み</button>
          <span class="badge ok"><span class="dot"></span>${pv.mode === "static" ? "静的配信中" : "ポート " + pv.port}</span>`
       : `<button class="primary" onclick="cbPreviewStart('${side}')" style="min-height:32px;padding:4px 10px">${IC("play")} 起動</button>
          <span class="muted" style="font-size:11px">生成アプリをサンドボックス内で起動して表示</span>`;
@@ -1605,7 +1617,7 @@ function renderCodingViewer() {
     el.innerHTML = `
     <div class="row cb-selrow">
       <div class="grow"><label class="f">実装 A</label><select id="cb-selA" onchange="cbSel('A', this.value)"></select></div>
-      <button class="ghost" onclick="cbSwap()" title="A/B 入れ替え" style="align-self:flex-end">${IC("refresh")} 入替</button>
+      <button class="ghost" onclick="cbSwap()" title="A/B 入れ替え" style="align-self:flex-end">${IC("refresh")} 入れ替え</button>
       <div class="grow"><label class="f">実装 B</label><select id="cb-selB" onchange="cbSel('B', this.value)"></select></div>
     </div>
     <div id="cb-vtable"></div>
@@ -1636,7 +1648,7 @@ function renderCodingViewer() {
     if (sig !== d["_psig" + side]) {
       const paneEl = $("#cb-pane" + side);
       // プレビュー iframe を操作中 / コードを選択中はペインの組み直しを後回し
-      if (uiBusyIn(paneEl) && paneEl.childElementCount) { deferRender("cb-pane" + side, renderCodingViewer); return; }
+      if (!_userIntent && uiBusyIn(paneEl) && paneEl.childElementCount) { deferRender("cb-pane" + side, renderCodingViewer); return; }
       d["_psig" + side] = sig;
       paneEl.innerHTML = cbPane(side);
     }
@@ -1658,12 +1670,25 @@ const CB_AXES = [
 ];
 function cbEvalSel(side, rid) {
   S.coding["sel" + side] = rid;
-  cbPersist(); renderCodingEval();
+  cbPersist();
+  const ev = $("#cb-eval"); if (ev) stampForm(ev);
+  userRender(renderCodingEval);
 }
 function cbEvalSwap() {
   const d = S.coding;
   [d.selA, d.selB] = [d.selB, d.selA];
-  cbPersist(); renderCodingEval();
+  cbPersist();
+  const ev = $("#cb-eval"); if (ev) stampForm(ev);
+  userRender(renderCodingEval);
+}
+function cbEvalBaseChange(v) {
+  S.coding.judgeExtBase = v;
+  cbPersist();
+  cbProbeSchedule("cb-ev");
+}
+function cbEvalKeyChange(v) {
+  S.coding._judgeExtKey = v;
+  cbProbeSchedule("cb-ev");
 }
 function cbEvalJudgeSync() {
   const d = S.coding;
@@ -1672,9 +1697,12 @@ function cbEvalJudgeSync() {
   // 外部フォームが画面に無いとき (種別切替直後) は保存値を触らない —
   // 空文字で上書きすると次に開いたとき URL/モデルが消える
   if ($("#cb-ev-base")) d.judgeExtBase = $("#cb-ev-base").value;
+  if ($("#cb-ev-key")) d._judgeExtKey = $("#cb-ev-key").value;
   if ($("#cb-ev-model-sel")) d.judgeExtModel = cbModelValue("cb-ev");
   d.judgeThinking = $("#cb-ev-thinking").value;
-  cbPersist(); renderCodingEval();
+  cbPersist();
+  const ev = $("#cb-eval"); if (ev) stampForm(ev);
+  userRender(renderCodingEval);
   // 外部 judge を開いたら (URL が入っていれば) モデル一覧を自動取得
   if (d.judgeKind === "external" && $("#cb-ev-base") && $("#cb-ev-base").value.trim()) {
     cbProbeSchedule("cb-ev");
@@ -1685,31 +1713,40 @@ async function cbEvalStart() {
   if (!d.selA || !d.selB || d.selA === d.selB) { toast("異なる 2 つの実行を選択してください"); return; }
   const judge = {};
   if (d.judgeKind === "external") {
-    if (!d.judgeExtBase.trim()) { toast("judge の Base URL を入力してください"); return; }
-    judge.external = {base_url: d.judgeExtBase.trim(), api_key: $("#cb-ev-key").value,
-                      model: cbModelValue("cb-ev")};
+    const base = ($("#cb-ev-base") ? $("#cb-ev-base").value : d.judgeExtBase).trim();
+    const apiKey = $("#cb-ev-key") ? $("#cb-ev-key").value : (d._judgeExtKey || "");
+    d.judgeExtBase = base;
+    d._judgeExtKey = apiKey;
+    d.judgeExtModel = cbModelValue("cb-ev");
+    cbPersist();
+    if (!base) { toast("評価モデル (judge) の Base URL を入力してください"); return; }
+    judge.external = {base_url: base, api_key: apiKey,
+                      model: d.judgeExtModel};
   } else {
-    if (!d.judgePid) { toast("judge プロファイルを選択してください"); return; }
+    if (!d.judgePid) { toast("評価モデル (judge) のプロファイルを選択してください"); return; }
     judge.profile_id = d.judgePid;
   }
-  d.evalBusy = true; renderCodingEval();
+  d.evalBusy = true;
+  const evEl = $("#cb-eval"); if (evEl) stampForm(evEl);
+  userRender(renderCodingEval);
   try {
     await api("/api/coding/evals", {method: "POST", body: {
       run_a: d.selA, run_b: d.selB, judge, thinking: d.judgeThinking}});
     toast("AI 評価を開始しました (完了まで数分かかります)");
     await cbPoll(true);
-  } catch (e) { toast("評価開始失敗: " + e.message); }
-  finally { d.evalBusy = false; renderCodingEval(); }
+  } catch (e) { toast("評価の開始に失敗しました: " + e.message); }
+  finally { d.evalBusy = false; userRender(renderCodingEval); }
 }
 async function cbEvalDelete(id) {
-  if (!confirm("この評価履歴を削除しますか?")) return;
+  if (!confirm("この評価履歴を削除しますか？")) return;
   try { await api(`/api/coding/evals/${id}`, {method: "DELETE"}); toast("削除しました"); }
-  catch (e) { toast("削除失敗: " + e.message); }
+  catch (e) { toast("削除に失敗しました: " + e.message); }
   cbPoll(true);
 }
 function cbEvalToggle(id) {
   S.coding.evalOpen = S.coding.evalOpen === id ? "" : id;
-  renderCodingEval();
+  const ev = $("#cb-eval"); if (ev) stampForm(ev);
+  userRender(renderCodingEval);
 }
 function cbEvalBar(v, side, best) {
   return `<div class="cb-ev-bar ${best === side ? "cb-best" : ""}">
@@ -1766,7 +1803,7 @@ function cbEvalCard(ev) {
     body = `<div class="muted" style="margin-top:4px">合計スコア A <b>${totalA}</b> / B <b>${totalB}</b> (600 満点) ・クリックで軸別スコア・欠陥・判定を表示</div>`;
   }
   const mats = ev.materials
-    ? `<span class="muted">材料: A ${ev.materials.a.files} ファイル / B ${ev.materials.b.files} ファイル${ev.materials.a.truncated || ev.materials.b.truncated ? " (切り詰めあり)" : ""}</span>` : "";
+    ? `<span class="muted">評価対象: A ${ev.materials.a.files} ファイル / B ${ev.materials.b.files} ファイル${ev.materials.a.truncated || ev.materials.b.truncated ? " (切り詰めあり)" : ""}</span>` : "";
   return `
   <div class="card cb-hrow" data-row="${esc(ev.id)}">
     <div class="row" style="cursor:pointer" onclick="cbEvalToggle('${ev.id}')">
@@ -1788,7 +1825,7 @@ function renderCodingEval() {
   const el = $("#cb-eval");
   if (!el) return;
   const d = S.coding;
-  if (uiBusyIn(el) && el.childElementCount) { deferRender("cb-eval", renderCodingEval); return; }
+  if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("cb-eval", renderCodingEval); return; }
   const ra = d.runs.find(r => r.id === d.selA), rb = d.runs.find(r => r.id === d.selB);
   const opts = cbViewerOptions(d.selA);
   const profs = S.state ? (S.state.profiles || []) : [];
@@ -1802,26 +1839,26 @@ function renderCodingEval() {
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:6px">
       <div class="grow" style="min-width:200px"><label class="f">Base URL</label>
         <input type="text" id="cb-ev-base" class="mono" value="${esc(d.judgeExtBase)}" placeholder="https://api.openai.com/v1"
-          onchange="cbProbeSchedule('cb-ev')" style="width:100%"></div>
+          oninput="S.coding.judgeExtBase=this.value" onchange="cbEvalBaseChange(this.value)" style="width:100%"></div>
       <div class="grow" style="min-width:160px"><label class="f">API キー</label>
-        <input type="password" id="cb-ev-key" class="mono" autocomplete="off" placeholder="sk-..."
-          onchange="cbProbeSchedule('cb-ev')" style="width:100%"></div>
+        <input type="password" id="cb-ev-key" class="mono" value="${esc(d._judgeExtKey || "")}" autocomplete="off" placeholder="sk-..."
+          oninput="S.coding._judgeExtKey=this.value" onchange="cbEvalKeyChange(this.value)" style="width:100%"></div>
       <div class="grow" style="min-width:200px"><label class="f">モデル <span class="muted">(接続後に自動取得)</span></label>
         <div class="row" style="gap:4px">
           <select id="cb-ev-model-sel" class="mono grow" style="min-width:130px" onchange="cbModelPicked('cb-ev')">
             ${judgeModelOpts}
           </select>
           <button class="ghost" onclick="cbProbeExt('cb-ev',true)" title="モデル一覧を再取得" style="min-height:34px;padding:3px 8px">${IC("refresh")}</button>
-          <button class="ghost" onclick="cbMeasureCapabilities('cb-ev')" title="reasoning_effort の語彙を実測" style="min-height:34px;padding:3px 8px">${IC("monitor")}</button>
+          <button class="ghost" onclick="cbMeasureCapabilities('cb-ev')" title="reasoning_effort の対応値を実測" style="min-height:34px;padding:3px 8px">${IC("monitor")}</button>
           <span class="badge ${(S.coding.judgeCards || []).length ? "ok" : ""}" id="cb-ev-check"><span class="dot"></span>${(S.coding.judgeCards || []).length ? `OK (${S.coding.judgeCards.length} モデル)` : "未確認"}</span>
         </div>
-        <input type="text" id="cb-ev-model" class="mono ${judgeManual ? "" : "hidden"}" value="${esc(d.judgeExtModel || "")}" placeholder="モデル名を入力" onchange="cbApplyModelCard('cb-ev')" style="width:100%;margin-top:4px">
+        <input type="text" id="cb-ev-model" class="mono ${judgeManual ? "" : "hidden"}" value="${esc(d.judgeExtModel || "")}" placeholder="モデル名を入力" oninput="S.coding.judgeExtModel=this.value;cbPersist()" onchange="cbApplyModelCard('cb-ev')" style="width:100%;margin-top:4px">
       </div>
     </div>
     <div class="muted" id="cb-ev-error" style="font-size:11px;color:var(--err);margin-top:4px"></div>` : `
     <div class="row" style="gap:8px;margin-top:6px">
       <select id="cb-ev-pid" class="grow" onchange="cbEvalJudgeSync()">
-        <option value="">(judge プロファイルを選択 — 起動済みのもの)</option>
+        <option value="">(評価モデル (judge) のプロファイルを選択 — 起動済みのもの)</option>
         ${profs.map(p => `<option value="${p.id}" ${p.id === d.judgePid ? "selected" : ""}>${esc(p.name)} ${liveOf(p.id) ? "● 起動中" : ""}</option>`).join("")}
       </select>
     </div>`;
@@ -1829,7 +1866,7 @@ function renderCodingEval() {
   <div class="card">
     <div class="row cb-selrow">
       <div class="grow"><label class="f">実装 A</label><select id="cb-ev-selA" onchange="cbEvalSel('A', this.value)">${opts}</select></div>
-      <button class="ghost" onclick="cbEvalSwap()" title="A/B 入れ替え" style="align-self:flex-end">${IC("refresh")} 入替</button>
+      <button class="ghost" onclick="cbEvalSwap()" title="A/B 入れ替え" style="align-self:flex-end">${IC("refresh")} 入れ替え</button>
       <div class="grow"><label class="f">実装 B</label><select id="cb-ev-selB" onchange="cbEvalSel('B', this.value)">${cbViewerOptions(d.selB)}</select></div>
     </div>
     ${ra && rb ? `<div style="margin-top:8px">${cbMetricsTable([ra, rb], "cbm:eval")}</div>
@@ -1837,7 +1874,7 @@ function renderCodingEval() {
       : `<div class="muted" style="margin-top:6px">完了済みの実行を 2 つ選ぶと、定量メトリクス比較と AI 診断の準備ができます。ビューアーと同じ選択が共有されます。</div>`}
     <div style="margin-top:10px;border-top:1px solid var(--line);padding-top:8px">
       <div class="row" style="gap:8px;flex-wrap:wrap">
-        <label class="f" style="margin:0">judge モデル</label>
+        <label class="f" style="margin:0">評価モデル (judge)</label>
         <select id="cb-ev-kind" onchange="cbEvalJudgeSync()">
           <option value="profile" ${d.judgeKind !== "external" ? "selected" : ""}>起動プロファイル (ローカル)</option>
           <option value="external" ${d.judgeKind === "external" ? "selected" : ""}>外部 API</option>
@@ -1849,21 +1886,20 @@ function renderCodingEval() {
               : ["off", "minimal", "low", "medium", "high"]).map(l =>
             `<option value="${l}" ${d.judgeThinking === l ? "selected" : ""}>${l}</option>`).join("")}
         </select>
-        <span class="muted" style="font-size:11px">judge の対応段階に従います (非対応値はエラーまたはサーバー側で丸め)</span>
+        <span class="muted" style="font-size:11px">評価モデル (judge) の対応段階に従います (非対応値はエラーまたはサーバー側で丸め)</span>
       </div>
       ${judgeForm}
       <div class="row" style="margin-top:8px">
         <button class="primary" id="cb-ev-start" onclick="cbEvalStart()" ${d.evalBusy || !ra || !rb || d.selA === d.selB ? "disabled" : ""}>
           <svg class=ic aria-hidden=true><use href=#i-chart /></svg> AI で定量評価</button>
-        <span class="muted" style="font-size:11px">実装内容は 1 実行あたり最大 160K 文字まで judge に渡されます。ローカル judge は GPU 実走ロックを共有します。</span>
+        <span class="muted" style="font-size:11px">実装内容は 1 実行あたり最大 160K 文字まで評価モデル (judge) に渡されます。ローカル評価モデルは GPU 占有を共有します。</span>
       </div>
     </div>
   </div>
   <div class="row" style="margin:10px 0 6px"><b class="grow">${IC("article")} 評価履歴 (${d.evals.length})</b></div>
   ${d.evals.length ? d.evals.map(cbEvalCard).join("") : `<div class="card muted">まだ AI 評価がありません。2 つの実行を選んで「AI で定量評価」を押してください。</div>`}`;
   if (html === d._eval && el.childElementCount) return;
-  d._eval = html;
-  el.innerHTML = html;
+  if (setHtml(el, html, "cb-eval", renderCodingEval)) d._eval = html;
 }
 /* ------------------------------------------------------------- dispatch */
 function renderCoding() {
@@ -1906,15 +1942,15 @@ function renderCoding() {
     const sbEl = $("#cb-sandbox-state");
     sbEl.className = "badge " + (sb.backend ? "ok" : "warn");
     sbEl.innerHTML = `<span class="dot"></span>` + (sb.backend
-      ? `サンドボックス: ${esc(sb.backend)}` : "サンドボックス不可");
+      ? `サンドボックス: ${esc(sb.backend)}` : "サンドボックス利用不可");
     if (sb.hint) sbEl.title = sb.hint;
-    $("#cb-env-note").textContent = st.exclusive_owner ? `実走ロック: ${st.exclusive_owner}` : "";
+    $("#cb-env-note").textContent = st.exclusive_owner ? `GPU 使用中: ${st.exclusive_owner}` : "";
   }
   const a = d.assets;
   $("#cb-skills-note").textContent = a && a.skills
-    ? `デフォルトスキル: ${a.skills.map(s => s.name).join(" / ")}` : "";
+    ? `既定のスキル: ${a.skills.map(s => s.name).join(" / ")}` : "";
   $("#cb-start").disabled = d.busy || !!d.active;
-  $("#cb-note").textContent = d.active ? "実行中は開始できません (同時実走は 1 件)" : "";
+  $("#cb-note").textContent = d.active ? "実行中は開始できません (同時に実行できるのは 1 件)" : "";
   renderCodingActive(d.runs.find(r => r.id === d.active) || null);
   renderCodingHistory();
   renderCodingViewer();

@@ -95,6 +95,14 @@ def tree(root: int) -> list[int]:
     return out
 
 
+def uid_of(pid: int) -> int | None:
+    """/proc/<pid> の所有 UID を返す。読めなければ None。"""
+    try:
+        return os.stat(f"/proc/{pid}").st_uid
+    except OSError:
+        return None
+
+
 def main() -> int:
     raw = sys.stdin.read().split()
     if len(raw) < 2:
@@ -105,8 +113,8 @@ def main() -> int:
     except ValueError:
         sys.stderr.write("pid / score が数値ではありません\n")
         return 2
-    if not -1000 <= score <= 1000:
-        sys.stderr.write(f"score が範囲外です: {score}\n")
+    if not -1000 <= score <= 0:
+        sys.stderr.write(f"score が範囲外です (-1000..0): {score}\n")
         return 2
     if root <= 1:
         sys.stderr.write(f"対象 PID が不正です: {root}\n")
@@ -115,12 +123,35 @@ def main() -> int:
         sys.stderr.write("root として実行してください (sudoers 経由を想定)\n")
         return 1
 
+    # sudo 経由の非 root 呼び出しでは、呼び出しユーザー自身のプロセスのみ許可する
+    caller_uid: int | None = None
+    sudo_uid_raw = os.environ.get("SUDO_UID", "").strip()
+    if sudo_uid_raw:
+        try:
+            su = int(sudo_uid_raw)
+            if su > 0:
+                caller_uid = su
+        except ValueError:
+            sys.stderr.write(f"SUDO_UID が不正です: {sudo_uid_raw}\n")
+            return 1
+    if caller_uid is not None:
+        root_uid = uid_of(root)
+        if root_uid is None:
+            sys.stderr.write(f"PID {root} は存在しないか読み取れません\n")
+            return 1
+        if root_uid != caller_uid:
+            sys.stderr.write(f"PID {root} は呼び出しユーザー (uid={caller_uid}) の所有ではありません\n")
+            return 1
+
     pids = tree(root)
     if not pids:
         sys.stderr.write(f"PID {root} は存在しないか読み取れません\n")
         return 1
     ok, failed = 0, []
     for pid in pids:
+        if caller_uid is not None and uid_of(pid) != caller_uid:
+            failed.append(f"{pid}:UidMismatch")
+            continue
         try:
             with open(f"/proc/{pid}/oom_score_adj", "w", encoding="ascii") as fh:
                 fh.write(str(score))

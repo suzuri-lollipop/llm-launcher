@@ -333,7 +333,7 @@ class AuthManager:
         until = self._locked.get(tk, 0.0)
         left = until - time.time()
         if left > 0:
-            raise AuthError(429, f"ログイン失敗が連続 {FAIL_LIMIT} 回です。"
+            raise AuthError(429, f"ログインに {FAIL_LIMIT} 回連続で失敗しました。"
                                  f"{int(left) + 1} 秒後に再試行してください")
 
     def _note_fail(self, tk: str) -> None:

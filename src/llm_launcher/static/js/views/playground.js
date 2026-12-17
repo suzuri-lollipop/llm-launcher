@@ -9,7 +9,7 @@ VIEWS.playground = `
       <div class="row" style="gap:8px">
         <select id="pg-srv" class="grow" style="min-width:180px" onchange="pgPickSession(this.value)"></select>
         <select id="pg-model" style="max-width:240px" onchange="pgPickModel(this.value)"></select>
-        <button class="ghost" onclick="pgLoadModels(true)" title="モデル一覧を再読込"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg></button>
+        <button class="ghost" onclick="pgLoadModels(true)" title="モデル一覧を再読み込み"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg></button>
         <span class="grow"></span>
         <button class="ghost" onclick="pgClear()"><svg class=ic aria-hidden=true><use href=#i-trash /></svg> クリア</button>
       </div>
@@ -114,7 +114,7 @@ function renderPlayground() {
   const mod = $("#pg-model");
   setOptions(mod, d.models.length
     ? d.models.map(m => `<option ${m === d.model ? "selected" : ""} value="${esc(m)}">${esc(m)}</option>`).join("")
-    : `<option value="">${d.modelsBusy ? "モデル読み込み中…" : (d.modelsErr ? "モデル取得失敗" : "モデル指定なし")}</option>`,
+    : `<option value="">${d.modelsBusy ? "モデル読み込み中…" : (d.modelsErr ? "モデルを取得できません" : "モデル指定なし")}</option>`,
     "pg-model", renderPlayground);
   mod.disabled = d.streaming || !d.models.length;
   /* 思考セレクタ: effort 語彙を持つモデルは 既定/off/段階、無いモデルは on/off
@@ -130,7 +130,8 @@ function renderPlayground() {
   if (d.modelsErr) $("#pg-status").innerHTML += ` <span class="pg-err">· ${esc(d.modelsErr)}</span>`;
   $("#pg-send").disabled = d.streaming || !s;
   $("#pg-stop").disabled = !d.streaming;
-  $("#pg-input").disabled = !s;
+  // 入力欄はフォーカスを奪わないよう無効化しない (送信ボタンのみ制御)
+  $("#pg-input").disabled = false;
   pgRenderMsgs();
 }
 function pgPickSession(sid) {
@@ -184,7 +185,7 @@ function pgMd(src) {
 function pgCopyCode(btn) {
   const code = btn.closest("pre").querySelector("code");
   (navigator.clipboard?.writeText(code.textContent) ?? Promise.reject())
-    .then(() => toast("コードをコピーしました")).catch(() => toast("コピー権限がありません"));
+    .then(() => toast("コードをコピーしました")).catch(() => toast("クリップボードにコピーできませんでした。手動で選択してコピーしてください"));
 }
 /* ---- トークン推定 / 生成速度 ---- */
 /* API が usage を返さないサーバー向けに内容からトークン数を推定する。
@@ -211,12 +212,12 @@ function pgMsgHtml(m, i) {
   if (m.streaming && (src.match(/```/g) || []).length % 2) src += "\n```";   // 配信中の未閉フェンス対策
   const body = m.error
     ? `<span class="pg-err"><svg class=ic aria-hidden=true><use href=#i-alert /></svg> ${esc(m.error)}</span>` + (src ? pgMd(src) : "")
-    : (src ? pgMd(src) : (m.streaming ? `<span class="muted">考え中…</span>` : "<i class=\"muted\">(空)</i>"));
+    : (src ? pgMd(src) : (m.streaming ? `<span class="muted">思考中…</span>` : "<i class=\"muted\">(空)</i>"));
   // 思考フェーズ (本文未開始) は推論を開いてライブ表示する: 折りたたみのままだと
-  // 「考え中…」だけが数十秒見え、生成が開始されていないように誤認される
+  // 「思考中…」だけが数十秒見え、生成が開始されていないように誤認される
   const thinking = m.streaming && !m.content;
   const reason = m.reasoning
-    ? `<details class="pg-reason"${thinking ? " open" : ""}><summary><svg class=ic aria-hidden=true><use href=#i-chat /></svg> 推論 (${m.reasoning.length.toLocaleString()} 字)${thinking ? " · 思考中…" : ""}</summary><div class="rb">${esc(m.reasoning)}</div></details>` : "";
+    ? `<details class="pg-reason"${thinking ? " open" : ""}><summary><svg class=ic aria-hidden=true><use href=#i-chat /></svg> 思考 (${m.reasoning.length.toLocaleString()} 文字)${thinking ? " · 思考中…" : ""}</summary><div class="rb">${esc(m.reasoning)}</div></details>` : "";
   // bits は <svg> を含む HTML 断片。必ず esc せず join すること
   // (esc するとアイコンが文字列としてベタ表示されていた)。格納値は数値・定数のみ。
   const bits = [];
@@ -224,7 +225,7 @@ function pgMsgHtml(m, i) {
     // 配信中: 生成速度をリアルタイム表示
     const lv = m._live, now = performance.now();
     if (lv.tFirst == null) {
-      bits.push(`<svg class=ic aria-hidden=true><use href=#i-hourglass /></svg> first token 待ち… ${((now - lv.t0) / 1000).toFixed(1)}s`);
+      bits.push(`<svg class=ic aria-hidden=true><use href=#i-hourglass /></svg> 最初のトークンを待っています… ${((now - lv.t0) / 1000).toFixed(1)}s`);
     } else {
       if (lv.tps != null) bits.push(`<svg class=ic aria-hidden=true><use href=#i-bolt /></svg> ${lv.tps.toFixed(1)} tok/s`);
       if (lv.n > 0) bits.push(`${lv.n} tok${lv.est ? " ≈" : ""}`);
@@ -237,7 +238,7 @@ function pgMsgHtml(m, i) {
     if (m.usage && m.usage.completion_tokens != null) {
       // esc を外すためエンジン由来の値も数値に正規化 (文字列が混入してもタグ化しない)
       const ut = Number(m.usage.completion_tokens), upt = Number(m.usage.prompt_tokens);
-      bits.push((isFinite(upt) ? upt + "→" : "") + (isFinite(ut) ? ut : m.usage.completion_tokens) + " tok");
+      bits.push((isFinite(upt) ? upt + "→" : "") + (isFinite(ut) ? ut : esc(m.usage.completion_tokens)) + " tok");
     } else if (m.stats.tok != null) {
       bits.push(`≈${m.stats.tok} tok`);
     } else {
@@ -247,7 +248,7 @@ function pgMsgHtml(m, i) {
   }
   if (m.aborted) bits.push("中断");
   return `<div class="pg-msg ${me ? "me" : "ai"}">
-    <div class="who">${esc(me ? "あなた" : (pgSession()?.backend_name || "model"))}<span style="font-weight:400">${t}</span></div>
+    <div class="who">${esc(me ? "あなた" : (pgSession()?.backend_name || "モデル"))}<span style="font-weight:400">${t}</span></div>
     ${reason}<div class="pg-body${m.streaming ? " pg-cursor" : ""}">${body}</div>
     ${bits.length ? `<div class="pg-meta">${bits.join(" · ")}`
         + (!me ? `<button class="ghost" style="min-height:0;padding:0 8px;font-size:11px" onclick="pgCopyMsg(${i})">コピー</button>` : "")
@@ -277,7 +278,7 @@ function pgRenderMsgs(force) {
   const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
   if (!msgs.length) {
     el.innerHTML = `<div class="empty">まだ会話がありません。メッセージを送ると、このサーバーに直接話しかけられます。<br>
-      <span class="muted">会話はこのブラウザ (サーバー毎) に保存されます。</span></div>`;
+      <span class="muted">会話はこのブラウザ (サーバーごと) に保存されます。</span></div>`;
   } else {
     el.innerHTML = msgs.map((m, i) => pgMsgHtml(m, i)).join("");
   }
@@ -293,13 +294,13 @@ function updatePgStatus() {
   if (S.pg.streaming) {
     if (lv && lv.tFirst != null && lv.tps != null)
       html = `<svg class=ic aria-hidden=true><use href=#i-bolt /></svg> ${lv.tps.toFixed(1)} tok/s · ${lv.n} tok${lv.est ? " ≈" : ""} · ${((performance.now() - lv.t0) / 1000).toFixed(1)}s`;
-    else if (lv) html = `<svg class=ic aria-hidden=true><use href=#i-hourglass /></svg> first token 待ち… ${((performance.now() - lv.t0) / 1000).toFixed(1)}s`;
+    else if (lv) html = `<svg class=ic aria-hidden=true><use href=#i-hourglass /></svg> 最初のトークンを待っています… ${((performance.now() - lv.t0) / 1000).toFixed(1)}s`;
     else html = "送信中…";
   } else {
     const s = pgSession();
-    html = !s ? `<span class="pg-err">チャットできるサーバーがありません。「起動」タブでサーバーをスタートしてください</span>`
+    html = !s ? `<span class="pg-err">チャットできるサーバーがありません。「起動」タブでサーバーを起動してください</span>`
               : (s.ready ? `稼働中 · :${s.port}`
-                         : `<span style="color:var(--warn)">起動中… 応答するまでもう少しかかるかも</span>`);
+                         : `<span style="color:var(--warn)">起動中… 応答できるようになるまでしばらくお待ちください</span>`);
   }
   st.innerHTML = html;
 }
@@ -312,7 +313,7 @@ async function pgCopyMsg(i) {
   const txt = (pgMsgs()[i] || {}).content || "";
   if (!txt) return;
   try { await navigator.clipboard.writeText(txt); toast("コピーしました"); }
-  catch { toast("コピー権限がありません"); }
+  catch { toast("クリップボードにコピーできませんでした。手動で選択してコピーしてください"); }
 }
 async function pgSend() {
   const d = S.pg; if (!d || d.streaming) return;
@@ -408,7 +409,7 @@ async function pgSend() {
     }
   } catch (e) {
     if (e.name === "AbortError") asst.aborted = true;
-    else { asst.error = e.message; toast("送信失敗: " + e.message); }
+    else { asst.error = e.message; toast("送信に失敗しました: " + e.message); }
   } finally {
     asst.streaming = false;
     const secs = (performance.now() - t0) / 1000;
@@ -434,9 +435,9 @@ async function pgSend() {
 function pgStop() { if (S.pg && S.pg.ctrl) S.pg.ctrl.abort(); }
 function pgClear() {
   const msgs = pgMsgs();
-  if (!msgs.length) return toast("会話は空です");
+  if (!msgs.length) return toast("削除する会話がありません");
   if (S.pg.streaming) return toast("送信中はクリアできません");
-  if (!confirm("このサーバーとの会話を削除しますか?")) return;
+  if (!confirm("このサーバーとの会話を削除しますか？")) return;
   S.pg.convos[pgPid()] = []; pgPersist(); renderPlayground();
 }
 

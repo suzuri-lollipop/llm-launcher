@@ -213,31 +213,56 @@ def _parse_judge_json(text: str) -> dict[str, Any]:
 
 def _validate_result(res: dict[str, Any]) -> dict[str, Any]:
     """スコアを 0-100 に量子化し、欠陥/判定の形を整える (judge の出力揺れを吸収)。"""
+    import math
+
+    if not isinstance(res, dict):
+        res = {}
+
     def clamp(v: Any) -> int:
         try:
-            return max(0, min(100, int(round(float(v)))))
-        except (TypeError, ValueError):
+            fv = float(v)
+            if not math.isfinite(fv):
+                return 0
+            return max(0, min(100, int(round(fv))))
+        except (TypeError, ValueError, OverflowError):
             return 0
 
     scores = {}
-    raw_scores = res.get("scores") or {}
+    raw_scores = res.get("scores")
+    if not isinstance(raw_scores, dict):
+        raw_scores = {}
     for ax in EVAL_AXES:
-        it = raw_scores.get(ax["key"]) or {}
+        it = raw_scores.get(ax["key"])
+        if not isinstance(it, dict):
+            it = {}
         scores[ax["key"]] = {"a": clamp(it.get("a")), "b": clamp(it.get("b")),
                              "reason": str(it.get("reason") or "")[:2000]}
+    raw_defects = res.get("defects")
+    if not isinstance(raw_defects, dict):
+        raw_defects = {}
     defects = {}
     for side in ("a", "b"):
         items = []
-        for d in ((res.get("defects") or {}).get(side) or [])[:30]:
+        side_defects = raw_defects.get(side)
+        if not isinstance(side_defects, list):
+            side_defects = []
+        for d in side_defects[:30]:
             if isinstance(d, dict):
                 sev = str(d.get("severity") or "medium").lower()
                 items.append({"severity": sev if sev in ("high", "medium", "low") else "medium",
                               "file": str(d.get("file") or "")[:300],
                               "detail": str(d.get("detail") or "")[:1000]})
         defects[side] = items
-    highlights = {side: [str(x)[:500] for x in ((res.get("highlights") or {}).get(side) or [])[:10]]
-                  for side in ("a", "b")}
-    v = res.get("verdict") or {}
+    raw_highlights = res.get("highlights")
+    if not isinstance(raw_highlights, dict):
+        raw_highlights = {}
+    highlights = {}
+    for side in ("a", "b"):
+        hs = raw_highlights.get(side)
+        highlights[side] = [str(x)[:500] for x in (hs if isinstance(hs, list) else [])[:10]]
+    v = res.get("verdict")
+    if not isinstance(v, dict):
+        v = {}
     winner = str(v.get("winner") or "tie").upper()
     verdict = {"winner": winner if winner in ("A", "B", "TIE") else "tie",
                "confidence": clamp(v.get("confidence")),

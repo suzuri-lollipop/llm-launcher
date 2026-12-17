@@ -61,7 +61,7 @@ class DailyActiveStore:
     def _entries(self) -> dict[str, Any]:
         doc = self._store.load()
         if not isinstance(doc, dict) or not isinstance(doc.get("profiles"), dict):
-            doc = self._store.mutate(lambda _: {"profiles": {}})
+            doc = self._store.replace({"profiles": {}})
         return doc["profiles"]
 
     def _roll(self, entry: dict[str, Any], now_ts: float, reset_time: str) -> None:

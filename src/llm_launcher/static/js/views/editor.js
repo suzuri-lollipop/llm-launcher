@@ -34,7 +34,7 @@ function openEditor(pid) {                 // 起点: 履歴経由で開く (戻
   go(routeUrl(S.tab, "editor", pid || "new"));
 }
 function openEditorDom(pid) {              // DOM 操作本体。ルーター (syncDialog) から呼ばれる
-  if (!can("profiles.edit")) { toast("プロファイル編集は管理者が開示を OFF にしています"); return; }
+  if (!can("profiles.edit")) { toast("プロファイルを編集する権限がありません (管理者に依頼してください)"); return; }
   let draft;
   if (pid) {
     const p = profileById(pid); if (!p) return;
@@ -54,7 +54,7 @@ function openEditorDom(pid) {              // DOM 操作本体。ルーター (s
   S.editing = draft;
   $("#modal").style.display = "flex"; $("#modal-veil").style.display = "block";
   renderEditor();
-  if (!S.hf) loadHf().then(() => { if (S.editing) renderEditor(); });
+  if (!S.hf) loadHf().then(() => { if (S.editing) refreshHfPickers(); });
 }
 function closeEditor() {                   // ✕ / Esc / 背景クリック / 保存成功
   if (_openDialog) history.back();         // 履歴条目が消える → applyRoute がダイアログを閉じる
@@ -85,7 +85,9 @@ function collectDraft() {
   const m = inputVal("#ed-command"); if (m !== null) d.command = m;
   const o = $("#ed-custom");        if (o) d.custom_only = o.checked;
   const v = $("#ed-simple");        if (v) d.simple_visible = v.checked;
-  const e = inputVal("#ed-env");    if (e !== null) d.env = parseEnv(e);
+  const e = inputVal("#ed-env");    if (e !== null) d.envText = e;
+  const lj = $("#ed-launch-json");  if (lj) d._launchJson = {text: lj.value, open: !lj.hidden};
+  const bj = $("#ed-basalt-json");  if (bj) d._basaltJson = {text: bj.value, open: !bj.hidden};
   document.querySelectorAll("[data-fkey]").forEach(el => {
     d.values[el.dataset.fkey] = el.type === "checkbox" ? el.checked : el.value;
   });
@@ -109,8 +111,9 @@ let previewTimer = null;
 function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(showPreview, 400); }
 function editorBody() {
   const d = collectDraft();
+  const env = d.envText !== undefined ? parseEnv(d.envText) : (d.env || {});
   return {name:d.name, backend:d.backend, values:d.values, on:d.on, extra_args:d.extra_args,
-          env:d.env, cwd:d.cwd, command:d.command, custom_only:d.custom_only, note:d.note,
+          env, cwd:d.cwd, command:d.command, custom_only:d.custom_only, note:d.note,
           simple_visible:!!d.simple_visible};
 }
 async function showPreview() {
@@ -118,7 +121,7 @@ async function showPreview() {
   try {
     const r = await api("/api/preview", {method:"POST", body: editorBody()});
     el.innerHTML = r.ok ? esc(r.command) : IC("alert") + " " + esc(r.error);
-    el.style.color = r.ok ? "#188038" : "var(--err)";
+    el.style.color = r.ok ? "var(--ok)" : "var(--err)";
   } catch (e) { el.innerHTML = IC("alert") + " " + esc(e.message); el.style.color = "var(--err)"; }
 }
 /* ---- HuggingFace Hub キャッシュからのモデル選択 ------------------------ */
@@ -131,7 +134,7 @@ async function loadHf(force = false) {
 }
 function hfPickerHtml(f) {
   const hf = S.hf;
-  if (hf === undefined) return `<div class="muted" style="font-size:11.5px;margin-top:4px">HFキャッシュを確認中…</div>`;
+  if (!hf) return `<div class="muted" style="font-size:11.5px;margin-top:4px">HF キャッシュを確認中…</div>`;
   const dirNote = `<div class="muted mono" style="font-size:10.5px;margin-top:3px">${esc(hf.cache_dir)} · <a href="#" onclick="hfReload();return false">再スキャン</a></div>`;
   /* 選択中バックエンドが実際に読み込める形だけに出す:
      basalt = .basalt pack ファイル / llama.cpp = .gguf ファイル (gguf 無ければ DIR 指定)。
@@ -148,7 +151,7 @@ function hfPickerHtml(f) {
     } else if (bid === "llamacpp") {
       for (const g of (m.gguf || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""} (${fmtSize(g.size)})`});
       if (!(m.gguf || []).length && m.has_weights !== false)
-        opts.push({v: m.snapshot, label: `${tag}${m.repo_id} · (ggufなし・ディレクトリ指定)`});
+        opts.push({v: m.snapshot, label: `${tag}${m.repo_id} · (GGUF なし・ディレクトリを指定)`});
     } else if ((bid === "freetoken" || bid === "freetoken-fork") && (m.gguf || []).length) {
       /* FreeToken 系も GGUF はファイル指定 (--model-path <file.gguf>)。
          snapshot DIR を渡すと config.json を探して起動が落ちる。
@@ -164,7 +167,7 @@ function hfPickerHtml(f) {
   }
   const noneNote = bid === "basalt" ? " (.basalt pack 検出なし)"
     : (bid === "llm-server" ? " (.gguf / .basalt 検出なし)"
-      : (bid === "llamacpp" ? " (gguf検出なし)" : ""));
+      : (bid === "llamacpp" ? " (GGUF が見つかりません)" : ""));
   if (!opts.length) return `<div class="muted" style="font-size:11.5px;margin-top:4px">キャッシュ / データフォルダにモデルがありません${noneNote}</div>${dirNote}`;
   return `
     <select style="margin-top:5px" onchange="hfPick('${f.key}', this.value)">
@@ -180,10 +183,17 @@ function hfPick(key, val) {
   el.dispatchEvent(new Event("input", {bubbles: true}));
   toast("キャッシュのパスを設定しました");
 }
+function refreshHfPickers() {
+  const sheet = $("#editor-sheet");
+  if (!sheet || !S.editing) return;
+  sheet.querySelectorAll("[data-hfpick]").forEach(w => {
+    w.innerHTML = hfPickerHtml({key: w.dataset.hfpick});
+  });
+}
 async function hfReload() {
-  S.hf = null; renderEditor();          // 「確認中…」表示
+  S.hf = null; refreshHfPickers();      // 「確認中…」表示 (入力中の別欄を壊さない)
   await loadHf(true);
-  if (S.editing) renderEditor();
+  if (S.editing) refreshHfPickers();
 }
 
 function renderEditor() {
@@ -202,24 +212,24 @@ function renderEditor() {
     const lock = f.required;
     const toggle = lock
       ? `<span class="onchip must">必須</span>`
-      : `<label class="onchip" title="このフラグを送信するか"><input type="checkbox" data-onkey="${f.key}" ${on?"checked":""}><span>送信</span></label>`;
+      : `<label class="onchip" title="このフラグを指定するか"><input type="checkbox" data-onkey="${f.key}" ${on?"checked":""}><span>指定</span></label>`;
     const wrapCls = on || lock ? "fitem" : "fitem off";
     if (f.type === "select") return `
       <div class="${wrapCls}"><label class="f" for="${id}">${esc(f.label)} <span class="muted mono">${esc(f.flag)}</span>${toggle}</label>
-      <select id="${id}" data-fkey="${f.key}" ${on||lock?"":"disabled"}>${(f.options||[]).map(o => `<option ${o===val?"selected":""} value="${esc(o)}">${o===""?"(指定しない)":esc(o)}</option>`).join("")}</select>${help}${!on&&!lock?autoNote(f):""}</div>`;
-    const t = f.type === "int" || f.type === "float" ? "number" : "text";
+      <select id="${id}" data-fkey="${f.key}" ${on||lock?"":"disabled"}>${(f.options||[]).map(o => `<option ${o===val?"selected":""} value="${esc(o)}">${o===""?"(指定しない)":esc(o)}</option>`).join("")}</select>${help}${!lock?autoNote(f, on):""}</div>`;
+    const imode = f.type === "float" ? "decimal" : (f.type === "int" ? "numeric" : "");
     const isModel = f.key === "model" || f.key === "model_path";
     return `
       <div class="${wrapCls}"><label class="f" for="${id}">${esc(f.label)} <span class="muted mono">${esc(f.flag)}</span>${toggle}</label>
-      <input type="${t}" ${f.type==="float"?'step="0.01"':""} inputmode="${t==="number"?"decimal":""}" id="${id}" data-fkey="${f.key}" value="${esc(val)}" placeholder="${esc(f.placeholder||"")}" ${on||lock?"":"disabled"}>${help}${!on&&!lock?autoNote(f):""}${isModel ? hfPickerHtml(f) : ""}</div>`;
+      <input type="text" ${imode ? `inputmode="${imode}"` : ""} id="${id}" data-fkey="${f.key}" value="${esc(val)}" placeholder="${esc(f.placeholder||"")}" ${on||lock?"":"disabled"}>${help}${!lock?autoNote(f, on):""}${isModel ? `<div data-hfpick="${f.key}">${hfPickerHtml(f)}</div>` : ""}</div>`;
   };
-  const autoNote = f => `<div class="muted" style="font-size:11px;margin-top:2px;color:var(--warn)">未送信 — ${esc(f.flag)} は ${esc(b?.name||"")} 側の自動判定に任せます</div>`;
+  const autoNote = (f, hide) => `<div class="muted ed-autonote${hide ? " hidden" : ""}" style="font-size:11px;margin-top:2px;color:var(--warn)">未指定 — ${esc(f.flag)} は ${esc(b?.name||"")} 側の自動判定に任せます</div>`;
   // バックエンドごとにパラメータをセクション別へリスト化 (既定値プリフィル済み)
   const sections = (b?.sections?.length ? b.sections : [{id:"model", label:"モデル"}]);
   const fieldsHtml = sections.map(sec => {
     const fs = (b?.fields || []).filter(f => (f.section || "model") === sec.id);
     if (!fs.length) return "";
-    return `<div class="sec-h">${esc(sec.label)} <span class="muted" style="font-weight:400">(${fs.length}項目)</span></div>` + fs.map(fieldHtml).join("");
+    return `<div class="sec-h">${esc(sec.label)} <span class="muted" style="font-weight:400">(${fs.length} 項目)</span></div>` + fs.map(fieldHtml).join("");
   }).join("");
   // 起動 JSON 主体モード (Strata 方式 / FreeToken 系 / Basalt): JSON がエンジン引数の正で、
   // フォームはユーザー最小パラメータだけ。キャリブレーションの勝者も JSON へ自動記載される
@@ -237,21 +247,23 @@ function renderEditor() {
   const basaltUnlinked = basaltCap && !!cfgPath && !!(d.on && d.on.config === false);
   const minimalFields = (basaltCap ? ["host", "port"] : ["port", "api_key"])
     .map(k => (b?.fields || []).find(f => f.key === k)).filter(Boolean);
+  const lj = d._launchJson || {};
+  const bj = d._basaltJson || {};
   const launchBlock = !launchCap ? "" : (cfgPath ? `
-    <div class="sec-h">起動 JSON (Strata 方式) <span class="muted" style="font-weight:400">(エンジンパラメータは JSON 主体・キャリブ結果は自動記載)</span></div>
+    <div class="sec-h">起動 JSON (Strata 方式) <span class="muted" style="font-weight:400">(エンジンパラメータは JSON 主体・キャリブレーション結果は自動で書き込まれます)</span></div>
     <div class="fitem"><label class="f" for="ed-config">起動 JSON パス</label>
       <input type="text" id="ed-config" class="mono" data-fkey="config" value="${esc(cfgPath)}">
       <div class="row" style="gap:8px;margin-top:6px">
         <button type="button" class="ghost" onclick="launchJsonShow(this)">JSON 表示 / 編集</button>
         <button type="button" class="ghost" onclick="launchJsonRelease()">解除 (全項目モードへ戻す)</button>
       </div>
-      <textarea id="ed-launch-json" class="mono" hidden style="width:100%;min-height:240px;margin-top:6px"></textarea>
-      <button type="button" id="ed-launch-save" class="ghost" onclick="launchJsonSave()" hidden style="margin-top:6px">JSON を保存</button>
+      <textarea id="ed-launch-json" class="mono" ${lj.open ? "" : "hidden"} style="width:100%;min-height:240px;margin-top:6px">${esc(lj.text || "")}</textarea>
+      <button type="button" id="ed-launch-save" class="ghost" onclick="launchJsonSave()" ${lj.open ? "" : "hidden"} style="margin-top:6px">JSON を保存</button>
     </div>
     <div class="sec-h">ユーザーパラメータ (最小) <span class="muted" style="font-weight:400">(空 = JSON 側の値を使う)</span></div>
     ${minimalFields.map(fieldHtml).join("")}
     <div class="fitem" id="ed-json-env-wrap" hidden>
-      <label class="f">JSON 側の環境変数 <span class="muted" style="font-weight:400">(読み取り専用 — キャリブレーションの勝者はここへ書き込まれます。上の override が優先)</span></label>
+      <label class="f">JSON 側の環境変数 <span class="muted" style="font-weight:400">(読み取り専用 — キャリブレーション結果はここへ書き込まれます。上の上書き設定が優先されます)</span></label>
       <pre class="cmdprev mono" id="ed-json-env" style="margin:0;white-space:pre-wrap"></pre>
     </div>
   ` : `
@@ -261,7 +273,7 @@ function renderEditor() {
   `);
   // Basalt: --config が有るときは JSON が正 — JSON 表示/編集だけ出し、他項目は非表示 (解除で全項目モードへ)
   const basaltBlock = !basaltCap ? "" : (basaltJson ? `
-    <div class="sec-h">設定 JSON (basalt_config.json v2) <span class="muted" style="font-weight:400">(モデル / engine は JSON が正 — CLI には送りません)</span></div>
+    <div class="sec-h">設定 JSON (basalt_config.json v2) <span class="muted" style="font-weight:400">(モデル / エンジンの設定は JSON の値を使います — CLI には渡しません)</span></div>
     <div class="fitem"><label class="f" for="ed-config">設定 JSON パス</label>
       <input type="text" id="ed-config" class="mono" data-fkey="config" value="${esc(cfgPath)}" readonly>
       <div class="row" style="gap:8px;margin-top:6px">
@@ -269,17 +281,17 @@ function renderEditor() {
         <button type="button" class="ghost" onclick="basaltConfigExport()">フォーム値で作り直す</button>
         <button type="button" class="ghost" onclick="basaltJsonRelease()">解除 (JSON を使わない・全項目モードへ)</button>
       </div>
-      <textarea id="ed-basalt-json" class="mono" hidden style="width:100%;min-height:240px;margin-top:6px"></textarea>
-      <button type="button" id="ed-basalt-save" class="ghost" onclick="basaltJsonSave()" hidden style="margin-top:6px">JSON を保存 (フォーム値も追従)</button>
+      <textarea id="ed-basalt-json" class="mono" ${bj.open ? "" : "hidden"} style="width:100%;min-height:240px;margin-top:6px">${esc(bj.text || "")}</textarea>
+      <button type="button" id="ed-basalt-save" class="ghost" onclick="basaltJsonSave()" ${bj.open ? "" : "hidden"} style="margin-top:6px">JSON を保存 (フォーム値も追従)</button>
     </div>
-    <div class="sec-h">接続 (CLI に送る項目) <span class="muted" style="font-weight:400">(モデル / engine は上の JSON が正)</span></div>
+    <div class="sec-h">接続 (CLI に渡す項目) <span class="muted" style="font-weight:400">(モデル / エンジンの設定は上の JSON の値を使います)</span></div>
     ${minimalFields.map(fieldHtml).join("")}
   ` : `
     <div class="row" style="gap:8px;margin:2px 2px 10px">
       <button type="button" class="ghost" onclick="basaltConfigExport()"><svg class=ic aria-hidden=true><use href=#i-file /></svg> ${basaltUnlinked ? "フォーム値から basalt_config.json を作り直す (JSON 主体へ再接続)" : "現在のパラメータから basalt_config.json を作成"}</button>
     </div>
-    ${basaltUnlinked ? `<div class="muted" style="font-size:11px;margin:0 2px 10px">※ 解除中です — ${esc(cfgPath)} は残っていますが使いません (上のフォーム値が CLI フラグとして飛びます)。JSON 主体へ戻すには上のボタンで作り直してください</div>` : `
-    <div class="muted" style="font-size:11px;margin:0 2px 10px">※ basalt は設定 JSON 駆動です — 「作成」で --config が繋がり、以降の編集は JSON 主体モード (モデル / engine は JSON 編集) になります</div>`}`);
+    ${basaltUnlinked ? `<div class="muted" style="font-size:11px;margin:0 2px 10px">※ 解除中です — ${esc(cfgPath)} は残っていますが使いません (上のフォームの値が CLI フラグとして渡されます)。JSON 主体へ戻すには上のボタンで作り直してください</div>` : `
+    <div class="muted" style="font-size:11px;margin:0 2px 10px">※ basalt は設定 JSON 駆動です — 「作成」すると --config が設定され、以降の編集は JSON 主体モード (モデル / エンジンは JSON 編集) になります</div>`}`);
   const paramsHtml = ((launchCap && cfgPath) || basaltJson) ? launchBlock + basaltBlock
                      : launchBlock + basaltBlock + fieldsHtml;
   const legacyExtra = String(d.extra_args || "").trim();
@@ -287,7 +299,7 @@ function renderEditor() {
     <h3>${d.id ? "プロファイル編集" : "新規プロファイル"}</h3>
     <label class="f" for="ed-name">プロファイル名</label>
     <input type="text" id="ed-name" value="${esc(d.name)}" placeholder="例: Qwen2.5-7B / vLLM">
-    <label class="f" for="ed-backend">LLMバックエンド</label>
+    <label class="f" for="ed-backend">バックエンド</label>
     <select id="ed-backend" onchange="setBackend(this.value)">
       ${(S.state?.backends||[]).map(bb => `<option value="${bb.id}" ${bb.id===d.backend?"selected":""}>${esc(bb.name)}</option>`).join("")}
     </select>
@@ -301,12 +313,12 @@ function renderEditor() {
         <textarea id="ed-extra" placeholder="多くの項目は上のリストから設定できます">${esc(d.extra_args)}</textarea>
       </div>
     </details>` : ""}
-    <label class="f" for="ed-env">環境変数 (KEY=VALUE を1行ずつ)${launchCap && cfgPath ? ' <span class="muted" style="font-weight:400">(override のみ — キャリブ結果は JSON 側 env に記載)</span>' : ""}</label>
-    <textarea id="ed-env" placeholder="CUDA_VISIBLE_DEVICES=0">${esc(envToText(d.env))}</textarea>
+    <label class="f" for="ed-env">環境変数 (1 行に 1 つ KEY=VALUE)${launchCap && cfgPath ? ' <span class="muted" style="font-weight:400">(上書きのみ — キャリブレーション結果は JSON 側の env に書き込まれます)</span>' : ""}</label>
+    <textarea id="ed-env" placeholder="CUDA_VISIBLE_DEVICES=0">${esc(d.envText ?? envToText(d.env))}</textarea>
     <details class="adv" ${d.cwd||d.command||d.custom_only?"open":""}>
       <summary>高度な設定 (コマンド上書き / 作業ディレクトリ)</summary>
       <div class="inner">
-        <label class="f" for="ed-command">起動コマンド上書き <span class="muted">空=既定 (${esc(b?.command||b?.default_command||"")})</span></label>
+        <label class="f" for="ed-command">起動コマンド上書き <span class="muted">(空 = 既定: ${esc(b?.command||b?.default_command||"")})</span></label>
         <input type="text" id="ed-command" class="mono" value="${esc(d.command)}" placeholder="${esc(b?.default_command||"")}">
         <label class="f" for="ed-cwd">作業ディレクトリ (空 = プロジェクトルート)</label>
         <input type="text" id="ed-cwd" class="mono" value="${esc(d.cwd)}">
@@ -318,12 +330,12 @@ function renderEditor() {
     <label class="f" for="ed-note">メモ</label>
     <input type="text" id="ed-note" value="${esc(d.note)}">
     <label class="switch" style="margin-top:10px"><input type="checkbox" id="ed-simple" ${d.simple_visible?"checked":""}>
-      <span class="track"></span><span class="lab" style="font-size:12.5px">簡易画面に表示 (<a href="/simple" target="_blank" rel="noopener">/simple</a> に「開始 / 停止」ボタンを出す。ON にしたプロファイルだけロール user のユーザーから使えます)</span></label>
-    <label class="f">起動コマンド プレビュー</label>
+      <span class="track"></span><span class="lab" style="font-size:12.5px">簡易画面に表示 (<a href="/simple" target="_blank" rel="noopener">/simple</a> に「開始 / 停止」ボタンを出す。ON にしたプロファイルだけ「ユーザー」ロールのアカウントでも使えます)</span></label>
+    <label class="f">起動コマンドのプレビュー</label>
     <pre class="cmdprev" id="ed-preview">…</pre>
     <div class="sheet-actions">
       <button class="grow" onclick="closeEditor()">キャンセル</button>
-      <button class="primary grow" onclick="saveEditor()">保存</button>
+      <button class="primary grow" id="ed-save-btn" onclick="saveEditor()">保存</button>
     </div>`;
   sheet.querySelectorAll("[data-fkey]").forEach(el => {
     const upd = () => {
@@ -335,12 +347,21 @@ function renderEditor() {
   });
   sheet.querySelectorAll("[data-onkey]").forEach(el => {
     el.addEventListener("change", () => {
-      collectDraft();
       S.editing.on[el.dataset.onkey] = el.checked;
-      renderEditor();            // 送信 OFF→ON で入力欄の disabled を解く
+      const w = el.closest(".fitem");
+      if (w) {
+        w.classList.toggle("off", !el.checked);
+        w.querySelectorAll("[data-fkey]").forEach(i => { i.disabled = !el.checked; });
+        const note = w.querySelector(".ed-autonote");
+        if (note) note.classList.toggle("hidden", el.checked);
+      }
       schedulePreview();
     });
   });
+  const ljEl = $("#ed-launch-json");
+  if (ljEl) ljEl.addEventListener("input", () => { S.editing._launchJson = {text: ljEl.value, open: !ljEl.hidden}; });
+  const bjEl = $("#ed-basalt-json");
+  if (bjEl) bjEl.addEventListener("input", () => { S.editing._basaltJson = {text: bjEl.value, open: !bjEl.hidden}; });
   ["ed-extra","ed-env","ed-command","ed-cwd"].forEach(id => {
     const el = $(`#${id}`);
     if (el) el.addEventListener("input", () => { collectDraft(); schedulePreview(); });
@@ -377,7 +398,7 @@ async function launchJsonExport() {
        JSON 紐付けが振り出しに戻る (2026-11-18 報告: JSON に戻せない)。
        最新プロファイルから draft を組み直して config 主体モードへ切り替える。 */
     openEditorDom(d.id);
-  } catch (e) { toast("作成失敗: " + e.message); }
+  } catch (e) { toast("作成に失敗しました: " + e.message); }
 }
 /* Basalt: 現在のフォーム値から basalt_config.json (v2) を作り直して --config に繋ぐ */
 async function basaltConfigExport() {
@@ -390,37 +411,42 @@ async function basaltConfigExport() {
     toast("basalt_config.json を作成しました: " + (r.path || ""));
     await refresh(false);
     openEditorDom(d.id);   // 最新プロファイルで開き直す (同一 URL の go() では再構築されない)
-  } catch (e) { toast("作成失敗: " + e.message); }
+  } catch (e) { toast("作成に失敗しました: " + e.message); }
 }
 /* Basalt JSON 主体モード: 設定 JSON を見て編集する。保存するとサーバーが values へ
    逆写し (解除して全項目モードに戻ったとき、フォームが古い値で起動し直す事故を防ぐ) */
 async function basaltJsonShow() {
   const d = S.editing;
   const ta = $("#ed-basalt-json"), sv = $("#ed-basalt-save");
-  if (!ta.hidden) { ta.hidden = true; sv.hidden = true; return; }
+  if (!ta.hidden) { ta.hidden = true; sv.hidden = true; d._basaltJson = {text: ta.value, open: false}; return; }
   try {
     const r = await api(`/api/profiles/${d.id}/config-json`);
     ta.value = r.exists ? JSON.stringify(r.config, null, 2) : "";
     ta.hidden = false; sv.hidden = false;
-  } catch (e) { toast("読めません: " + e.message); }
+    d._basaltJson = {text: ta.value, open: true};
+  } catch (e) { toast("JSON を読み込めませんでした: " + e.message); }
 }
 async function basaltJsonSave() {
   const d = S.editing;
   try {
+    collectDraft();
+    const txt = $("#ed-basalt-json").value;
     const r = await api(`/api/profiles/${d.id}/config-json`,
-                        {method:"PUT", body:{text: $("#ed-basalt-json").value}});
+                        {method:"PUT", body:{text: txt}});
     /* サーバーが JSON から逆写しした項目だけ draft へ取り込む — 「保存」で
        フォームの古い値が JSON を上書きしないため */
     for (const k of (r.synced || [])) d.values[k] = r.values[k];
     d.on = r.on;
+    d._basaltJson = {text: txt, open: true};
     toast("設定 JSON を保存しました — 「保存」で確定します (フォーム値も JSON に追従)");
     renderEditor();
     schedulePreview();
-  } catch (e) { toast("保存失敗: " + e.message); }
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
 }
 /* 解除 = JSON を一切使わない (FreeToken fork と同じ思想): on.config=false で
    --config を外し、フォーム項目が再び CLI フラグとして飛ぶ。ファイルは残る。 */
 function basaltJsonRelease() {
+  collectDraft();
   S.editing.on = S.editing.on || {};
   S.editing.on.config = false;
   renderEditor();               // 全項目モード表示へ (保存して確定)
@@ -429,37 +455,64 @@ function basaltJsonRelease() {
 async function launchJsonShow(btn) {
   const d = S.editing;
   const ta = $("#ed-launch-json"), sv = $("#ed-launch-save");
-  if (!ta.hidden) { ta.hidden = true; sv.hidden = true; return; }
+  if (!ta.hidden) { ta.hidden = true; sv.hidden = true; d._launchJson = {text: ta.value, open: false}; return; }
   try {
     const r = await api(`/api/profiles/${d.id}/launch-json`);
     ta.value = r.exists ? JSON.stringify(r.launch, null, 1) : "";
     ta.hidden = false; sv.hidden = false;
-  } catch (e) { toast("読めません: " + e.message); }
+    d._launchJson = {text: ta.value, open: true};
+  } catch (e) { toast("JSON を読み込めませんでした: " + e.message); }
 }
 async function launchJsonSave() {
   const d = S.editing;
   try {
+    const txt = $("#ed-launch-json").value;
     await api(`/api/profiles/${d.id}/launch-json`,
-              {method:"PUT", body:{text: $("#ed-launch-json").value}});
+              {method:"PUT", body:{text: txt}});
+    d._launchJson = {text: txt, open: true};
     toast("起動 JSON を保存しました");
     schedulePreview();
     loadJsonEnvPanel();
-  } catch (e) { toast("保存失敗: " + e.message); }
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
 }
 function launchJsonRelease() {
+  collectDraft();
   S.editing.values.config = "";
   renderEditor();               // 全項目モード表示へ (保存して確定)
   toast("解除しました — 「保存」で確定します (JSON ファイル自体は残ります)");
 }
 async function saveEditor() {
+  if (S.busy["ed-save"]) return;
   const body = editorBody();
   if (!body.name.trim()) return toast("プロファイル名を入力してください");
   if (!body.backend) return toast("バックエンドを選択してください");
+  if (!body.custom_only) {
+    const b = backendById(body.backend);
+    for (const f of (b?.fields || [])) {
+      if (f.type !== "int" && f.type !== "float") continue;
+      const enabled = f.required || (body.on ? body.on[f.key] !== false : !!f.default_on);
+      if (!enabled) continue;
+      const sv = String(body.values?.[f.key] ?? "").trim();
+      if (f.type === "int" && sv !== "" && !/^[+-]?\d+$/.test(sv)) {
+        return toast(`${f.flag} (${f.label}) は整数で入力してください (現在値: ${sv})`, 6500);
+      }
+      if (f.type === "float" && sv !== "" && !Number.isFinite(Number(sv))) {
+        return toast(`${f.flag} (${f.label}) は数値で入力してください (現在値: ${sv})`, 6500);
+      }
+    }
+  }
+  const btn = $("#ed-save-btn");
+  S.busy["ed-save"] = true;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 保存中…'; }
   try {
     if (S.editing.id) await api(`/api/profiles/${S.editing.id}`, {method:"PUT", body});
     else await api("/api/profiles", {method:"POST", body});
     toast("保存しました"); closeEditor(); refresh(false);
-  } catch (e) { toast("保存失敗: " + e.message); }
+  } catch (e) { toast("保存に失敗しました: " + e.message); }
+  finally {
+    S.busy["ed-save"] = false;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "保存"; }
+  }
 }
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;

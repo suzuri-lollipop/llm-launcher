@@ -685,7 +685,8 @@ def build_argv(module_dir: Path, opts: dict[str, Any], *,
     if entry.get("drafter_off_reason"):
         argv += ["--drafter", "off"]
     gpus = str(opts.get("gpus") or "").strip().lower()
-    single_reason = str(fams[fam].get("single_gpu_reason") or "")
+    multi_ok = entry.get("multi_gpu", fams[fam].get("multi_gpu", True)) is not False
+    single_reason = str(entry.get("single_gpu_reason") or fams[fam].get("single_gpu_reason") or "")
 
     def _no_multi() -> ValueError:
         if single_reason:
@@ -697,7 +698,7 @@ def build_argv(module_dir: Path, opts: dict[str, Any], *,
         if gpus == "all":
             if len(usable) < 2:
                 raise ValueError("使える GPU が 2 枚無い環境で all は指定できません")
-            if not fams[fam].get("multi_gpu", True):
+            if not multi_ok:
                 raise _no_multi()
             argv += ["--gpus", "all"]
         else:
@@ -710,7 +711,7 @@ def build_argv(module_dir: Path, opts: dict[str, Any], *,
             if len(sel) == 1:
                 argv += ["--gpu", str(sel[0])]      # 単一カード指定は純正 --gpu
             else:
-                if not fams[fam].get("multi_gpu", True):
+                if not multi_ok:
                     raise _no_multi()
                 argv += ["--gpus", ",".join(str(i) for i in sel)]
     # モデル置き場は launcher の data/ (gitignore 済み) 配下へ明示指定する。

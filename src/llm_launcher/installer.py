@@ -150,7 +150,7 @@ INSTALL_SPECS: dict[str, dict[str, Any]] = {
         "venv_pip": True,                # 標準 venv+pip (upstream setup.py が -m pip を使う)
         "tools_step": True,              # strata_tools.py で純正 pip_install(runtime_packages())
         "tools_driver": "strata_tools.py",
-        "tools_label": "依存パッケージを導入 (純正セットアップ経由)",
+        "tools_label": "依存パッケージを導入 (公式セットアップ経由)",
         "check_files": [".venv/.strata-pip.json"],   # 導入の stamp (import だけだと依存未導入でも通る)
     },
     # Project Maya (https://github.com/mw00/project-maya): サブモジュール。純正 maya.sh と
@@ -937,6 +937,7 @@ class InstallManager:
                               "cwd": str(module_dir)})
             steps.append({"name": "verify", "argv": verify_argv, "cwd": str(work_dir)})
 
+        self._check_free()
         job = self._new_job("install", actor, backend=backend_id,
                             backend_name=BACKENDS.get(backend_id, {}).get("name", backend_id),
                             module_path=module_rel, tool=tool, uv_path=uv_path,
@@ -1036,7 +1037,7 @@ class InstallManager:
         job["status"] = "running"
         self._save()
         self._append_log(job, proxy_log_line())
-        self._append_log(job, f"{name} 純正セットアップを --yes (非対話) で実行します — "
+        self._append_log(job, f"{name} 公式セットアップを --yes (非対話) で実行します — "
                               "モデルのダウンロードは再開対応です (中断しても続きから)")
         if is_maya:
             self._append_log(job, "エンジンビルド (家系別・初回 10-30 分) と pack 作成もこの中で走ります "
@@ -1444,21 +1445,21 @@ class InstallManager:
         self._save()
         # ダウンロードは子プロセスで走らせる: スレッドは殺せないが、プロセスは
         # SIGTERM → 数秒で SIGKILL にエスカレーションすれば必ず止まる
-        cfg = {"repo_id": job["repo_id"], "revision": job["revision"],
-               "allow_patterns": job["allow_patterns"], "local_dir": job["local_dir"],
-               "max_kbps": int(job.get("max_kbps") or 0)}
-        env = install_env(extra_bins=step.get("extra_bins"))
-        if step.get("extra_env"):
-            env.update({str(k): str(v) for k, v in step["extra_env"].items()})
-        if cfg["max_kbps"] > 0:
-            env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
-            env["HF_HUB_DISABLE_XET"] = "1"
-        fd, cfg_path = tempfile.mkstemp(prefix="llm-launcher-dl-", suffix=".json")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False)
-        tick = asyncio.create_task(self._dl_tick(job))
+        cfg_path: str | None = None
+        tick: asyncio.Task[None] | None = None
         final: tuple[str, str] | None = None
         try:
+            cfg = {"repo_id": job["repo_id"], "revision": job["revision"],
+                   "allow_patterns": job["allow_patterns"], "local_dir": job["local_dir"],
+                   "max_kbps": int(job.get("max_kbps") or 0)}
+            env = install_env()
+            if cfg["max_kbps"] > 0:
+                env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
+                env["HF_HUB_DISABLE_XET"] = "1"
+            fd, cfg_path = tempfile.mkstemp(prefix="llm-launcher-dl-", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False)
+            tick = asyncio.create_task(self._dl_tick(job))
             try:
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, str(Path(__file__).parent / "dlchild.py"), cfg_path,
@@ -1524,10 +1525,12 @@ class InstallManager:
             job["error"] = f"{type(e).__name__}: {e}"
             self._append_log(job, f"失敗: {job['error']}")
         finally:
-            tick.cancel()
+            if tick is not None:
+                tick.cancel()
             self._procs.pop(job["id"], None)
-            with contextlib.suppress(OSError):
-                os.unlink(cfg_path)
+            if cfg_path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(cfg_path)
             self._finish(job)
 
     async def _dl_tick(self, job: dict[str, Any]) -> None:

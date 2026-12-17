@@ -175,11 +175,11 @@ def test_cal_step_asks_single_or_multi_for_freetoken():
     シングル / マルチの問いが無い)。"""
     assert 'id="ca-mode-group"' in HTML and 'id="ca-mode"' in HTML
     # 選択肢はダッシュボードの #cal-mode と同じ文言・同じ値 (auto / multi)
-    for opt in ('<option value="auto" selected>single: 単一ストリーム (投機モード自動選定)</option>',
+    for opt in ('<option value="auto" selected>single: 単一ストリーム (投機デコード自動選定)</option>',
                 '<option value="multi">multi: 並列推論 (全並列数の合算 tok/s 優先)</option>'):
         assert opt in HTML, opt
     dash = (STATIC / "js" / "views" / "calibrate.js").read_text("utf-8")
-    assert '<option value="auto">single: 単一ストリーム (投機モード自動選定)</option>' in dash
+    assert '<option value="auto">single: 単一ストリーム (投機デコード自動選定)</option>' in dash
     assert '<option value="multi">multi: 並列推論 (全並列数の合算 tok/s 優先)</option>' in dash
     cal = _block("async function renderCal()", '$("#ca-go").addEventListener')
     assert 'const calIsFt = () => W.backend === "freetoken" || W.backend === "freetoken-fork";' in cal
@@ -188,8 +188,8 @@ def test_cal_step_asks_single_or_multi_for_freetoken():
     assert '$("#ca-mode").addEventListener("change", syncCalTime);' in cal
     assert 'if (calIsFt()) setInfo("#ca-mode-info",' in cal
     # 所要時間目安はモードで出し分け (single 3〜4 時間 / multi 15〜25 分)
-    assert "multi は目安 15〜25 分かかります (4 腕 × エンジン再起動)" in cal
-    assert "FreeToken は目安 3〜4 時間かかります (全部測りの 1 発)" in cal
+    assert "multi は目安 15〜25 分かかります (4 候補 × エンジン再起動)" in cal
+    assert "FreeToken は目安 3〜4 時間かかります (全項目を一括で計測)" in cal
 
 
 def test_cal_step_ernie_notes_no_speculative_decoding():
@@ -203,7 +203,7 @@ def test_cal_step_ernie_notes_no_speculative_decoding():
     assert "ERNIE 5.5 は投機デコード非対応 — none / lookup から自動選定" in sync
     dash = (STATIC / "js" / "views" / "calibrate.js").read_text("utf-8")
     assert "const ftIsErnie = (v, name) => {" in dash
-    assert "ERNIE 5.5 は投機デコード非対応 (同梱 DSpark ヘッドは未 served)" in dash
+    assert "ERNIE 5.5 は投機デコード非対応 (同梱の DSpark ヘッドは提供されていません)" in dash
     assert "single: none / lookup を実測 (auto 選定。ERNIE 5.5 は投機デコード非対応)" in dash
 
 
@@ -215,7 +215,7 @@ def test_cal_start_sends_mode_only_for_freetoken():
     assert 'if (calIsFt()) body.mode = $("#ca-mode").value;' in cago
     assert 'api("/api/calibrations", { method: "POST", body });' in cago
     # multi ジョブの step 名は進捗チップでも日本語化する (ダッシュボードと同じ)
-    assert '"calibrate-multi": "multi 並行校正"' in JS
+    assert '"calibrate-multi": "multi キャリブレーション"' in JS
     assert '"calibrate-lookup": "lookup sweep"' in JS
 
 

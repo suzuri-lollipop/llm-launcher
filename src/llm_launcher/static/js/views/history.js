@@ -4,7 +4,7 @@
 "use strict";
 VIEWS.history = `
   <section id="view-history" class="view hidden">
-    <h2 class="view-title">セッション履歴 <span class="muted">終了した起動のログ確認・再実行・削除</span></h2>
+    <h2 class="view-title">セッション履歴 <span class="muted">終了したセッションのログ確認・再実行・削除</span></h2>
     <div class="row" style="gap:8px">
       <input type="text" id="hist-q" class="grow" style="min-width:140px" placeholder="プロファイル / バックエンドで絞り込み" oninput="S.hist.q=this.value;renderHistory()">
     </div>
@@ -18,7 +18,7 @@ const HIST_FILTERS = [
   {id:"all",    n:"すべて",   f: () => true},
   {id:"failed", n:"異常終了", f: s => s.status === "failed"},
   {id:"exited", n:"終了",     f: s => s.status === "exited"},
-  {id:"lost",   n:"切断記録", f: s => s.status === "lost"},
+  {id:"lost",   n:"状態不明", f: s => s.status === "lost"},
 ];
 const deadSessions = () => (S.state.sessions || []).filter(s => !isLive(s));
 function histFiltered() {
@@ -45,12 +45,12 @@ function renderHistory(force) {
   const rows = histFiltered();
   const shown = rows.slice(0, S.hist.limit);
   $("#hist-count").textContent = all.length
-    ? `終了した起動 全 ${all.length} 件 — 条件一致 ${rows.length} 件 / 表示 ${shown.length} 件` : "";
+    ? `終了したセッション 全 ${all.length} 件 — 条件一致 ${rows.length} 件 / 表示 ${shown.length} 件` : "";
   if (!all.length) {
     if (S._hsSig !== "empty") {
       S._hsSig = "empty";
       list.innerHTML = `<div class="empty">履歴はまだありません。<br>
-        <span class="muted">サーバーを停止すると、ここにログ・再実行・削除が並びます。</span></div>`;
+        <span class="muted">サーバーを停止すると、ここに履歴が表示されます (ログの確認・再実行・削除ができます)。</span></div>`;
     }
     return;
   }
@@ -71,16 +71,16 @@ function renderHistory(force) {
   // 行単位: 変わった行だけ組み直す (他の行のログ選択 / スクロールを守)
   patchRows(list, shown.map(histRow).join("") +
     (rows.length > shown.length
-      ? `<button class="ghost" data-row="more" style="width:100%" onclick="S.hist.limit+=30;renderHistory(true)">さらに表示 (残り ${rows.length - shown.length} 件)</button>`
-      : ""), "hist-list", () => renderHistory());
+      ? `<button class="ghost" data-row="more" style="width:100%" onclick="S.hist.limit+=30;userRender(()=>renderHistory(true))">さらに表示 (残り ${rows.length - shown.length} 件)</button>`
+      : ""), "hist-list", () => { S._hsSig = ""; renderHistory(); });
   restoreLogBuffers();
 }
 function clearHistFilter() {
   S.hist.q = ""; S.hist.status = "all"; S.hist.limit = 30;
   const q = $("#hist-q"); if (q) q.value = "";
-  renderHistory(true);
+  userRender(() => renderHistory(true));
 }
-function setHistStatus(id) { S.hist.status = id; S.hist.limit = 30; renderHistory(true); }
+function setHistStatus(id) { S.hist.status = id; S.hist.limit = 30; userRender(() => renderHistory(true)); }
 function histRow(s) {
   const open = S.openLogs.has(s.id);
   const span = s.finished_at && s.started_at ? s.finished_at - s.started_at : null;
@@ -101,7 +101,7 @@ function histRow(s) {
     </div>
     ${s.error ? `<div class="hrow-act"><span class="mono" style="color:var(--err);word-break:break-all">${esc(s.error)}</span></div>` : ""}
     <div class="hrow-act">
-      <button onclick="event.stopPropagation();toggleLog('${s.id}')">${open ? "ログ閉じる" : "<svg class=ic aria-hidden=true><use href=#i-article /></svg> ログ"}</button>
+      <button onclick="event.stopPropagation();toggleLog('${s.id}')">${open ? "ログを閉じる" : "<svg class=ic aria-hidden=true><use href=#i-article /></svg> ログ"}</button>
       <button onclick="event.stopPropagation();rerunProfile('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-play /></svg> 再実行</button>
       <span class="grow"></span>
       <button class="ghost" onclick="event.stopPropagation();deleteSession('${s.id}')">削除</button>

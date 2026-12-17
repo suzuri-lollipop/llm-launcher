@@ -169,7 +169,7 @@ def test_back_navigation_and_welcome():
     assert "if (profileFlow()) {" in back
     assert 'id="s-welcome-profile"' in HTML
     assert "プロファイルを作って調整します" in HTML
-    assert "新しいダウンロードは起きません" in HTML
+    assert "新しいダウンロードは行いません" in HTML
     # 完了画面はプロファイル管理への導線を持つ
     assert 'id="dn-title"' in HTML and 'id="dn-profiles"' in HTML
     assert 'href="/#/profiles"' in HTML
@@ -181,7 +181,7 @@ def test_dashboard_entries():
     # 主入口: プロファイル管理タブ (profiles.edit = need-edit で権限表示)
     assert 'function openProfileWizard() { location.href = "/setup?flow=profile"; }' in PROFILES_JS
     assert 'onclick="openProfileWizard()"' in PROFILES_JS
-    assert "ウィザード作成" in PROFILES_JS
+    assert "ウィザードで作成" in PROFILES_JS
     assert PROFILES_JS.count("need-edit\" title=\"ガイド付き") == 1
     # 副入口: セットアップタブのカード
     assert "/setup?flow=profile" in SETUP_VIEW_JS

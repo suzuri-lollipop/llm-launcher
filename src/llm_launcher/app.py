@@ -526,7 +526,10 @@ def lan_ip() -> str:
             s.connect(("8.8.8.8", 80))
             return s.getsockname()[0]
     except OSError:
-        return socket.gethostbyname(socket.gethostname())
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            return "127.0.0.1"
 
 
 def migrate_profiles(store: JsonStore) -> None:
@@ -603,12 +606,10 @@ def create_app(root: Path) -> FastAPI:
         auth.bootstrap_from_env()
 
     detect_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+    detect_inflight: dict[str, asyncio.Task[dict[str, Any]]] = {}
 
-    async def detect(backend_id: str, force: bool = False) -> dict[str, Any]:
+    async def _detect_impl(backend_id: str) -> dict[str, Any]:
         b = backend_for(root, backend_id)
-        ts_cached = detect_cache.get(backend_id)
-        if not force and ts_cached and time.monotonic() - ts_cached[0] < DETECT_TTL:
-            return ts_cached[1]
         module_dir = root / b["module_path"]
         info: dict[str, Any] = {
             "module_exists": module_dir.is_dir() and any(module_dir.iterdir()) if module_dir.exists() else False,
@@ -637,6 +638,7 @@ def create_app(root: Path) -> FastAPI:
                 if not Path(py).exists():
                     continue
                 tried.append(f"{label}: {py}")
+                proc: asyncio.subprocess.Process | None = None
                 try:
                     proc = await asyncio.wait_for(
                         asyncio.create_subprocess_exec(
@@ -649,6 +651,11 @@ def create_app(root: Path) -> FastAPI:
                     )
                     rc = await asyncio.wait_for(proc.wait(), timeout=20)
                 except Exception as e:  # noqa: BLE001
+                    if proc is not None and proc.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                        with contextlib.suppress(Exception):
+                            await proc.wait()
                     tried[-1] += f" (検出失敗: {e})"
                     continue
                 if rc == 0:
@@ -671,6 +678,34 @@ def create_app(root: Path) -> FastAPI:
             info["detail"] = binary or f"{bin_name} 未検出 (ビルド or バックエンド設定でパス指定)"
         detect_cache[backend_id] = (time.monotonic(), info)
         return info
+
+    def _start_detect(backend_id: str) -> asyncio.Task[dict[str, Any]]:
+        task = detect_inflight.get(backend_id)
+        if task is not None and not task.done():
+            return task
+
+        async def _run() -> dict[str, Any]:
+            try:
+                return await _detect_impl(backend_id)
+            finally:
+                if detect_inflight.get(backend_id) is t:
+                    detect_inflight.pop(backend_id, None)
+
+        t = asyncio.create_task(_run())
+        detect_inflight[backend_id] = t
+        return t
+
+    async def detect(backend_id: str, force: bool = False) -> dict[str, Any]:
+        if force:
+            return await _detect_impl(backend_id)
+        ts_cached = detect_cache.get(backend_id)
+        if ts_cached:
+            if time.monotonic() - ts_cached[0] < DETECT_TTL:
+                return ts_cached[1]
+            # 期限切れキャッシュは即時返し、裏で 1 本だけ更新 (stale-while-revalidate)
+            _start_detect(backend_id)
+            return ts_cached[1]
+        return await asyncio.shield(_start_detect(backend_id))
 
     def backend_public(bid: str, det: dict[str, Any]) -> dict[str, Any]:
         b = backend_for(root, bid)
@@ -703,6 +738,8 @@ def create_app(root: Path) -> FastAPI:
     app.state.auth = auth
     app.state.auth_enabled = auth_enabled
     app.state.coding = coding
+    app.state.detect = detect
+    app.state._detect_cache = detect_cache
 
     @app.on_event("startup")
     async def _startup() -> None:
@@ -738,6 +775,14 @@ def create_app(root: Path) -> FastAPI:
                       f"参照書き換え {st['files']} ファイル / プロファイル {st['profiles']} 件 → data/")
         except Exception as e:  # noqa: BLE001 — 移行失敗で起動を止めない (ログに正直に)
             print(f"data レイアウト移行に失敗 (起動は続行): {type(e).__name__}: {e}",
+                  file=sys.stderr)
+        # 共有 installer config の専用コピー移行 (上のレイアウト移行の後に実行)
+        try:
+            mig = _migrate_personal_configs()
+            if mig:
+                print(f"config: Strata / Maya の {mig} プロファイルを専用 config コピー (data/launch) へ移行しました")
+        except Exception as e:  # noqa: BLE001
+            print(f"config: 専用コピー移行に失敗 (起動は続行): {type(e).__name__}: {e}",
                   file=sys.stderr)
         bench.on_startup()
         # コーディングベンチのデフォルト資材 (スキル / AGENTS.md / プロンプト) を保証し、
@@ -775,6 +820,8 @@ def create_app(root: Path) -> FastAPI:
             t.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await t
+        for t in list(detect_inflight.values()):
+            t.cancel()
         daily_active_store.save()
         await bench.shutdown()
         await coding.shutdown()
@@ -819,8 +866,9 @@ def create_app(root: Path) -> FastAPI:
         elif need == rbac.ADMIN_ONLY or need is None:
             msg = "この API は管理者のみ利用できます"
         else:
+            labels = [rbac.CAP_BY_KEY.get(c, {}).get("label", c) for c in (need or "").split("|") if c]
             msg = ("この機能は管理者が開示を OFF にしています ("
-                   + rbac.CAP_BY_KEY.get(need or "", {}).get("label", need or "") + ")")
+                   + " / ".join(labels) + ")")
         return JSONResponse({"detail": msg, "code": "forbidden"}, status_code=403)
 
     @app.middleware("http")
@@ -1108,8 +1156,12 @@ def create_app(root: Path) -> FastAPI:
         }
 
     @app.get("/api/profiles")
-    async def list_profiles() -> Any:
-        return profiles_store.load()
+    async def list_profiles(request: Request) -> Any:
+        profs = profiles_store.load()
+        perms = getattr(request.state, "perms", None)
+        if perms is not None and not perms.get("config.read", True):
+            return [rbac.redact_profile(p) for p in profs]
+        return profs
 
     # --------------------------------------------- Strata / Maya のプロファイル専用 config
     # インストーラが作った共有 config (module/strata/strata-*.json / module/maya/maya-*.json)
@@ -1394,7 +1446,7 @@ def create_app(root: Path) -> FastAPI:
         # (セットアップ画面の守卫と二重の防御。2026-10-30 の起動失敗の実例)。
         v0 = prof.get("values") or {}
         if not str(v0.get("model_path") or v0.get("model") or "").strip():
-            raise HTTPException(400, "モデルが未設定のため起動JSONを生成できません。"
+            raise HTTPException(400, "モデルが未設定のため起動 JSON を生成できません。"
                                      "先にモデルをダウンロード / 選択してください")
         rendered = dict(prof)
         rendered["values"] = {k: v for k, v in (prof.get("values") or {}).items()
@@ -1607,7 +1659,7 @@ def create_app(root: Path) -> FastAPI:
         else:
             raise HTTPException(400, "text (JSON 文字列) を指定してください")
         if not isinstance(doc, dict) or doc.get("version") != 2:
-            raise HTTPException(400, "basalt 設定 JSON は version: 2 のオブジェクトでありません")
+            raise HTTPException(400, "basalt 設定 JSON は version: 2 のオブジェクトではありません")
         models = doc.get("models")
         if not isinstance(models, list) or not models or not isinstance(models[0], dict) \
                 or not str(models[0].get("model") or "").strip():
@@ -1693,9 +1745,11 @@ def create_app(root: Path) -> FastAPI:
         name = str(doc.get("source_config")
                    or Path(str((prof.get("values") or {}).get("config") or "")).name)
         for f in (opts.get("families") or {}).values():
-            for m in (f.get("models") or {}):
+            for m, md in (f.get("models") or {}).items():
                 if name == f"strata-{(str(f.get('tag') or '') + m).lower()}.json":
-                    multi = f.get("multi_gpu", True) is not False
+                    m_ok = (md.get("multi_gpu") if isinstance(md, dict) and "multi_gpu" in md
+                            else f.get("multi_gpu", True))
+                    multi = m_ok is not False
         return cur, usable, multi
 
     def _strata_config_family(prof: dict[str, Any], doc: dict[str, Any]) -> str | None:
@@ -1851,10 +1905,10 @@ def create_app(root: Path) -> FastAPI:
             if len(set(sel)) != len(sel) or any(i not in usable for i in sel):
                 raise HTTPException(400, f"GPU 指定が検出外の GPU を指しています: {gv} (使える GPU: {usable})")
             if len(sel) >= 2 and not multi:
-                raise HTTPException(400, "この家系は現在単一 GPU 専用です (純正: runs on one GPU so far)")
+                raise HTTPException(400, "この系統は現在単一 GPU 専用です")
             gpu_max = maya_info.get("gpu_max") if is_maya else None
             if gpu_max and len(sel) > gpu_max:
-                raise HTTPException(400, f"この家系が使えるのは最大 {gpu_max} 枚です (純正: three or more are not in it yet)")
+                raise HTTPException(400, f"この系統が使えるのは最大 {gpu_max} 枚です")
             if len(sel) == 1:
                 doc["gpu"] = sel[0]
                 doc.pop("layer_split", None)
@@ -1941,6 +1995,8 @@ def create_app(root: Path) -> FastAPI:
 
     # ----------------------------------------------------------- sessions
 
+    starting_profiles: set[str] = set()
+
     @app.post("/api/sessions", status_code=201)
     async def start_session(body: SessionStartBody, request: Request) -> dict[str, Any]:
         profile = manager.find_profile(body.profile_id)
@@ -1950,11 +2006,13 @@ def create_app(root: Path) -> FastAPI:
         if bid not in BACKENDS:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
         _require_launch_config(profile)
+        if body.profile_id in starting_profiles:
+            raise HTTPException(409, "このプロファイルは現在起動処理中です")
         already = [s for s in manager.sessions.values()
                    if s["profile_id"] == body.profile_id
                    and s["status"] in ("running", "starting", "stopping")]
         if already:
-            raise HTTPException(409, f"このプロファイルは起動済みです (session {already[0]['id']})")
+            raise HTTPException(409, f"このプロファイルは起動済みです (セッション {already[0]['id']})")
         try:
             argv = manager.build_argv(profile)
             port = resolve_port(BACKENDS[bid], profile, argv)
@@ -1965,7 +2023,8 @@ def create_app(root: Path) -> FastAPI:
                    if s.get("port") == port and s["status"] in ("running", "starting")]
             who = f"起動中のサーバー ({dup[0]['profile_name']} / {dup[0]['backend_name']})" if dup else "他プロセス"
             raise HTTPException(409, f"ポート {port} は {who} が使用中です。"
-                                     "問題なければ force で起動してください。")
+                                     "問題なければ強制起動 (force) してください。")
+        starting_profiles.add(body.profile_id)
         try:
             session = await manager.start(profile, force=bool(body.force),
                                           actor=current_user(request), via=VIA_UI)
@@ -1976,6 +2035,8 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(400, str(e))
         except RuntimeError as e:
             raise HTTPException(400, str(e))
+        finally:
+            starting_profiles.discard(body.profile_id)
         return manager.session_public(session["id"])
 
     @app.post("/api/sessions/{sid}/stop")
@@ -2002,6 +2063,8 @@ def create_app(root: Path) -> FastAPI:
                                           actor=current_user(request), via=VIA_UI)
         except MemoryGuardError as e:
             raise HTTPException(409, str(e))
+        except (ValueError, RuntimeError) as e:
+            raise HTTPException(400, str(e))
         return manager.session_public(session["id"])
 
     @app.delete("/api/sessions/{sid}")
@@ -2010,7 +2073,7 @@ def create_app(root: Path) -> FastAPI:
         if not s:
             raise HTTPException(404, "セッションが見つかりません")
         if s["status"] in ("running", "starting", "stopping"):
-            raise HTTPException(409, "起動中のセッションです。停止してから削除してください")
+            raise HTTPException(409, "稼働中のセッションです。停止してから削除してください")
         manager.sessions.pop(sid)
         with contextlib.suppress(OSError):
             (root / s["log"]).unlink()
@@ -2674,7 +2737,7 @@ def create_app(root: Path) -> FastAPI:
                                             f"{e.read().decode('utf-8', 'replace')[:500]}")
             raise HTTPException(e.code, f"バックエンドエラー (HTTP {e.code})")
         except OSError as e:
-            raise HTTPException(502, f"サーバーに接続できません (起動中ですか?): {e}")
+            raise HTTPException(502, f"サーバーに接続できません (サーバーが起動しているか確認してください): {e}")
 
     @app.get("/api/playground/{sid}/models")
     async def playground_models(sid: str) -> dict[str, Any]:
@@ -2691,7 +2754,7 @@ def create_app(root: Path) -> FastAPI:
         except urllib.error.HTTPError as e:
             raise HTTPException(e.code, f"モデル一覧の取得に失敗しました (HTTP {e.code})")
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"サーバーに接続できません (起動中ですか?): {e}")
+            raise HTTPException(502, f"サーバーに接続できません (サーバーが起動しているか確認してください): {e}")
 
     @app.post("/api/playground/{sid}/chat")
     async def playground_chat(sid: str, body: PlaygroundChatBody) -> Any:
@@ -2786,15 +2849,17 @@ def create_app(root: Path) -> FastAPI:
         bid = profile.get("backend")
         if bid not in BACKENDS:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
+        if body.auto_start:
+            _require_launch_config(profile)
         if not body.auto_start and not any(
                 s["profile_id"] == body.profile_id and s["status"] in ("running", "starting")
                 for s in manager.sessions.values()):
             raise HTTPException(409, "プロファイルが起動していません。"
-                                     "起動タブでスタートするか、auto_start を ON にしてください")
+                                     "「起動」タブで起動するか、「未起動ならサーバーを自動起動」を ON にしてください")
         if body.num_prompts < max(body.concurrency):
             # ステージ数よりリクエストが少ないと計測条件として意味が薄く、UI からも
             # 黙って通ってしまうため、開始前に 422 で理由を返す
-            raise HTTPException(422, f"リクエスト数/段 ({body.num_prompts}) は並列度の最大値 "
+            raise HTTPException(422, f"ステージあたりのリクエスト数 ({body.num_prompts}) は並列度の最大値 "
                                      f"({max(body.concurrency)}) 以上にしてください")
         try:
             run = await bench.start(profile, body.to_params(), BACKENDS[bid]["name"])
@@ -3012,11 +3077,13 @@ def create_app(root: Path) -> FastAPI:
         bid = profile.get("backend")
         if bid not in BACKENDS:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
+        if body.auto_start:
+            _require_launch_config(profile)
         if not body.auto_start and not any(
                 s["profile_id"] == body.profile_id and s["status"] in ("running", "starting")
                 for s in manager.sessions.values()):
             raise HTTPException(409, "プロファイルが起動していません。"
-                                     "起動タブでスタートするか、auto_start を ON にしてください")
+                                     "「起動」タブで起動するか、「未起動ならサーバーを自動起動」を ON にしてください")
         try:
             return await coding.start(profile, params, BACKENDS[bid]["name"])
         except CodingError as e:
@@ -3266,11 +3333,17 @@ def create_app(root: Path) -> FastAPI:
         if request.headers.get("accept"):
             headers["Accept"] = request.headers["accept"]
 
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        _no_redirect_opener = urllib.request.build_opener(_NoRedirect)
+
         def _fetch() -> tuple[int, dict[str, str], bytes]:
             req = urllib.request.Request(url, data=body if body else None,
                                          headers=headers, method=request.method)
             try:
-                resp = urllib.request.urlopen(req, timeout=60)
+                resp = _no_redirect_opener.open(req, timeout=60)
             except urllib.error.HTTPError as e:
                 resp = e
             except OSError as e:
@@ -3284,7 +3357,7 @@ def create_app(root: Path) -> FastAPI:
                 if ctype:
                     out_headers["Content-Type"] = ctype
                 loc = resp.headers.get("Location")
-                if loc and loc.startswith("/"):
+                if loc and loc.startswith("/") and not loc.startswith("//"):
                     # アプリの絶対パスリダイレクトをプロキシ配下へ付け替える
                     out_headers["Location"] = f"/api/coding/runs/{rid}/proxy{loc}"
                 return resp.status, out_headers, raw
@@ -3362,9 +3435,10 @@ def create_app(root: Path) -> FastAPI:
     async def post_simple_start(body: SimpleStartBody, request: Request) -> dict[str, Any]:
         profile = manager.find_profile(body.profile_id)
         if not profile or not profile.get(rbac.SIMPLE_FIELD):
-            raise HTTPException(404, "この機械は簡易画面から起動できません。管理者に問い合わせてください")
+            raise HTTPException(404, "このサーバーは簡易画面から起動できません。管理者に問い合わせてください")
         if profile.get("backend") not in BACKENDS:
-            raise HTTPException(400, "この機械の設定は未完成です。管理者に問い合わせてください")
+            raise HTTPException(400, "このサーバーの設定は未完成です。管理者に問い合わせてください")
+        _require_launch_config(profile)
         live = [s for s in manager.sessions.values()
                 if s["profile_id"] == profile["id"]
                 and s["status"] in ("running", "starting", "stopping")]
@@ -3395,7 +3469,7 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(404, "停止する対象が見つかりません")
         prof = manager.find_profile(s["profile_id"])
         if not prof or not prof.get(rbac.SIMPLE_FIELD):
-            raise HTTPException(403, "この機械は簡易画面から停止できません")
+            raise HTTPException(403, "このサーバーは簡易画面から停止できません")
         await manager.stop(sid)
         return manager.session_public(sid)
 
@@ -3436,7 +3510,7 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
         if bid not in CAL_BACKENDS:
             raise HTTPException(400, f"{BACKENDS[bid]['name']} はキャリブレーションに対応していません"
-                                     " (Maya / Strata / FreeToken のプロファイルで実行できます)")
+                                     " (Maya / Strata / FreeToken / llm-server のプロファイルで実行できます)")
         mode = (body.mode or "").strip().lower()
         if mode not in ("", "current", "auto", "single", "multi"):
             raise HTTPException(400, "mode は current / auto / single / multi のいずれかです")
@@ -3528,10 +3602,14 @@ def create_app(root: Path) -> FastAPI:
                  "requirements": spec.get("requirements", ""),
                  "cmake": bool(spec.get("cmake")),
                  "cargo": bool(spec.get("cargo")),
-                 "hy4_profile": ("module/basalt/data/profiles/hy4flash-42x512.prof"
-                                 if bid == "llm-server"
-                                 and (root / "module/basalt/data/profiles/hy4flash-42x512.prof").is_file()
-                                 else ""),
+                 "hy4_profile": (next(
+                     (rel for rel in (
+                         "module/basalt/data/profiles/hy4flash-42x512.prof",
+                         "module/llm-server/refs/basalt/data/profiles/hy4flash-42x512.prof",
+                         "data/profiles/hy4flash-42x512.prof",
+                     ) if (root / rel).is_file()),
+                     "",
+                 ) if bid == "llm-server" else ""),
                  "tools_step": bool(spec.get("tools_step")),
                  "tools_label": spec.get("tools_label", ""),
                  "tool": ("cargo" if spec.get("cargo")

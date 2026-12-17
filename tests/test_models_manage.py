@@ -712,10 +712,13 @@ def test_rbac_maps_models_to_install():
     assert rbac.required_cap("GET", "/api/models") == "install"
     assert rbac.required_cap("DELETE", "/api/models") == "install"
     assert rbac.required_cap("POST", "/api/models/prune-orphans") == "install"
-    # モデル管理の DL フォームが GGUF 量子化選択に使うファイル一覧 API も
-    # 同じ install 権限 (プロファイル編集ウィザードでも profiles.edit を持つ
-    # ロールは通る)
-    assert rbac.required_cap("GET", "/api/hf-repo-files") == "install"
+    # モデル管理の DL フォームが GGUF 量子化選択に使うファイル一覧 API は
+    # install または profiles.edit のどちらを持つロールでも通る
+    cap = rbac.required_cap("GET", "/api/hf-repo-files")
+    assert cap == "install|profiles.edit"
+    assert rbac.can("maintainer", cap, {"install": True, "profiles.edit": False})
+    assert rbac.can("maintainer", cap, {"install": False, "profiles.edit": True})
+    assert not rbac.can("maintainer", cap, {"install": False, "profiles.edit": False})
 
 
 # ------------------------------------------------------------------ UI 配線
@@ -776,7 +779,7 @@ def test_download_form_catalog_greys_downloaded():
 
     js = (Path(llm_launcher.__file__).parent / "static" / "js" / "views" / "models.js").read_text("utf-8")
     assert "mmGgufSelectable(bid, s)" in js
-    assert "(取得済み — 再利用は棚卸しから)" in js
+    assert "(取得済み — 下のモデル一覧から利用できます)" in js
 
 
 def test_download_form_gguf_repo_stays_selectable():
@@ -883,7 +886,7 @@ def test_frontend_models_nested_hierarchy():
     assert "function mmSubCards(entries, childLevel)" in js
     assert "const groups = mmTree(list);" in js
     # 作者 / repo id はタイトルでなく枠内の詳細へ
-    assert "詳細 (作者 / repo id / 名前)" in js
+    assert "詳細 (作者 / リポジトリ ID / 名前)" in js
     assert "作者 / org" in js
     # 量子化タイトルは量子化形式 (GGUF でなく UD-Q4_K_XL / NVFP4 / BF16 等)
     assert "const mmQuantFormat = e =>" in js

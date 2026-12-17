@@ -98,11 +98,11 @@ async def gpu_snapshot() -> dict[str, Any]:
     """nvidia-smi で GPU 一覧を採集 (TTL キャッシュ + single-flight)。
 
     返り値: {"gpus": [...]|None, "error": str} — 非 NVIDIA / 失敗時は gpus=None。"""
-    if _gpu_cache["gpus"] is not None and time.monotonic() - _gpu_cache["ts"] < GPU_TTL:
+    if _gpu_cache["ts"] > 0 and time.monotonic() - _gpu_cache["ts"] < GPU_TTL:
         return {"gpus": _gpu_cache["gpus"], "error": _gpu_cache["error"]}
     async with _gpu_lock:
         # ロック待ち後に再チェック (同時リクエストは1回の実行に寄せる)
-        if _gpu_cache["gpus"] is not None and time.monotonic() - _gpu_cache["ts"] < GPU_TTL:
+        if _gpu_cache["ts"] > 0 and time.monotonic() - _gpu_cache["ts"] < GPU_TTL:
             return {"gpus": _gpu_cache["gpus"], "error": _gpu_cache["error"]}
         exe = shutil.which("nvidia-smi")
         gpus: list[dict[str, Any]] | None = None
@@ -110,6 +110,7 @@ async def gpu_snapshot() -> dict[str, Any]:
         if not exe:
             err = "nvidia-smi が見つかりません (NVIDIA 環境以外では GPU 欄は非表示)"
         else:
+            proc: asyncio.subprocess.Process | None = None
             try:
                 proc = await asyncio.create_subprocess_exec(
                     exe, f"--query-gpu={GPU_QUERY}", "--format=csv,noheader,nounits",
@@ -121,10 +122,15 @@ async def gpu_snapshot() -> dict[str, Any]:
                     if not gpus:
                         err = "nvidia-smi 出力を解析できませんでした"
                 else:
-                    err = f"nvidia-smi 失敗 (rc={proc.returncode}): {b.decode('utf-8', 'replace')[:160]}"
+                    err = f"nvidia-smi の実行に失敗しました (rc={proc.returncode}): {b.decode('utf-8', 'replace')[:160]}"
             except asyncio.TimeoutError:
+                if proc is not None and proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    with contextlib.suppress(Exception):
+                        await proc.wait()
                 err = "nvidia-smi がタイムアウトしました"
             except OSError as e:
-                err = f"nvidia-smi 起動失敗: {e}"
+                err = f"nvidia-smi を起動できませんでした: {e}"
         _gpu_cache.update(ts=time.monotonic(), gpus=gpus, error=err)
         return {"gpus": gpus, "error": err}

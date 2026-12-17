@@ -507,7 +507,7 @@ export default function (pi: ExtensionAPI) {
           throw new Error(`old_string appears ${count} times in ${p}; when replace_all is false it must appear exactly once. `
             + "Add surrounding context to make it unique, or set replace_all=true.");
         }
-        const next = all ? content.split(oldS).join(newS) : content.replace(oldS, newS);
+        const next = all ? content.split(oldS).join(newS) : content.replace(oldS, () => newS);
         await fs.writeFile(p, next, "utf8");
         const n = all ? count : 1;
         return textResult(`The file ${p} has been updated (${n} replacement${n === 1 ? "" : "s"}).`);
@@ -810,6 +810,7 @@ class PiTool:
         cmd = self.command()
         if not cmd:
             return ""
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 cmd, "--version", stdout=asyncio.subprocess.PIPE,
@@ -817,6 +818,11 @@ class PiTool:
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
             ver = out.decode("utf-8", "replace").strip().splitlines()[-1] if out.strip() else ""
         except Exception:  # noqa: BLE001 — 検出失敗は「未導入」と同じ扱い
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
             ver = ""
         self._version_cache = (time.monotonic(), ver)
         return ver
@@ -2071,7 +2077,7 @@ class CodingManager:
         外部実行は GPU を使わないため実走排他ロックを取らない (ベンチ / キャリブと共存可)。"""
         ext = params.get("external")
         if self.active_id:
-            raise CodingError("他のコーディングベンチマークが実行中です。完了を待つか取り消してください")
+            raise CodingError("他のコーディングベンチマークが実行中です。完了を待つか中断してください")
         if not ext and self.exclusive is not None and not self.exclusive.acquire(
                 f"coding:{(profile or {}).get('id', '')}"):
             raise CodingError("ベンチマーク / キャリブレーションが実行中です。完了を待つか中断してください"
@@ -2144,7 +2150,7 @@ class CodingManager:
         if not run:
             raise KeyError(rid)
         if run.get("status") not in ("queued", "running"):
-            raise CodingError("この実行は取り消せません (完了済み)")
+            raise CodingError("この実行は中断できません (完了済み)")
         self._cancel.add(rid)
 
     def delete(self, rid: str) -> None:
@@ -2171,7 +2177,8 @@ class CodingManager:
             keep: list = []
             for r in lst:
                 rid = r.get("id")
-                if r.get("status") in ("queued", "running") or rid == self.active_id:
+                if (r.get("status") in ("queued", "running") or rid == self.active_id
+                        or self.preview_info(rid)):
                     keep.append(r)
                 else:
                     removed.append(rid)
@@ -2909,7 +2916,11 @@ class CodingManager:
             port = s.getsockname()[1]
         rd = self.run_dir(rid)
         settings = self.pi.settings.load()
-        backend = sandbox_backend(settings) if run.get("params", {}).get("sandbox", True) else ""
+        want_sandbox = bool(run.get("params", {}).get("sandbox", True))
+        backend = sandbox_backend(settings) if want_sandbox else ""
+        if want_sandbox and not backend:
+            raise CodingError("サンドボックス (bwrap / docker) が利用できないためプレビューを起動できません。"
+                              "Docker / bwrap の状態を確認してください")
         container = ""
         if backend == "docker":
             # コンテナ内の python3 (PATH 上) を使う。生成アプリは標準ライブラリのみ前提

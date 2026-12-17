@@ -25,7 +25,7 @@ VIEWS.bench = `
       <div class="muted" id="bm-prof-note" style="margin-top:6px"></div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:4px;align-items:flex-end">
         <div class="grow" style="min-width:220px"><label class="f" for="bm-bp">ベンチプロファイル <span class="muted">(設定一式を保存・再利用)</span></label>
-          <select id="bm-bp" class="grow" onchange="bmProfileLoad()" style="min-width:200px"><option value="">（未選択）</option></select></div>
+          <select id="bm-bp" class="grow" onchange="bmProfileLoad()" style="min-width:200px"><option value="">(未選択)</option></select></div>
         <div style="min-width:180px"><label class="f" for="bm-bp-name">名前</label><input type="text" id="bm-bp-name" placeholder="例: Qwen NVFP4 c4 長デコード" maxlength="80" style="width:100%"></div>
         <button class="ghost" onclick="bmProfileSave()">保存</button>
         <button class="ghost" onclick="bmProfileDelete()">削除</button>
@@ -34,17 +34,17 @@ VIEWS.bench = `
       <div class="row" style="gap:12px;flex-wrap:wrap;margin-top:4px">
         <div><label class="f" for="bm-mode">送信方式</label><select id="bm-mode" onchange="bmModeUI()" style="width:240px"><option value="loop">ループ (N 並列・空いた分を即送信)</option><option value="stagger">インタリーブ (デコード中に次を送信)</option></select></div>
         <div id="bm-gap-wrap" class="hidden"><label class="f" for="bm-gap">送信間隔 (秒)</label><input type="number" id="bm-gap" min="0.1" step="0.1" value="2" style="width:90px"></div>
-        <div id="bm-conc-wrap"><label class="f" for="bm-conc">並列度 (カンマ区切り)</label><input type="text" id="bm-conc" value="1,8" style="width:110px"></div>
-        <div><label class="f" for="bm-num">リクエスト数/段</label><input type="number" id="bm-num" min="1" value="24" style="width:96px"></div>
-        <div><label class="f" for="bm-warm">warmup</label><input type="number" id="bm-warm" min="0" value="1" style="width:76px"></div>
-        <div><label class="f" for="bm-inlen">prompt 語数≈</label><input type="number" id="bm-inlen" min="8" value="128" style="width:90px"></div>
+        <div id="bm-conc-wrap"><label class="f" for="bm-conc">並列数 (カンマ区切り)</label><input type="text" id="bm-conc" value="1,8" style="width:110px"></div>
+        <div><label class="f" for="bm-num">リクエスト数 (ステージごと)</label><input type="number" id="bm-num" min="1" value="24" style="width:96px"></div>
+        <div><label class="f" for="bm-warm">ウォームアップ</label><input type="number" id="bm-warm" min="0" value="1" style="width:76px"></div>
+        <div><label class="f" for="bm-inlen">プロンプトの語数 (目安)</label><input type="number" id="bm-inlen" min="8" value="128" style="width:90px"></div>
         <div><label class="f" for="bm-decode">デコード長</label><select id="bm-decode" onchange="bmDecodeUI()" style="width:150px"><option value="custom">カスタム</option><option value="shortest">最短 (8 tok)</option><option value="longest">最長 (8192 tok)</option></select></div>
         <div><label class="f" for="bm-outlen">max_tokens</label><input type="number" id="bm-outlen" min="1" max="32768" value="128" style="width:96px"></div>
         <div><label class="f" for="bm-mintok">min_tokens</label><input type="number" id="bm-mintok" min="0" max="32768" value="0" style="width:96px"></div>
         <label class="switch" style="align-self:flex-end"><input type="checkbox" id="bm-ignoreeos" onchange="bmEosNote()"><span class="track"></span><span class="lab" style="font-size:12.5px">EOS 無視</span></label>
         <div><label class="f" for="bm-temp">temperature</label><input type="number" id="bm-temp" min="0" max="2" step="0.05" value="0" style="width:88px"></div>
         <div><label class="f" for="bm-endpoint">エンドポイント</label><select id="bm-endpoint" style="width:170px"><option value="chat">/v1/chat/completions</option><option value="completions">/v1/completions</option></select></div>
-        <label class="switch" style="align-self:flex-end"><input type="checkbox" id="bm-stream" checked><span class="track"></span><span class="lab" style="font-size:12.5px">stream (TTFT計測)</span></label>
+        <label class="switch" style="align-self:flex-end"><input type="checkbox" id="bm-stream" checked><span class="track"></span><span class="lab" style="font-size:12.5px">ストリーミング (TTFT を計測)</span></label>
       </div>
       <div class="row" style="gap:18px;flex-wrap:wrap;margin-top:2px">
         <label class="switch"><input type="checkbox" id="bm-autostart" checked><span class="track"></span><span class="lab" style="font-size:12.5px">未起動ならサーバーを自動起動</span></label>
@@ -52,7 +52,7 @@ VIEWS.bench = `
       </div>
       <label class="f" for="bm-model">モデル名 <span class="muted">(空 = /v1/models の先頭 id を自動使用)</span></label>
       <input type="text" id="bm-model" class="mono" placeholder="(自動)">
-      <div class="muted" style="font-size:11.5px;margin-top:6px">プロンプトは launcher が生成するランダム文章 (≈語数。リクエスト毎に重複なしで prefix cache を抑制)。トークン数は API の usage 優先、未取得時は文字数推定 (≈)。同一機上で複数実行すると結果が相互に狂うため同時実走は 1 件です。</div>
+      <div class="muted" style="font-size:11.5px;margin-top:6px">プロンプトは launcher が生成するランダム文章 (≈語数。リクエストごとに重複なしで prefix cache を抑制)。トークン数は API の usage 優先、未取得時は文字数推定 (≈)。同じマシンで同時に複数実行すると結果が互いに影響するため、同時に実行できるのは 1 件です。</div>
       <div class="muted" id="bm-mode-note" style="font-size:11.5px;margin-top:4px"></div>
       <div class="muted" id="bm-decode-note" style="font-size:11.5px;margin-top:2px"></div>
       <div class="row" style="margin-top:10px">
@@ -76,7 +76,7 @@ VIEWS.bench = `
      実行 (run)      … 実行フォーム + ライブカード
      履歴・管理 (…)  … 結果の一覧 / 再実行 / 保存 / 削除 / クリア
      結果・比較 (…) … 実行を選んでの詳細表示 + 複数件のグラフ・表比較 */
-const BM_KEY = "llm-laun…h.v1";
+const BM_KEY = "llm-launcher.bench.v1";
 const BM_TABS = ["run", "history", "compare"];
 const BM_INPUTS = ["bm-profile","bm-conc","bm-num","bm-warm","bm-inlen","bm-outlen",
                    "bm-mintok","bm-ignoreeos","bm-decode","bm-temp","bm-endpoint",
@@ -87,6 +87,7 @@ function bmInit() {
   // cmp: 比較に選んだ run id (選択順 = 比較表の基準順), cmpMetric / cmpConc: 比較パネルの選択
   // tab: ページ内タブ (実行 / 履歴・管理 / 結果・比較) — 選択を localStorage で保つ
   S.bench = { runs: [], active: null, busy: false, _ba: "", _bh: "", _bc: "", _recv: 0,
+              _restore: d.profile || "",
               cmp: [], cmpMetric: "decode", cmpConc: null, moreCols: false,
               profiles: [], bpId: "",
               mode: d.vmode === "coding" ? "coding" : "speed",
@@ -115,15 +116,17 @@ function bmModeUI() {
   $("#bm-gap-wrap").classList.toggle("hidden", !st);
   $("#bm-conc-wrap").classList.toggle("hidden", st);
   $("#bm-mode-note").textContent = st
-    ? "インタリーブ: リクエスト数 = 同時ストリーム数。前の本がデコード中でも送信間隔秒ごとに次のプロンプトを送り、干渉 (後着の待ち・走行中の停止) を段として測ります。スイムレーンに停止区間 (赤)、比較バーに停止セグメントが出ます。"
+    ? "インタリーブ: リクエスト数 = 同時ストリーム数。前のリクエストがデコード中でも送信間隔秒ごとに次のプロンプトを送り、干渉 (後から来たリクエストの待ち時間・実行中の停止) をステージとして計測します。スイムレーンに停止区間 (赤)、比較バーに停止セグメントが出ます。"
     : "";
 }
 function bmPersist() {
   if (!S.bench) return;
   const v = id => $(id) ? $(id).value : "";
+  const profEl = $("#bm-profile");
+  const profVal = profEl && profEl.options.length ? profEl.value : (S.bench._restore || "");
   try {
     localStorage.setItem(BM_KEY, JSON.stringify({
-      profile: v("#bm-profile"), conc: v("#bm-conc"), num: v("#bm-num"), warm: v("#bm-warm"),
+      profile: profVal, conc: v("#bm-conc"), num: v("#bm-num"), warm: v("#bm-warm"),
       inlen: v("#bm-inlen"), outlen: v("#bm-outlen"), mintok: v("#bm-mintok"),
       ignoreeos: $("#bm-ignoreeos").checked, decode: v("#bm-decode"), temp: v("#bm-temp"),
       bp: S.bench.bpId, bpName: v("#bm-bp-name"),
@@ -210,10 +213,10 @@ async function bmStart() {
   d.busy = true; renderBench(); bmPersist();
   try {
     const run = await api("/api/benchmarks", {method: "POST", body});
-    toast(`ベンチ開始: ${run.profile_name} (並列 ${body.concurrency.join("/")} · ${body.num_prompts} req/段)`);
+    toast(`ベンチ開始: ${run.profile_name} (並列 ${body.concurrency.join("/")} · ${body.num_prompts} req/ステージ)`);
     d.active = run.id;
     bmPoll(true);
-  } catch (e) { toast("ベンチ開始失敗: " + e.message); }
+  } catch (e) { toast("ベンチマークを開始できませんでした: " + e.message); }
   finally { d.busy = false; bmPoll(true); }
 }
 async function bmPoll(force) {
@@ -234,29 +237,31 @@ function bmBadge() {
   nb.innerHTML = on ? IC("play") : "";
 }
 async function bmCancel(id) {
-  if (!confirm("ベンチマークを中断しますか? 実行中のリクエストは完了まで待たれます")) return;
-  try { await api(`/api/benchmarks/${id}/cancel`, {method: "POST"}); toast("中断要求を送信しました"); bmPoll(true); }
-  catch (e) { toast("失敗: " + e.message); }
+  if (!confirm("ベンチマークを中断しますか？ 実行中のリクエストは完了まで待ちます")) return;
+  await act("bm-cancel:" + id, async () => {
+    try { await api(`/api/benchmarks/${id}/cancel`, {method: "POST"}); toast("中断を要求しました"); }
+    catch (e) { toast("中断の要求に失敗しました: " + e.message); }
+  }, { after: () => bmPoll(true) });
 }
 async function bmDelete(id) {
-  if (!confirm("このベンチ履歴を削除しますか?")) return;
+  if (!confirm("このベンチマーク履歴を削除しますか？")) return;
   try {
     await api(`/api/benchmarks/${id}`, {method: "DELETE"});
     S.bench.cmp = (S.bench.cmp || []).filter(x => x !== id);   // 消えた id の残選択を掃除
     toast("削除しました"); bmPoll(true);
   }
-  catch (e) { toast("失敗: " + e.message); }
+  catch (e) { toast("削除に失敗しました: " + e.message); }
 }
 async function bmClearAll() {
   const done = (S.bench.runs || []).filter(r => r.id !== S.bench.active);
-  if (!done.length) return toast("消せる履歴がありません");
-  if (!confirm(`履歴 ${done.length} 件をまとめて消します。実行中のベンチは残ります。よろしいですか?`)) return;
+  if (!done.length) return toast("削除できる履歴がありません");
+  if (!confirm(`履歴 ${done.length} 件をまとめて削除します。実行中のベンチマークは残ります。よろしいですか？`)) return;
   try {
     const j = await api("/api/benchmarks", {method: "DELETE"});
     S.bench.cmp = [];
-    toast(`履歴を ${j.removed} 件消しました`);
+    toast(`履歴を ${j.removed} 件削除しました`);
     bmPoll(true);
-  } catch (e) { toast("失敗: " + e.message); }
+  } catch (e) { toast("履歴の削除に失敗しました: " + e.message); }
 }
 function bmExport(id) {
   const r = S.bench.runs.find(x => x.id === id);
@@ -280,7 +285,7 @@ function bmRerun(id) {
   S.bench.tab = "run";                      // フォームは実行タブ: そのまま見せる
   bmModeUI();
   bmPersist(); renderBench();
-  toast("設定を実行タブに読み込みました (<svg class=ic aria-hidden=true><use href=#i-play /></svg> ベンチ開始で実行)");
+  toast("設定を実行タブに読み込みました (ベンチ開始で実行)");
 }
 /* 履歴行の「結果」: 比較・表示タブへ飛び、その実行だけ選択して詳細を出す */
 function bmViewRun(id) {
@@ -307,14 +312,14 @@ function bmDecSum(st) {
 }
 function bmStatusBadge(r) {
   const map = {queued: ["info", "待機"], running: ["warn", "実行中"], completed: ["ok", "完了"],
-               failed: ["err", "失敗"], cancelled: ["", "中断"], lost: ["purple", "切断記録"]};
+               failed: ["err", "失敗"], cancelled: ["", "中断"], lost: ["purple", "中断 (launcher 再起動)"]};
   const [cls, label] = map[r.status] || ["", r.status];
   return `<span class="badge ${cls}"><span class="dot"></span>${label}</span>`;
 }
 function bmLenSummary(p) {
   const out = `out≤${p.output_len}t`;
   const min = Number(p.min_tokens || 0);
-  return out + (min > 0 ? ` · min≥${min}t` : "") + (p.ignore_eos ? " · EOS無視" : "");
+  return out + (min > 0 ? ` · min≥${min}t` : "") + (p.ignore_eos ? " · EOS 無視" : "");
 }
 function bmDecodeUI() {
   const el = $("#bm-decode"); if (!el) return;
@@ -352,7 +357,7 @@ async function bmProfileList() {
 function bmProfileRender() {
   const sel = $("#bm-bp"); if (!sel) return;
   const cur = S.bench.bpId || sel.value;
-  sel.innerHTML = `<option value="">（未選択）</option>` + (S.bench.profiles || [])
+  sel.innerHTML = `<option value="">(未選択)</option>` + (S.bench.profiles || [])
     .map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
   sel.value = (S.bench.profiles || []).some(p => p.id === cur) ? cur : "";
 }
@@ -580,7 +585,7 @@ function bmPhaseSvg(reqs, nowSec, pct) {
         const ds = Math.max(r.d - r.a, 0.05), rate = r.n / ds;
         segs.push(rect(r.a, r.d, "var(--ok)", `デコード ${f2(ds)}s ${r.n}tok (${f2(rate)} tok/s)`));
         segs.push(...bmStallRects(r, rect, r.d));
-        if (r.e != null && r.e - r.d > 0.01) segs.push(rect(r.d, r.e, "#94a3b8", `確定 (クローズ) ${f2(r.e - r.d)}s`));
+        if (r.e != null && r.e - r.d > 0.01) segs.push(rect(r.d, r.e, "#94a3b8", `終了処理 ${f2(r.e - r.d)}s`));
         tip += ` · デコード ${f2(ds)}s ${r.n}tok (${f2(rate)} tok/s)` + (r.st ? ` · 停止計 ${f2(r.st)}s` : "");
       } else {
         segs.push(rect(r.a, till, "var(--ok)", "デコード中…", ".8"));
@@ -606,10 +611,10 @@ function bmPhaseLegend(reqs) {
       `<span><i style="background:var(--purple)"></i>キュー待ち</span>` +
       `<span><i style="background:var(--warn)"></i>プレフィル</span>` +
       `<span><i style="background:var(--ok)"></i>デコード</span>` +
-      `<span><i style="background:#94a3b8"></i>確定</span>`
+      `<span><i style="background:#94a3b8"></i>終了処理</span>`
     : `<span class="bm-lgd"><span><i style="background:var(--warn)"></i>待ち</span>` +
       `<span><i style="background:var(--ok)"></i>デコード</span>` +
-      `<span><i style="background:#94a3b8"></i>確定</span>`;
+      `<span><i style="background:#94a3b8"></i>終了処理</span>`;
   if (anyStall) legend += `<span><i style="background:var(--err)"></i>停止</span>`;
   return legend + `</span>`;
 }
@@ -641,7 +646,7 @@ async function bmCopyText(id) {
   const el = document.getElementById(id);
   if (!el) return;
   try { await navigator.clipboard.writeText(el.textContent); toast("デコード出力をコピーしました"); }
-  catch { toast("コピー権限がありません。手動選択でお願いします"); }
+  catch { toast("クリップボードにコピーできませんでした。手動で選択してコピーしてください"); }
 }
 function bmTextBlock(title, reqs, key, params) {
   const rows = (reqs || []).map((r, i) => ({r, i})).filter(o => o.r && o.r.tx != null);
@@ -805,10 +810,10 @@ function bmCmpPanel(runs) {
     return `<tr><td>${c}${unit}</td>` + vals.map((v, i) =>
       `<td${v != null && v === best ? ' style="font-weight:700"' : ""}>${v == null ? "-" : M.fmt(v)}${i ? bmDeltaCell(v, bv, M.up) : ""}</td>`).join("") + `</tr>`;
   }).join("");
-  const tbl = `<div class="bm-wrap" data-scrollkey="cmp:tbl"><table class="bm"><tr><th>${unit === "p" ? "並列度" : "本数"}</th>` +
+  const tbl = `<div class="bm-wrap" data-scrollkey="cmp:tbl"><table class="bm"><tr><th>${unit === "p" ? "並列数" : "本数"}</th>` +
     sel.map((r, i) => `<th style="text-align:center;color:${col(i)}">${esc(bmRunShort(r))}</th>`).join("") +
     `</tr>${rows}</table></div>` +
-    `<div class="muted" style="font-size:11px;margin-top:4px">Δ = 基準 (${esc(bmRunShort(base))}) 比。太字 = その並列度で最良</div>`;
+    `<div class="muted" style="font-size:11px;margin-top:4px">Δ = 基準 (${esc(bmRunShort(base))}) 比。太字 = その並列数で最良</div>`;
   // 並列度特性カーブも decode Σ 主指標 (その実行に decode が無い = 非 stream なら出力で代替)
   const sweep = sel.map((r, i) => ({color: col(i), label: bmRunShort(r),
     pts: (r.stages || []).map(s => { const v = bmDecSum(s); return v != null ? [s.concurrency, +v] : null; })
@@ -819,7 +824,7 @@ function bmCmpPanel(runs) {
   const noSeries = sel.length - ts.length;
   const cSel = `<div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center">
       <b style="font-size:13px">時間経過</b>
-      <label style="font-size:12px">並列度 <select onchange="bmCmpConc(this.value)" style="width:90px">${concs.map(c => `<option value="${c}"${c === conc ? " selected" : ""}>${c}p</option>`).join("")}</select></label>
+      <label style="font-size:12px">並列数 <select onchange="bmCmpConc(this.value)" style="width:90px">${concs.map(c => `<option value="${c}"${c === conc ? " selected" : ""}>${c}p</option>`).join("")}</select></label>
       <span class="muted" style="font-size:11px">毎秒生成されたトークン/s (全並列合算・実測) · 各段の開始時刻に重ね描き · 記録更新前の古い実行も全並列合算で表示</span></div>`;
   // フェーズ比較: 待ち (送信→最初のトークン) / デコード / 確定の平均秒を同じ段で実行ごとに
   // 積み上げて比較 (スイムレーンは 1 実行ずつの表示で「待ちがどちらの実行で長いか」が
@@ -872,9 +877,9 @@ function bmCmpToggle(id) {
   bmTabBar(); renderBenchCompare(true);
 }
 function bmCmpClear() { S.bench.cmp = []; bmTabBar(); renderBenchCompare(true); }
-function bmCmpMetric(v) { S.bench.cmpMetric = v; renderBench(); }
-function bmCmpConc(v) { S.bench.cmpConc = +v; renderBench(); }
-function bmMoreCols() { S.bench.moreCols = !S.bench.moreCols; renderBench(); }
+function bmCmpMetric(v) { S.bench.cmpMetric = v; userRender(() => { renderBench(); renderBenchCompare(true); }); }
+function bmCmpConc(v) { S.bench.cmpConc = +v; userRender(() => { renderBench(); renderBenchCompare(true); }); }
+function bmMoreCols() { S.bench.moreCols = !S.bench.moreCols; userRender(() => { renderBench(); renderBenchCompare(true); }); }
 /* key = 再描画後に横スクロール位置と details の開閉を復元するための安定キー
    (実行中は "a:<run id>"、履歴は "k:<run id>"。data-logkey とは別接頭辞にする)。
    .bm-wrap は overflow-x:auto の横スクロール欄なので、key を忘れると 2.5 秒ポーリング
@@ -889,10 +894,10 @@ function bmStageTable(stages, key) {
   // decode tok/s は利用者に直結する体感速度なので既定表示のまま (比較指標にも収録)
   const X = !!S.bench.moreCols;
   return `<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
-      <button class="ghost" style="min-height:28px;font-size:12px" onclick="bmMoreCols()">${X ? "▾ 補助列を下げる" : "▸ 補助列 (req/s・合計 tok/s・遅延 p50)"}</button>
+      <button class="ghost" style="min-height:28px;font-size:12px" onclick="bmMoreCols()">${X ? "▾ 補助列を隠す" : "▸ 補助列 (req/s・合計 tok/s・遅延 p50)"}</button>
       <span class="muted" style="font-size:11px">先頭列は固定 / 表は左右にスクロールできます</span></div>
     <div class="bm-wrap" data-scrollkey="${esc(key)}"><table class="bm" data-x="${X ? 1 : 0}"><tr>` +
-    `<th>${stages.some(s => s && s.mode === "stagger") ? "本数" : "並列度"}</th><th>OK</th><th class="bm-x">req/s</th><th title="全並列ストリームのデコード速度の合算 (デコード区間の合計トークン ÷ 最初→最後のトークン到着区間。stream ON のみ)。主指標。1 本あたりの平均はツールチップと p50/p90 列">decode tok/s Σ</th><th>出力 tok/s</th><th class="bm-x">合計 tok/s</th>` +
+    `<th>${stages.some(s => s && s.mode === "stagger") ? "本数" : "並列数"}</th><th>OK</th><th class="bm-x">req/s</th><th title="全並列ストリームのデコード速度の合算 (デコード区間の合計トークン ÷ 最初→最後のトークン到着区間。stream ON のみ)。主指標。1 本あたりの平均はツールチップと p50/p90 列">decode tok/s Σ</th><th>出力 tok/s</th><th class="bm-x">合計 tok/s</th>` +
     `<th>TTFT avg</th><th>TTFT p99</th><th class="bm-x">遅延 p50</th><th>遅延 p99</th>` +
     `<th title="生成開始後、チャンクが最も長く途切れた秒数 (ステージ中の全リクエストのワースト)">最大停止</th>` +
     `<th title="${th}s 以上の停止が発生した延べ回数 (全リクエスト合計)">停止数</th></tr>` +
@@ -922,21 +927,23 @@ function renderBench() {
   renderBenchMode();
   const ps = S.state?.profiles || [];
   const sel = $("#bm-profile");
-  const cur = sel.value;
   // setOptions = 顔ぶれが変わらなければ触らない / ドロップダウンを開いている間は組み直さない
-  setOptions(sel, ps.length
+  const pick = sel.value || S.bench._restore || undefined;
+  if (setOptions(sel, ps.length
     ? ps.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(backendById(p.backend)?.name || p.backend)}</option>`).join("")
-    : `<option value="">プロファイルがありません (作成してください)</option>`, "bm-profile", renderBench);
-  const p = ps.find(x => x.id === cur) || null;
+    : `<option value="">プロファイルがありません (作成してください)</option>`, "bm-profile", renderBench, pick)) {
+    if (ps.length && sel.value) S.bench._restore = "";
+  }
+  const p = ps.find(x => x.id === sel.value) || null;
   const sess = p ? liveOf(p.id) : null;
   const st = $("#bm-prof-state");
   st.className = "badge " + (sess ? (sess.ready ? "ok" : "warn") : "");
   const sth = `<span class="dot"></span>` + (sess ? (sess.ready ? `稼働中 :${sess.port || "-"}` : "起動中…") : "未起動");
   if (st.innerHTML !== sth) st.innerHTML = sth;
   $("#bm-prof-note").textContent = !p ? "先にプロファイルを作成してください。"
-    : sess ? "起動中サーバーをそのまま使用します (再起動はしません)。"
+    : sess ? "起動済みのサーバーをそのまま使用します (再起動はしません)。"
     : ($("#bm-autostart").checked ? "未起動 → ベンチ開始時に自動起動して API 応答を待ちます。"
-                                  : "未起動 → 「自動起動」を ON にするか、起動タブでスタートしてください。");
+                                  : "未起動 → 「未起動ならサーバーを自動起動」を ON にするか、「起動」タブで起動してください。");
   $("#bm-start").disabled = S.bench.busy || !!S.bench.active || !p;
   $("#bm-note").textContent = S.bench.busy ? "開始中…"
     : (S.bench.active ? "ベンチマーク実行中です (同時に 1 件)" : "");
@@ -980,9 +987,9 @@ function renderBenchActive(run) {
   // ホールド中もライブ数値 (経過 / メーター / 段チップ / 状態) だけは in-place で進める
   if (el.childElementCount && (uiScrolling() || uiBusyIn(el))) patchFields(el, bmActiveCard(run));
   // スクロール中は組み直しを後回し (結果表の横スクロールバーを掴んだままにできる)
-  if (uiScrolling() && el.childElementCount) { deferRender("bm-act", () => renderBenchActive(run)); return; }
+  if (uiScrolling() && el.childElementCount) { deferRender("bm-act", () => renderBenchActive(S.bench.runs.find(r => r.id === S.bench.active) || null)); return; }
   // テキスト選択して読んでいる間 / アニメーション中も後回し (操作中のオブジェクトを巻き込まない)
-  if (uiBusyIn(el) && el.childElementCount) { deferRender("bm-act", () => renderBenchActive(run)); return; }
+  if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("bm-act", () => renderBenchActive(S.bench.runs.find(r => r.id === S.bench.active) || null)); return; }
   const html = bmActiveCard(run);
   // ライブ更新は実行中だけ。完了済みカードは内容が変わらない限り組み直さない
   if (html === S.bench._ba && el.childElementCount) return;
@@ -1018,8 +1025,8 @@ function bmActiveCard(run) {
       return `<span class="badge warn"><span class="dot"></span>${c}${ulab} 実行中</span>`;
     return `<span class="badge">${c}${ulab} 待機</span>`;
   }).join(" ");
-  const phase = {queued: "待機中…", launching: "サーバー起動中… (数分かかります)", waiting: "サーバーの API 応答を待っています…",
-                 warmup: "ウォームアップ中 (統計外)", measure: "計測中", done: "完了"}[pr.phase] || pr.phase || "";
+  const phase = {queued: "待機中…", launching: "サーバー起動中… (数分かかることがあります)", waiting: "サーバーの API 応答を待っています…",
+                 warmup: "ウォームアップ中 (集計対象外)", measure: "計測中", done: "完了"}[pr.phase] || pr.phase || "";
   const doneNote = pr.phase === "measure"
     ? `リクエスト ${pr.done || 0}/${pr.total} (OK ${pr.ok || 0}${pr.fail ? ` / NG ${pr.fail}` : ""})` : "";
   // tpsNote は HTML 断片。下位で esc しない (esc すると <svg> がそのまま文字列になる)
@@ -1028,12 +1035,12 @@ function bmActiveCard(run) {
     : dec != null ? ` · <svg class=ic aria-hidden=true><use href=#i-bolt /></svg> decode Σ <b>${bmTps(dec)}</b> tok/s (完了分・1 本あたり平均)`
     : tps != null ? ` · <svg class=ic aria-hidden=true><use href=#i-bolt /></svg> ${bmTps(tps)} tok/s 出力 (decode Σ は最初のトークンから)` : "";
   const modelNote = run.model ? `model: ${run.model}` : bmParamsSummary(run.params || {});
-  return `<div class="card" style="border-color:#c6dafc">
+  return `<div class="card notice info">
     <div class="row">
       <span data-f="badge">${bmStatusBadge(run)}</span>
       <b class="grow ellip" style="font-size:15px">${esc(run.profile_name)}</b>
       <span class="chip ${esc(run.backend)}">${esc(run.backend_name)}</span>
-      <button class="danger" style="min-height:34px;font-size:12.5px" onclick="bmCancel('${run.id}')"><svg class=ic aria-hidden=true><use href=#i-stop /></svg> 中断</button>
+      <button class="danger" style="min-height:34px;font-size:12.5px" onclick="bmCancel('${run.id}')" ${S.busy["bm-cancel:"+run.id]?"disabled":""}>${S.busy["bm-cancel:"+run.id]?'<span class="spin"></span> 中断中…':'<svg class=ic aria-hidden=true><use href=#i-stop /></svg> 中断'}</button>
     </div>
     <div class="muted mono ellip" style="margin-top:4px;font-size:11px">${esc(modelNote)}</div>
     <div class="row" data-f="chips" style="gap:6px;margin-top:8px;flex-wrap:wrap">${chips}</div>
@@ -1059,11 +1066,11 @@ function renderBenchHistory() {
   }
   // スクロール中は組み直しを後回し (摘まみを離してしまう)。枠が空のときは必ず描く
   if (uiScrolling() && el.childElementCount) { deferRender("bm-hist", renderBenchHistory); return; }
-  if (uiBusyIn(el) && el.childElementCount) { deferRender("bm-hist", renderBenchHistory); return; }
+  if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("bm-hist", renderBenchHistory); return; }
   const head = `<div class="row" style="margin-top:14px;align-items:center;flex-wrap:wrap">
       <h2 class="view-title" style="margin:0">履歴 (${runs.length})</h2>
       <span class="muted" style="font-size:11.5px">一覧と管理。結果の表示・比較は「結果・比較」タブへ</span><span class="grow"></span>
-      <button class="ghost danger" title="完了済みの履歴をまとめて消します (実行中は残りません)" onclick="bmClearAll()"><svg class=ic aria-hidden=true><use href=#i-trash /></svg> 履歴をクリア</button>
+      <button class="ghost danger" title="完了済みの履歴をまとめて削除します (実行中のものは残ります)" onclick="bmClearAll()"><svg class=ic aria-hidden=true><use href=#i-trash /></svg> 履歴をクリア</button>
     </div>`;
   const rowsHtml = runs.map(r => {
       const pk = bmPeakOf(r);
@@ -1079,7 +1086,7 @@ function renderBenchHistory() {
         ${r.error ? ` · <span style="color:var(--err)">${esc(String(r.error).slice(0, 90))}</span>` : ""}</div>
       <div class="row" style="margin-top:8px">
         <button onclick="bmViewRun('${r.id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> 結果を見る</button>
-        <button onclick="bmRerun('${r.id}')"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg> 設定再実行</button>
+        <button onclick="bmRerun('${r.id}')"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg> 同じ設定で再実行</button>
         <button class="ghost" onclick="bmExport('${r.id}')"><svg class=ic aria-hidden=true><use href=#i-download /></svg> JSON</button>
         <span class="grow"></span>
         <button class="ghost danger" onclick="bmDelete('${r.id}')">削除</button>
@@ -1093,8 +1100,9 @@ function renderBenchHistory() {
   S.bench._bh = html;
   // 見出しと行を分離: 「N 分前」等が変わった行だけ組み直す (patchRows)
   if (!el.querySelector("[data-rows]")) el.innerHTML = `<div data-head></div><div data-rows></div>`;
-  setHtml(el.querySelector("[data-head]"), head, "bm-hist-head", renderBenchHistory);
-  patchRows(el.querySelector("[data-rows]"), rowsHtml, "bm-hist", renderBenchHistory);
+  const redoHist = () => { S.bench._bh = ""; renderBenchHistory(); };
+  setHtml(el.querySelector("[data-head]"), head, "bm-hist-head", redoHist);
+  patchRows(el.querySelector("[data-rows]"), rowsHtml, "bm-hist", redoHist);
 }
 /* 結果・比較タブ: 実行を選んで表示 — 1 件 = 結果の詳細 (経時チャート・段表・フェーズ
    スイムレーン)、2 件以上 = 経時カーブ / 並列度カーブ / 指標表で比較。
@@ -1110,11 +1118,11 @@ function renderBenchCompare(force) {
   }
   if (uiScrolling() && el.childElementCount) { deferRender("bm-cmp", renderBenchCompare); return; }
   // force = ユーザーのチェック操作由来: フォーカス中でも即時に組み直す
-  if (!force && uiBusyIn(el) && el.childElementCount) { deferRender("bm-cmp", renderBenchCompare); return; }
+  if (!force && !_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("bm-cmp", renderBenchCompare); return; }
   const picks = runs.map(r => {
     const on = (d.cmp || []).includes(r.id);
     const pk = bmPeakOf(r);
-    return `<label class="row bm-pick" style="gap:10px;align-items:center;flex-wrap:wrap;padding:6px 8px;border-radius:8px;cursor:pointer${on ? ";background:#e8f0fe" : ""}">
+    return `<label class="row bm-pick${on ? " on" : ""}" style="gap:10px;align-items:center;flex-wrap:wrap;padding:6px 8px;border-radius:8px;cursor:pointer">
       <span class="bm-ck"><input type="checkbox"${on ? " checked" : ""} onchange="bmCmpToggle('${r.id}')"></span>
       ${bmStatusBadge(r)}
       <b style="font-size:13px;white-space:nowrap">${esc(bmRunShort(r))}</b>
@@ -1135,9 +1143,9 @@ function renderBenchCompare(force) {
       ${(r.stages || []).map(st => bmTextBlock(`デコード出力 (${st.concurrency}${st.mode === "stagger" ? " 本" : "p"})`, st.reqs, `c:${r.id}:s${st.concurrency}`, r.params)).join("")}
       ${(r.stages || []).length && !(r.stages || []).some(st => (st.reqs || []).some(q => q && q.tx != null))
         ? `<div class="muted" style="font-size:11px;margin-top:8px">※ この履歴にはデコード出力の記録がありません (記録機能の追加前の実行です)。新しいベンチマークから生成テキストと finish_reason が記録されます。</div>` : ""}
-      <div class="muted mono" style="margin-top:6px;font-size:11px;overflow-wrap:anywhere">model: ${esc(r.model || "-")} · session: ${esc(r.session_id || "-")}${r.auto_started ? " (自動起動)" : ""}${r.stopped_after ? " · 停止済み" : ""}${r.port ? ` · :${r.port}` : ""}</div>
-      ${r.stop_error ? `<div class="muted" style="margin-top:4px;font-size:11px;color:var(--err)">サーバーの自動停止に失敗: ${esc(r.stop_error)}</div>` : ""}
-      ${r.server_left_running ? `<div class="muted" style="margin-top:4px;font-size:11px;color:var(--warn)">※ launcher 再起動時に自動起動したサーバーが残っています。サーバータブで停止してください</div>` : ""}
+      <div class="muted mono" style="margin-top:6px;font-size:11px;overflow-wrap:anywhere">モデル: ${esc(r.model || "-")} · セッション: ${esc(r.session_id || "-")}${r.auto_started ? " (自動起動)" : ""}${r.stopped_after ? " · 停止済み" : ""}${r.port ? ` · :${r.port}` : ""}</div>
+      ${r.stop_error ? `<div class="muted" style="margin-top:4px;font-size:11px;color:var(--err)">サーバーの自動停止に失敗しました: ${esc(r.stop_error)}</div>` : ""}
+      ${r.server_left_running ? `<div class="muted" style="margin-top:4px;font-size:11px;color:var(--warn)">※ launcher 再起動時に自動起動したサーバーが残っています。「稼働中」タブで停止してください</div>` : ""}
     </div>`).join("");
   const html = `<div class="card" style="margin-top:14px">
       <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
