@@ -45,6 +45,10 @@ def test_table_matches_clap_args_in_submodule():
     assert table["--spec"]["type"] == "int"
     assert table["--decode-prefill-tokens"]["type"] == "int"
     assert table["--decode-prefill-interval"]["type"] == "int"
+    assert table["--ram-reserve-mib"]["type"] == "int"
+    assert table["--ram-reserve-mib"]["default"] == 4096
+    assert table["--record-expert-profile"]["type"] == "str"
+    assert table["--dspark"]["type"] == "str"
 
 
 # ------------------------------------------------------------------ バックエンド定義
@@ -65,6 +69,16 @@ def test_llm_server_meta_and_model_list():
     assert "unsloth/Qwen4-35B-A3B-GGUF" in repos
     assert "jesdga/Hy4-flash-Basalt" in repos
     assert repos["jesdga/Hy4-flash-Basalt"]["include"] == ["Hy4-flash-NVFP4.basalt"]
+    # DeepSeek-V4.1-Flash-1214 4-author matrix (jesdga / unsloth / Xylolabs / AtomicChat)
+    assert "jesdga/DeepSeek-V4.1-Flash-1214-Basalt" in repos
+    assert "unsloth/DeepSeek-V4.1-Flash-1214-GGUF" in repos
+    assert "Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt" in repos
+    assert "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF" in repos
+    assert "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF" in repos
+    # Every .basalt entry carries an explicit include list so huge native packs aren't accidentally fetched
+    for m in supported:
+        if m["repo_id"].endswith("-Basalt"):
+            assert m.get("include"), f"{m['repo_id']} missing explicit include filter"
 
 
 def test_required_and_default_off_fields():
@@ -73,6 +87,7 @@ def test_required_and_default_off_fields():
     off = {f["key"] for f in b["fields"] if f.get("default_on") is False}
     for key in ("tokenizer", "device", "kv_blocks", "context_len", "max_seqs",
                 "decode_prefill_tokens", "decode_prefill_interval",
+                "ram_reserve_mib", "record_expert_profile", "dspark",
                 "expert_profile", "route_tail_skip", "route_prior", "spec"):
         assert key in off
     # --backend は既定 ON (cuda / cpu を明示)
@@ -168,14 +183,19 @@ def test_install_spec_cargo_plan_with_and_without_cuda(tmp_path, monkeypatch):
     monkeypatch.setattr(InstallManager, "_run_install", fake_run)
     monkeypatch.setattr(installer, "find_cargo", lambda: str(fake_cargo))
 
-    # 1) CUDA 有り -> --features cuda 付き
+    # 1) CUDA 有り -> --features cuda 付き (+ 検出 GPU の LK_CUDA_ARCHES 伝播)
     monkeypatch.setattr(installer, "find_nvcc", lambda: str(fake_nvcc))
+    monkeypatch.setattr(installer, "detect_cuda_arches", lambda: "compute_86,code=sm_86")
+    monkeypatch.delenv("LK_CUDA_ARCHES", raising=False)
     mgr = InstallManager(tmp_path, JsonStore(tmp_path / "installs.json", []))
     job = asyncio.run(mgr.start_install("llm-server"))
     assert job["tool"] == "cargo"
     assert job["steps"] == ["precheck", "cargo-build", "verify"]
     build_step = next(s for s in captured[-1] if s["name"] == "cargo-build")
     assert "--features" in build_step["argv"] and "cuda" in build_step["argv"]
+    assert build_step["extra_env"]["LK_CUDA_ARCHES"] == "compute_86,code=sm_86"
+    assert installer._format_cuda_arch("8.6") == "compute_86,code=sm_86"
+    assert installer._format_cuda_arch("12.0") == "compute_120,code=sm_120a"
 
     # 2) CUDA 無し -> CPU のみ
     monkeypatch.setattr(installer, "find_nvcc", lambda: "")

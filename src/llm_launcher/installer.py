@@ -297,6 +297,47 @@ def find_nvcc() -> str:
     return ""
 
 
+def _format_cuda_arch(cap: str) -> str:
+    """Compute Capability 文字列 ('8.6', '12.0' 等) を nvcc gencode 指定へ変換する。"""
+    s = (cap or "").strip()
+    if "." not in s:
+        return ""
+    maj_s, min_s = s.split(".", 1)
+    if not (maj_s.isdigit() and min_s.isdigit()):
+        return ""
+    maj, mn = int(maj_s), int(min_s)
+    if maj < 7:
+        return ""
+    # Hopper (9.0) / Blackwell (10.0, 12.0) は TMA / FP4 命令のため `a` サフィックスを付与
+    suffix = "a" if (maj, mn) in ((9, 0), (10, 0), (12, 0)) else ""
+    code = f"{maj}{mn}{suffix}"
+    return f"compute_{maj}{mn},code=sm_{code}"
+
+
+def detect_cuda_arches() -> str:
+    """ローカル NVIDIA GPU の Compute Capability を nvidia-smi で検出し、
+    llm-server の `LK_CUDA_ARCHES` 形式 (セミコロン区切り) で返す。
+    検出できない環境では空文字を返し、build.rs の既定フォールバックへ委ねる。"""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return ""
+    try:
+        res = subprocess.run(
+            [smi, "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except OSError:
+        return ""
+    if res.returncode != 0:
+        return ""
+    arches: list[str] = []
+    for line in (res.stdout or "").splitlines():
+        arch = _format_cuda_arch(line)
+        if arch and arch not in arches:
+            arches.append(arch)
+    return ";".join(arches)
+
+
 _CARGO_FALLBACK_DIRS = ("~/.cargo/bin", "/usr/local/bin", "/usr/bin")
 
 
@@ -798,11 +839,23 @@ class InstallManager:
             bin_path = str(module_dir / engine_bin)
             verify_argv = [bin_path, "--help"]
             build_argv = [cargo_path, "build", "--release", "-p", "server"]
+            extra_bins = [str(Path(cargo_path).parent)]
+            extra_env: dict[str, str] = {}
             if nvcc:
                 build_argv += ["--features", "cuda"]
+                extra_bins.append(str(Path(nvcc).parent))
+                if not (os.environ.get("LK_CUDA_ARCHES") or "").strip():
+                    arches = detect_cuda_arches()
+                    if arches:
+                        extra_env["LK_CUDA_ARCHES"] = arches
             steps.append({"name": "precheck", "argv": verify_argv, "cwd": str(module_dir)})
-            steps.append({"name": "cargo-build", "argv": build_argv, "cwd": str(module_dir),
-                          "extra_bins": [str(Path(cargo_path).parent)]})
+            build_step: dict[str, Any] = {
+                "name": "cargo-build", "argv": build_argv, "cwd": str(module_dir),
+                "extra_bins": extra_bins,
+            }
+            if extra_env:
+                build_step["extra_env"] = extra_env
+            steps.append(build_step)
             steps.append({"name": "verify", "argv": verify_argv, "cwd": str(module_dir)})
             cuda_path = nvcc
         else:
@@ -1395,6 +1448,8 @@ class InstallManager:
                "allow_patterns": job["allow_patterns"], "local_dir": job["local_dir"],
                "max_kbps": int(job.get("max_kbps") or 0)}
         env = install_env(extra_bins=step.get("extra_bins"))
+        if step.get("extra_env"):
+            env.update({str(k): str(v) for k, v in step["extra_env"].items()})
         if cfg["max_kbps"] > 0:
             env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
             env["HF_HUB_DISABLE_XET"] = "1"
@@ -1671,6 +1726,8 @@ class InstallManager:
         self._append_log(job, f"===== {step['name']} {time.strftime('%F %T')} =====")
         self._append_log(job, shlex.join(step["argv"]))
         env = install_env(extra_bins=step.get("extra_bins"))
+        if step.get("extra_env"):
+            env.update({str(k): str(v) for k, v in step["extra_env"].items()})
         try:
             proc = await asyncio.create_subprocess_exec(
                 *step["argv"], cwd=step["cwd"], env=env,

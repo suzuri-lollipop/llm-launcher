@@ -859,6 +859,9 @@ def build_llm_server() -> dict[str, Any]:
         F("--chat-template", "チャットテンプレート (Jinja・任意)",
           placeholder="空 = モデル既定"),
         F("--device", "CUDA デバイス番号", section="parallel", placeholder="0"),
+        F("--kv", "KV キャッシュ精度", section="sched", choices=["auto", "f16", "int8", "f32"],
+          placeholder="auto",
+          help="KV キャッシュの格納精度: auto (MLA/DeepSeek41 は f16・標準は f32) / int8 (262k 向け grouped-64 対称 INT8) / f16 / f32"),
         F("--context-len", "最大コンテキスト長", section="sched", placeholder="空 = モデル既定"),
         F("--max-seqs", "最大同時リクエスト数", section="sched", placeholder="空 = 既定 (32)"),
         F("--kv-blocks", "KV ブロック数", section="sched",
@@ -885,6 +888,11 @@ def build_llm_server() -> dict[str, Any]:
         F("--expert-slots", "GPU 常駐エキスパートスロット数", section="cache",
           placeholder="空 = 空き VRAM から自動決定"),
         F("--vram-reserve-mib", "VRAM 予約空き容量 (MiB)", section="cache", placeholder="1536"),
+        F("--ram-reserve-mib", "RAM 予約空き容量 (MiB)", section="cache", placeholder="4096",
+          help="排他的 RAM 配置および 3 層 SSD キャッシュ用に残すホスト RAM 予約量 (64GB 環境は 6144 推奨)"),
+        F("--record-expert-profile", "ルーティング記録先 (.prof)", section="cache",
+          placeholder="例: data/profiles/deepseek41-1214.prof",
+          help="稼働中の MoE エキスパートヒット回数を Basalt 互換 .prof へ定期保存"),
         F("--cpu-experts", "非駐留エキスパートを CPU 計算", section="cache",
           help="CUDA: GPU 非駐留エキスパートを NUMA-striped RAM から CPU 計算 (.basalt + --host-experts 時は自動有効)"),
         F("--no-cpu-experts", "CPU エキスパート計算を無効化", section="cache",
@@ -898,8 +906,13 @@ def build_llm_server() -> dict[str, Any]:
         F("--no-warm-engram", "Engram バックグラウンド温めを無効化", section="cache"),
         F("--backend", "計算バックエンド", section="exec", choices=["cuda", "cpu"], default="cuda",
           help="cuda = NVIDIA GPU (CUDA ビルド) / cpu = CPU (AVX2 / 純 Rust FP32 参照)"),
-        F("--spec", "投機的デコード最大ドラフト数 (DFly2)", section="exec",
-          placeholder="空 = 自動 (.basalt は既定 5) / 0 = 無効"),
+        F("--spec", "投機的デコード最大ドラフト数 (DFly2 / MTP / DSpark)", section="exec",
+          placeholder="空 = 自動 (.basalt は既定 5 / Qwen4 MTP は 4) / 0 = 無効"),
+        F("--no-suffix-draft", "n-gram SuffixDrafter を無効化", section="exec",
+          help="n-gram 接尾辞ルックアップ / ハイブリッド投機拡張を無効化"),
+        F("--dspark", "外部 DSpark ドラフタ (.gguf・任意)", section="exec",
+          placeholder="DeepSeek-V4.1-Flash 用外部 DSpark GGUF パス",
+          help="DeepSeek-V4.1-Flash 用 3-stage DSpark 投機的デコードドラフタ (.gguf)"),
         F("--route-tail-skip", "損失的ルーティング: tail-skip 順位", section="exec",
           placeholder="0 = 無効 (Hy4 速度優先は 8 目安)",
           help="CUDA decode 窓限定: 非駐留エキスパートの順位が R 以下ならスキップ (速度向上・わずかに精度トレード)"),
@@ -963,11 +976,12 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
                "cors_origin", "image_url_host", "image_dir", "script",
                "max_context", "kv", "ple_io"},
     # llm-server: エンジン既定値に任せる任意項目は既定 OFF (--backend は既定 ON で cuda/cpu を明示)
-    "llm-server": {"tokenizer", "chat_template", "device", "kv_blocks", "block_size",
+    "llm-server": {"tokenizer", "chat_template", "device", "kv", "kv_blocks", "block_size",
                    "context_len", "max_seqs", "max_batched_tokens", "max_prefill_tokens",
                    "chunk_cap", "decode_prefill_tokens", "decode_prefill_interval",
-                   "threads", "expert_slots", "vram_reserve_mib",
-                   "expert_profile", "route_tail_skip", "route_prior", "spec"},
+                   "threads", "expert_slots", "vram_reserve_mib", "ram_reserve_mib",
+                   "expert_profile", "record_expert_profile", "dspark",
+                   "route_tail_skip", "route_prior", "spec"},
 }
 
 # 常に送信する (無効化できない) 項目
@@ -1199,8 +1213,8 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "repo": "https://github.com/suzuri-lollipop/llm-server",
         "module_path": "module/llm-server", "kind": "binary",
         "desc": "Rust Core + C/C++・CUDA・ASM Kernels の次世代 LLM 推論エンジン (OpenAI / Anthropic 互換 + SSE)。"
-                "GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等、分割シャード対応) と"
-                " Basalt .basalt v2 パック (Hy4-flash) を単一バイナリで継続的バッチング実行する。"
+                "GGUF v3 (Llama / Qwen2・3・4 / DeepSeek-V4.1-Flash / Mistral / MoE 等、分割シャード対応) と"
+                " Basalt .basalt v2 パック (Hy4-flash / DeepSeek-V4.1-Flash v5・v8 STQ) を単一バイナリで実行する。"
                 "初回はセットアップタブ (📦) または module/llm-server で "
                 "cargo build --release -p server --features cuda を実行する。",
         "default_command": "{llama_server}",
@@ -1221,6 +1235,23 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
             {"name": "Hy4-flash (NVFP4 pack)",
              "repo_id": "jesdga/Hy4-flash-Basalt",
              "include": ["Hy4-flash-NVFP4.basalt"]},
+            # DeepSeek-V4.1-Flash-1214 (4-author matrix: jesdga / unsloth / Xylolabs / AtomicChat)
+            # .basalt リポは 511GB ネイティブ pack の誤 DL を防ぐため実在ファイル名で include を明示する。
+            {"name": "DeepSeek-V4.1-Flash-1214 (jesdga UD-IQ1_M .basalt・公式安定 / 242 GiB)",
+             "repo_id": "jesdga/DeepSeek-V4.1-Flash-1214-Basalt",
+             "include": ["DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt"]},
+            {"name": "DeepSeek-V4.1-Flash-1214 (unsloth GGUF・定番)",
+             "repo_id": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"},
+            {"name": "DeepSeek-V4.1-Flash-1214 (Xylolabs STQ-2.7bpw .basalt・高精度 / 315 GiB)",
+             "repo_id": "Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt",
+             "include": ["DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt"]},
+            {"name": "DeepSeek-V4.1-Flash-1214 (Xylolabs STQ-1.75bpw .basalt・省メモリ高速 / 253 GiB)",
+             "repo_id": "Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt",
+             "include": ["DeepSeek-V4.1-Flash-1214-STQ-1.75bpw.basalt"]},
+            {"name": "DeepSeek-V4.1-Flash-1214 (AtomicChat GGUF・速度精度)",
+             "repo_id": "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF"},
+            {"name": "DeepSeek-V4.1-Flash-1214 (AtomicChat GSQ-RCO GGUF・超圧縮高精度)",
+             "repo_id": "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"},
         ],
     },
 }

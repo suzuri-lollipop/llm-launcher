@@ -2864,17 +2864,35 @@ function applyLlmServerDefaults(vals, on, mp) {
     vals.kv_blocks = String(Math.ceil(ctxN / bs));
     if (on) on.kv_blocks = true;
   }
-  if (mp && /\.basalt$/i.test(mp)) {
+  const isBasalt = !!(mp && /\.basalt$/i.test(mp));
+  const isDeepSeek41 = !!(mp && /deepseek[-_.]?v?4(?:\.1)?|deepseek41/i.test(mp));
+  if (isBasalt || isDeepSeek41) {
     if (!vals.host_experts) vals.host_experts = true;
     if (!String(vals.decode_prefill_tokens || "").trim()) {
       vals.decode_prefill_tokens = "16";
       if (on) on.decode_prefill_tokens = true;
     }
-    if (/hy4/i.test(mp) && !String(vals.expert_profile || "").trim()) {
+    if (isBasalt && /hy4/i.test(mp) && !String(vals.expert_profile || "").trim()) {
       const prof = (spec("llm-server") || {}).hy4_profile || "";
       if (prof) {
         vals.expert_profile = prof;
         if (on) on.expert_profile = true;
+      }
+    }
+    if (isDeepSeek41) {
+      const gpus = (W.hw && W.hw.gpus) || [];
+      const totalVramMib = gpus.reduce((s, g) => s + (Number(g.memory_total_mib || g.vram_mib || 0) || 0), 0);
+      const ramGb = Number((W.hw && (W.hw.ram_gb || W.hw.mem_total_gb)) || 0)
+        || (Number((W.hw && W.hw.ram_mib) || 0) / 1024);
+      // 64 GB RAM 帯 (Env C / Env D) では OOM 回避のため RAM 予約を 6 GiB に広げる
+      if (!String(vals.ram_reserve_mib || "").trim()) {
+        vals.ram_reserve_mib = (ramGb > 0 && ramGb <= 80) ? "6144" : "4096";
+        if (on) on.ram_reserve_mib = true;
+      }
+      // 24 GB 単 GPU (RTX 3090 等 = Env D) はドラフタの VRAM 占有を避け --spec 0 を推奨
+      if (totalVramMib > 0 && totalVramMib <= 28672 && !String(vals.spec || "").trim()) {
+        vals.spec = "0";
+        if (on) on.spec = true;
       }
     }
   }

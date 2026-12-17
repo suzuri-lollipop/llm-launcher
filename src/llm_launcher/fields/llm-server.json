@@ -32,7 +32,7 @@
  },
  "--decode-prefill-interval": {
   "aliases": [],
-  "help": "Steps between piggybacked prefill chunks while decode is active (1 = every step; >= 2 reserves intervening steps for decode + DFly2).",
+  "help": "Steps between piggybacked prefill chunks while decode is active (1 = every step; >= 2 reserves intervening steps for decode + drafter).",
   "type": "int"
  },
  "--decode-prefill-tokens": {
@@ -45,6 +45,11 @@
   "default": 0,
   "help": "CUDA device index.",
   "type": "int"
+ },
+ "--dspark": {
+  "aliases": [],
+  "help": "External DSpark speculative drafter GGUF file (DeepSeek-V4.1-Flash).",
+  "type": "str"
  },
  "--expert-profile": {
   "aliases": [],
@@ -70,6 +75,12 @@
   "aliases": [],
   "help": "CUDA: keep MoE experts and the PLE table in host memory (streamed)",
   "type": "bool"
+ },
+ "--kv": {
+  "aliases": [],
+  "default": "auto",
+  "help": "KV cache storage dtype: auto, f32, f16, or int8 (grouped-64 symmetric).",
+  "type": "str"
  },
  "--kv-blocks": {
   "aliases": [],
@@ -106,9 +117,19 @@
   "help": "CUDA: disable the NUMA CPU expert tier (stream misses over PCIe instead).",
   "type": "bool"
  },
+ "--no-decode-pcie-split": {
+  "aliases": [],
+  "help": "CUDA: disable decode-time CPU + dual-GPU PCIe hybrid miss splitting (run all decode/verify misses on CPU only).",
+  "type": "bool"
+ },
  "--no-stage-experts": {
   "aliases": [],
   "help": "Do not copy a pack's experts into RAM (read from mmap instead).",
+  "type": "bool"
+ },
+ "--no-suffix-draft": {
+  "aliases": [],
+  "help": "Disable n-gram SuffixDrafter lookup/hybrid speculative extension.",
   "type": "bool"
  },
  "--no-warm-engram": {
@@ -132,6 +153,17 @@
   "default": 8080,
   "type": "int"
  },
+ "--ram-reserve-mib": {
+  "aliases": [],
+  "default": 4096,
+  "help": "MiB of host RAM to leave free when sizing exclusive RAM expert staging and the 3-tier SSD-backed cold expert cache.",
+  "type": "int"
+ },
+ "--record-expert-profile": {
+  "aliases": [],
+  "help": "Record live MoE expert routing counts into a Basalt-compatible `.prof` file.",
+  "type": "str"
+ },
  "--route-prior": {
   "aliases": [],
   "default": 0.0,
@@ -146,7 +178,7 @@
  },
  "--spec": {
   "aliases": [],
-  "help": "Maximum DFly2 speculative draft tokens per round (default: 5 when the `.basalt` pack includes a DFly2 drafter; pass `--spec 0` to disable).",
+  "help": "Maximum DFly2 / in-file MTP speculative draft tokens per round (default: 5 for `.basalt` DFly2, 4 for Qwen4 MTP; pass `--spec 0` to disable).",
   "type": "int"
  },
  "--stage-engram": {
