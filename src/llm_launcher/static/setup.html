@@ -51,7 +51,7 @@
   <section class="step" id="s-welcome-profile">
     <div class="kicker">セットアップ — プロファイル</div>
     <h1>プロファイルを作って調整します <button type="button" class="info" aria-label="くわしい説明"
-      data-info="インストール / モデルダウンロードが済みの環境で、起動プロファイルの作成とこの PC 向けの調整だけを行います。新しいダウンロードは起きません。&#10;調整はキャリブレーションとも呼ばれ、任意です。&#10;稼働設定はコンテキスト長 / KV / GPU / 並列数、接続設定はホスト / ポート / APIキーです。"></button></h1>
+      data-info="インストール / モデルダウンロードが済みの環境で、起動プロファイルの作成とこの PC 向けの調整だけを行います。新しいダウンロードは行いません。&#10;調整はキャリブレーションとも呼ばれ、任意です。&#10;稼働設定はコンテキスト長 / KV / GPU / 並列数、接続設定はホスト / ポート / API キーです。"></button></h1>
     <p class="sub tight">起動プロファイルの作成と、この PC 向けの調整だけを行います。</p>
     <ol class="plan">
       <li><span class="n">1</span><span>バックエンドとダウンロード済みのモデルを選ぶ</span></li>
@@ -68,12 +68,12 @@
   <!-- 2. バックエンド選択 (Google のアカウント選択風ラジオ一覧) -->
   <section class="step" id="s-backend">
     <div class="kicker" id="be-kicker">ステップ 1 / 5 — インストール</div>
-    <h1>インストールするソフトを選択</h1>
+    <h1>インストールするバックエンドを選択</h1>
     <p class="sub">セットアップするバックエンドを選んでください。</p>
     <div class="opt-list" id="be-list"></div>
     <p class="hint" id="be-note"></p>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
       <button class="btn" id="be-next" data-go="s-review" disabled>次へ</button>
     </div>
@@ -97,7 +97,7 @@
     <p class="hint hidden" id="br-refresh-row">タグの一覧はリモートから取得しています。
       <button type="button" class="btn-text" id="br-refresh">一覧を更新</button></p>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
       <button class="btn" data-go="s-review">次へ</button>
     </div>
@@ -114,12 +114,12 @@
       <summary>詳細・高度なオプション</summary>
       <label class="opt"><input type="checkbox" id="rv-clean">
         <span class="txt"><span class="t1">クリーン再インストール <button type="button" class="info" aria-label="くわしい説明"
-          data-info="調子が悪いときだけ使ってください。通常の再実行は安全で、既存の状態を引き継ぎます。"></button></span>
+          data-info="動作に問題があるときだけ使ってください。通常の再実行は安全で、既存の状態を引き継ぎます。"></button></span>
         <span class="t2">既存の .venv を破棄して作り直します</span></span></label>
       <p class="hint mono" id="rv-preview"></p>
     </details>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
       <button class="btn" id="rv-start">インストール</button>
     </div>
@@ -167,7 +167,7 @@
          走らせる選択面板 (renderModel が切替。id は strata のまま共通利用) -->
     <div class="hidden" id="md-strata">
       <div class="field sel-fixed"><select id="md-family"></select>
-        <label for="md-family">モデルの家系</label></div>
+        <label for="md-family">モデルの系統</label></div>
       <div class="field sel-fixed"><select id="md-size"></select>
         <label for="md-size">サイズ <button type="button" class="info hidden" id="md-size-info" aria-label="くわしい説明"></button></label></div>
       <div class="field sel-fixed"><select id="md-ctx"></select>
@@ -175,9 +175,9 @@
           data-info="モデルが対応する長さから選びます。推奨より大きい値は VRAM/RAM 不足で起動に失敗することがあります。"></button></label></div>
       <!-- GPU の使い方 (複数枚共有) は ③ 稼働設定で聞く (FreeToken 基準の GPU 分割質問と同じ位置) -->
       <label class="opt" id="md-vision-opt"><input type="checkbox" id="md-vision" checked>
-        <span class="txt"><span class="t1">画像も読ませる <button type="button" class="info" id="md-vision-info" aria-label="くわしい説明"
-          data-info="ON のままならこの PC に合う読み方を自動で選びます。オフにすると画像リクエストは使えません。"></button></span>
-        <span class="t2" id="md-vision-t2">この PC に合う読み方を自動で選びます</span></span></label>
+        <span class="txt"><span class="t1">画像入力を有効にする <button type="button" class="info" id="md-vision-info" aria-label="くわしい説明"
+          data-info="ON のままならこの PC に合う画像の処理方式を自動で選びます。オフにすると画像リクエストは使えません。"></button></span>
+        <span class="t2" id="md-vision-t2">この PC に合う画像の処理方式を自動で選びます</span></span></label>
       <p class="hint" id="md-strata-hint"></p>
     </div>
     <div class="field sel-fixed hidden" id="md-strata-exist-field"><select id="md-strata-exist"></select>
@@ -199,16 +199,16 @@
       <option value="10240">10 MB/s</option>
       <option value="51200">50 MB/s</option>
     </select><label for="md-speed">ダウンロード速度の上限</label></div>
-    <details class="log" id="md-adv"><summary>その他: repo id を直接入力する</summary>
+    <details class="log" id="md-adv"><summary>その他: リポジトリ ID を直接入力する</summary>
       <div class="field"><input id="md-repo" type="text" placeholder=" " autocomplete="off" spellcheck="false">
-      <label for="md-repo">repo id</label></div>
+      <label for="md-repo">リポジトリ ID</label></div>
       <p class="hint">例: Qwen/Qwen3-30B-A3B-Instruct</p>
     </details>
     <div class="err-box hidden" id="md-err"></div>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
-      <button class="btn-text" id="md-later" data-go="s-config">あとでする</button>
+      <button class="btn-text" id="md-later" data-go="s-config">あとで設定する</button>
       <button class="btn" id="md-start" disabled>ダウンロード</button>
     </div>
   </section>
@@ -235,12 +235,12 @@
   <section class="step" id="s-cleanup">
     <div class="kicker">ステップ 2 / 5 — モデル</div>
     <h1>ダウンロード途中のファイルを<br>削除しますか？</h1>
-    <p class="sub" id="cl-sub">中断で受信途中のデータが保存先に残っています。次に同じモデルを取り直すなら削除しておくと、容量を無駄に使いません。</p>
+    <p class="sub" id="cl-sub">中断でダウンロード途中のデータが保存先に残っています。同じモデルを再ダウンロードする場合は、削除しておくとディスク容量を節約できます。</p>
     <div class="rows hidden" id="cl-box"></div>
     <p class="hint hidden" id="cl-none">削除対象は見つかりませんでした。そのままで問題ありません。</p>
     <div class="err-box hidden" id="cl-err"></div>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
       <button class="btn-text" id="cl-keep">残す</button>
       <button class="btn danger" id="cl-del">削除する</button>
@@ -250,7 +250,7 @@
   <!-- 5c. 稼働設定 (キャリブレーションの前に決める最小限の値) -->
   <section class="step" id="s-config">
     <div class="kicker" id="cf-kicker">ステップ 3 / 5 — 稼働設定</div>
-    <h1>最基本的な値を決めます <button type="button" class="info" id="cf-info" aria-label="くわしい説明"
+    <h1>基本の設定を決めます <button type="button" class="info" id="cf-info" aria-label="くわしい説明"
       data-info="これらの値はキャリブレーションの計測とサーバー起動に使われます。後からダッシュボードでも変更できます。"></button></h1>
     <p class="sub" id="cf-sub">これらの値はキャリブレーションの計測とサーバー起動に使われます。</p>
     <div class="field"><input id="cf-name" type="text" placeholder=" " autocomplete="off" spellcheck="false">
@@ -258,7 +258,7 @@
     <div id="cf-groups"></div>
     <div class="err-box hidden" id="cf-err"></div>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
       <button class="btn" id="cf-go">保存して次へ</button>
     </div>
@@ -270,17 +270,17 @@
     <p class="sub" id="nt-sub">サーバーの待ち受け先と API キーです。</p>
     <div class="field"><input id="nt-host" type="text" placeholder=" " autocomplete="off" spellcheck="false">
       <label for="nt-host">ホスト</label></div>
-    <p class="hint">0.0.0.0 = LANからも / 127.0.0.1 = このPCのみ</p>
+    <p class="hint">0.0.0.0 = LAN 内の他の端末からも接続できます / 127.0.0.1 = この PC からのみ</p>
     <div class="field"><input id="nt-port" type="number" min="1" max="65535" placeholder=" ">
       <label for="nt-port">ポート番号</label></div>
     <div class="field"><input id="nt-key" type="text" placeholder=" " autocomplete="off" spellcheck="false">
-      <label for="nt-key">APIキー</label></div>
+      <label for="nt-key">API キー</label></div>
     <p class="hint">空欄のままなら認証なしで起動します</p>
     <div class="err-box hidden" id="nt-err"></div>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
-      <button class="btn-text" id="nt-skip">今はスキップ</button>
+      <button class="btn-text" id="nt-skip">あとで設定する</button>
       <button class="btn" id="nt-go">保存して次へ</button>
     </div>
   </section>
@@ -288,12 +288,12 @@
   <!-- 6. 調整 (キャリブレーション) -->
   <section class="step" id="s-cal">
     <div class="kicker" id="ca-kicker">ステップ 5 / 5 — 調整</div>
-    <h1>この PC に合わせますか? <button type="button" class="info" id="ca-info" aria-label="くわしい説明"
-      data-info="調整はキャリブレーションとも呼ばれ、この PC 向けの性能調整です。実行中は GPU を独占します。&#10;スキップしてもダッシュボードの「キャリブレーション」からいつでも実行できます。"></button></h1>
-    <p class="sub" id="ca-sub">この PC 向けの性能調整です。実行中は GPU を独占します。</p>
+    <h1>この PC に合わせますか？ <button type="button" class="info" id="ca-info" aria-label="くわしい説明"
+      data-info="調整はキャリブレーションとも呼ばれ、この PC 向けの性能調整です。実行中は GPU を占有します。&#10;スキップしてもダッシュボードの「キャリブレーション」からいつでも実行できます。"></button></h1>
+    <p class="sub" id="ca-sub">この PC 向けの性能調整です。実行中は GPU を占有します。</p>
     <div class="opt-list" id="ca-list">
       <label class="opt sel"><input type="radio" name="ca" value="skip" checked>
-        <span class="txt"><span class="t1">あとで実行する</span>
+        <span class="txt"><span class="t1">あとで設定する</span>
         <span class="t2">ダッシュボードの「キャリブレーション」からいつでも実行できます</span></span></label>
       <label class="opt"><input type="radio" name="ca" value="run">
         <span class="txt"><span class="t1">今すぐ実行する</span>
@@ -303,13 +303,13 @@
          タブと同じ問い。「今すぐ実行する」を選んだときだけ出す -->
     <div class="cf-group hidden" id="ca-mode-group">
       <div class="field sel-fixed"><select id="ca-mode">
-        <option value="auto" selected>single: 単一ストリーム (投機モード自動選定)</option>
+        <option value="auto" selected>single: 単一ストリーム (投機デコード自動選定)</option>
         <option value="multi">multi: 並列推論 (全並列数の合算 tok/s 優先)</option>
-      </select><label for="ca-mode">校正対象 <button type="button" class="info" id="ca-mode-info" aria-label="くわしい説明"></button></label></div>
+      </select><label for="ca-mode">キャリブレーションの対象 <button type="button" class="info" id="ca-mode-info" aria-label="くわしい説明"></button></label></div>
       <div class="cf-hint" id="ca-mode-hint"></div>
     </div>
     <div class="foot-btns">
-      <button class="btn-text btn-back" data-back><span class="arr">←</span>もどる</button>
+      <button class="btn-text btn-back" data-back><span class="arr">←</span>戻る</button>
       <span class="spacer"></span>
       <button class="btn" id="ca-go">設定を完了する</button>
     </div>
@@ -319,7 +319,7 @@
   <section class="step" id="s-done">
     <div class="ok-icon">✓</div>
     <h1><span id="dn-title">セットアップが完了しました</span> <button type="button" class="info hidden" id="dn-info" aria-label="くわしい説明"></button></h1>
-    <p class="sub" id="dn-sub">ダッシュボードでモデルを起動し、チャットやベンチマークが使える状態です。</p>
+    <p class="sub" id="dn-sub">ダッシュボードからモデルを起動して、チャットやベンチマークを利用できます。</p>
     <ul class="sum" id="dn-sum"></ul>
     <div class="foot-btns">
       <a class="btn-text hidden" id="dn-profiles" href="/#/profiles">プロファイル管理へ</a>

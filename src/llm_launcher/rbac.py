@@ -8,7 +8,7 @@
 
 保存先: data/settings.json
   {"roles": {"maintainer": {"dashboard": true, ...}},
-   "simple": {"contact": "機械に詳しい人 内線 1234"}}
+   "simple": {"contact": "連絡先の例: 内線 1234 (担当: ○○)"}}
   既定値は CAPS から復元するため、キーを追加してもマイグレーションは不要
   (未知のキーは無視、欠損キーは既定値で埋める)。
 """
@@ -40,16 +40,16 @@ CAPS: tuple[dict[str, Any], ...] = (
     {"key": "logs", "label": "起動ログ", "default": True,
      "desc": "セッションのライブログ閲覧"},
     {"key": "history", "label": "セッション履歴", "default": True,
-     "desc": "終了した起動の履歴閲覧と記録削除"},
+     "desc": "終了したセッションの履歴の閲覧と削除"},
     {"key": "playground", "label": "プレイグラウンド", "default": True,
      "desc": "起動中サーバーとのチャット (OpenAI 互換 API の透過)"},
     {"key": "config.read", "label": "設定値の閲覧", "default": True,
-     "desc": "プロファイルの値・起動コマンド・環境変数。OFF にすると API 側でマスクする"},
+     "desc": "プロファイルの値・起動コマンド・環境変数。OFF にすると API の応答で値を伏せます"},
     {"key": "bench", "label": "ベンチマーク", "default": False,
      "desc": "組み込みベンチマークの実行と履歴"},
     {"key": "calibrate", "label": "キャリブレーション", "default": False,
-     "desc": "Maya / Strata のワンクリック・キャリブレーション (エンジン起動とconfig書き換えを伴う)"},
-    {"key": "install", "label": "インストール / モデルDL / モデル管理", "default": False,
+     "desc": "Maya / Strata / FreeToken / llm-server のキャリブレーション (エンジンの起動と設定ファイルの書き換えを伴います)"},
+    {"key": "install", "label": "インストール / モデルのダウンロード / モデル管理", "default": False,
      "desc": "UI インストール (clone / .venv / pip) と Hugging Face モデルダウンロード、"
              "全バックエンド横断のモデル管理 (一覧 / 削除)"},
     {"key": "profiles.edit", "label": "プロファイル編集", "default": False,
@@ -235,7 +235,7 @@ def simple_alerts(sessions: list[dict[str, Any]], oom: dict[str, Any] | None = N
             "kind": "memory",
             "sid": None,
             "profile_id": None,
-            "profile_name": "この機械",
+            "profile_name": "このサーバー",
             "detail": str(o.get("note") or "")[:240],
             "at": o.get("checked_at"),
         })

@@ -13,13 +13,13 @@ VIEWS.calibrate = `
       </div>
       <div class="muted" id="cal-prof-note" style="margin-top:6px"></div>
       <div class="row hidden" id="cal-mode-row" style="margin-top:6px;gap:8px;align-items:center">
-        <span class="muted" style="font-size:12.5px">校正対象</span>
+        <span class="muted" style="font-size:12.5px">キャリブレーションの対象</span>
         <select id="cal-mode" class="grow" style="min-width:220px" onchange="calPersist()">
-          <option value="auto">single: 単一ストリーム (投機モード自動選定)</option>
+          <option value="auto">single: 単一ストリーム (投機デコード自動選定)</option>
           <option value="multi">multi: 並列推論 (全並列数の合算 tok/s 優先)</option>
         </select>
       </div>
-      <label class="switch" style="margin-top:6px"><input type="checkbox" id="cal-restart"><span class="track"></span><span class="lab" style="font-size:12.5px">調整後にサーバーを起動し直す (完了後に自動起動)</span></label>
+      <label class="switch" style="margin-top:6px"><input type="checkbox" id="cal-restart"><span class="track"></span><span class="lab" style="font-size:12.5px">完了後にサーバーを自動で起動する</span></label>
       <div class="row" style="margin-top:10px">
         <button class="primary need-cal" id="cal-start" onclick="calStart()"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブレーション実行</button>
         <span class="grow"></span>
@@ -119,21 +119,21 @@ async function calRun(pid, restart, opts) {
   const isFt = p.backend === "freetoken" || p.backend === "freetoken-fork";
   const modeSel = isFt && $("#cal-mode") ? $("#cal-mode").value : "";
   const isMulti = isFt && modeSel === "multi";
-  const t = isMulti ? "~15-25分 (4腕 × エンジン再起動)"
-      : { maya: "~10-15分 (DS4 は 25-40分)", "strata": "~15-30分 (measure) + apply",
-          "llm-server": "~3-8分 (CUDA カーネル・投機デコード env 実測)",
-          "freetoken": "~3-4時間 (全部測りの1発)", "freetoken-fork": "~3-4時間 (全部測りの1発)" }[p.backend] || "長時間";
-  const warn = (live ? "稼働中のサーバーを停止して GPU を独占します。\n" : "") +
-               `${b?.name || p.backend}: この PC 向け調整を実行します (${t}, PC はその間占有されます)。\n` +
-               (p.backend === "strata" ? "設定は backup + smoke test 付きで適用されます。\n" : "") +
+  const t = isMulti ? "約 15〜25 分 (4 候補 × エンジン再起動)"
+      : { maya: "約 10〜15 分 (DS4 は 25〜40 分)", "strata": "約 15〜30 分 (measure) + apply",
+          "llm-server": "約 3〜8 分 (CUDA カーネル・投機デコード env 実測)",
+          "freetoken": "約 3〜4 時間 (全項目を一括で計測)", "freetoken-fork": "約 3〜4 時間 (全項目を一括で計測)" }[p.backend] || "長時間";
+  const warn = (live ? "稼働中のサーバーを停止して GPU を占有します。\n" : "") +
+               `${b?.name || p.backend}: この PC 向けのキャリブレーションを実行します (${t}。その間 PC は占有されます)。\n` +
+               (p.backend === "strata" ? "設定はバックアップと動作確認 (smoke test) 付きで適用されます。\n" : "") +
                (p.backend === "llm-server" ? "GPU カーネル分割・MoE ディスパッチ・投機デコードの LK_* 環境変数を座標降下で実測比較し、最速の組み合わせをプロファイルの env へ書き戻します。\n" : "") +
-               (isMulti ? "none / mixed / piped / piped+short-first の 4 腕をプロファイルの全並列数 (decode / 短時間差到着の 2 プローブ) で実測し、合算 tok/s が最も高い腕を選びます (stall は悪化ガード)。勝者の並行ノブ一式 (不要なら明示的 0) を起動構成へ書き戻します。\n"
+               (isMulti ? "none / mixed / piped / piped+short-first の 4 候補をプロファイルの全並列数 (decode / 短時間差到着の 2 プローブ) で実測し、合算 tok/s が最も高い構成を選びます (stall が悪化する構成は除外)。選ばれた並列関連の設定一式 (不要な項目は 0) を起動構成へ書き戻します。\n"
                         : isFt ? (ftIsErnie(p.values, p.name)
-                            ? "ERNIE 5.5 は投機デコード非対応 (同梱 DSpark ヘッドは未 served) — none / lookup の自動選定 + 内部ノブの A/B まで全部実測し、勝者の env を起動構成へ自動記載します (投機フラグは立てません)。\n"
+                            ? "ERNIE 5.5 は投機デコード非対応 (同梱の DSpark ヘッドは提供されていません) — none / lookup の自動選定 + 内部パラメータの A/B まで実測し、最速構成の env を起動構成へ自動で書き込みます (投機フラグは立てません)。\n"
                             : ftIsInkling(p.values, p.name)
-                            ? "none / DSpark (Inkling-2-Mini 公式 drafter、TP1 専用) の自動選定 + 内部ノブの A/B まで全部実測し、勝者の --speculative-algorithm と env を起動構成へ自動記載します。\n"
-                            : "none / mtp(+chain) / lookup の自動選定 + 内部ノブの A/B まで全部実測し、勝者の --speculative と env を起動構成へ自動記載します。\n") : "") +
-               "続行しますか?";
+                            ? "none / DSpark (Inkling-2-Mini 公式 drafter、TP1 専用) の自動選定 + 内部パラメータの A/B まで実測し、最速構成の --speculative-algorithm と env を起動構成へ自動で書き込みます。\n"
+                            : "none / mtp(+chain) / lookup の自動選定 + 内部パラメータの A/B まで実測し、最速構成の --speculative と env を起動構成へ自動で書き込みます。\n") : "") +
+               "続行しますか？";
   if (!(opts && opts.auto) && !confirm(warn)) return false;
   d.busy = true; renderCalibrate(); renderSetup();
   try {
@@ -146,7 +146,7 @@ async function calRun(pid, restart, opts) {
     return true;
   } catch (e) {
     // メモリガードやパラメータ検証の拒否は理由が長いので、消える前に読めるよう長めに出す
-    toast("開始失敗: " + e.message, /空きメモリ/.test(e.message) ? 12000 : e.message.length > 50 ? 9000 : 3500);
+    toast("キャリブレーションを開始できませんでした: " + e.message, /空きメモリ/.test(e.message) ? 12000 : e.message.length > 50 ? 9000 : 3500);
     return false;
   }
   finally { d.busy = false; calPoll(true); renderSetup(); }
@@ -184,14 +184,14 @@ async function calOpenLog(jid) {
   if (!S.cal) calInit();
   S.cal.openLog = S.cal.openLog === jid ? "" : jid;
   S.cal.logError = "";
-  renderCalibrate();
+  userRender(renderCalibrate);
   if (!S.cal.openLog) return;
   try {
     const r = await api(`/api/calibrations/${jid}/log?cursor=0`);
     S.cal.logs[jid] = (r.lines || []).join("\n");
     S.cal.logCursor[jid] = (r.start || 0) + (r.lines || []).length;
   } catch (e) { S.cal.logError = e.message; }
-  renderCalibrate();
+  userRender(renderCalibrate);
 }
 function calLogBox(jid, maxH = 260) {
   const logs = S.cal.logs[jid] || "";
@@ -206,27 +206,29 @@ function calBadge() {
   nb.innerHTML = on ? IC("play") : "";
 }
 async function calCancel(id) {
-  if (!confirm("キャリブレーションを中断しますか?\n調整中のエンジンは停止します (設定は書き換え前のまま / Strata は measure 中止)")) return;
-  try { await api(`/api/calibrations/${id}/cancel`, {method: "POST"}); toast("中断要求を送信しました"); calPoll(true); }
-  catch (e) { toast("失敗: " + e.message); }
+  if (!confirm("キャリブレーションを中断しますか？\n調整中のエンジンは停止します (設定は書き換え前のまま / Strata は measure 中止)")) return;
+  await act("cal-cancel:" + id, async () => {
+    try { await api(`/api/calibrations/${id}/cancel`, {method: "POST"}); toast("中断を要求しました"); }
+    catch (e) { toast("中断の要求に失敗しました: " + e.message); }
+  }, { after: () => calPoll(true) });
 }
 async function calDelete(id) {
-  if (!confirm("このキャリブレーション履歴を削除しますか?")) return;
+  if (!confirm("このキャリブレーション履歴を削除しますか？")) return;
   try { await api(`/api/calibrations/${id}`, {method: "DELETE"}); toast("削除しました"); calPoll(true); }
-  catch (e) { toast("失敗: " + e.message); }
+  catch (e) { toast("削除に失敗しました: " + e.message); }
 }
-function calToggle(id) { S.cal.open = S.cal.open === id ? "" : id; renderCalibrate(); }
+function calToggle(id) { S.cal.open = S.cal.open === id ? "" : id; userRender(renderCalibrate); }
 function calStatusBadge(r) {
   const map = {queued: ["info", "待機"], running: ["warn", "実行中"], done: ["ok", "完了"],
                failed: ["err", "失敗"], cancelled: ["", "中断"], lost: ["err", "中断 (launcher 再起動)"]};
   const [cls, label] = map[r.status] || ["", r.status];
   return `<span class="badge ${cls}"><span class="dot"></span>${label}</span>`;
 }
-const CAL_STEP_LABEL = {create: "profile 作成", measure: "measure", review: "review", apply: "apply",
-                        parallel: "並列校正",
-                        calibrate: "実測調整", speed: "drafter 速度計測",
+const CAL_STEP_LABEL = {create: "プロファイル作成", measure: "measure", review: "review", apply: "apply",
+                        parallel: "並列数のキャリブレーション",
+                        calibrate: "キャリブレーション", speed: "drafter 速度計測",
                         sweep: "MTP sweep", "lk-sweep": "CUDA env sweep", "calibrate-lookup": "lookup sweep",
-                        "calibrate-multi": "multi 並行校正",
+                        "calibrate-multi": "multi キャリブレーション",
                         auto: "自動選定", "phase-mtp": "MTP 実測", "phase-dspark": "DSpark 実測",
                         "phase-lookup": "lookup 実測", tournament: "決勝"};
 const calStepLabel = name => CAL_STEP_LABEL[name] || name;
@@ -271,7 +273,7 @@ function calPreview(p) {
        ? "single: DSpark (Inkling-2-Mini 公式 drafter) / none を実測 (auto 選定) → 勝者の --speculative-algorithm と env を書き戻し / "
        : "single: MTP / lookup を実測 (auto 選定) → 勝者の --speculative と env を書き戻し / ")
        + "multi: none・mixed・piped・piped+short-first を全並列数の 2 プローブで実測 → "
-       + "合算 tok/s 優先で選定 (stall は悪化ガード) → 勝者の並行ノブ一式 (不要なら明示的 0) を起動構成 (profile / 起動 JSON) へ書き戻し";
+       + "合算 tok/s 優先で選定 (stall が悪化する構成は除外) → 選ばれた並列関連の設定一式 (不要な項目は 0) を起動構成 (プロファイル / 起動 JSON) へ書き戻し";
 }
 function renderCalibrate() {
   calInit();
@@ -280,7 +282,7 @@ function renderCalibrate() {
   // setOptions = 顔ぶれが変わらなければ触らない / ドロップダウンを開いている間は組み直さない
   setOptions(sel, ps.length
     ? ps.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(backendById(p.backend)?.name || p.backend)}</option>`).join("")
-    : `<option value="">対象プロファイルがありません (Maya / Strata / FreeToken / llm-server)</option>`, "cal-profile", renderCalibrate);
+    : `<option value="">対象プロファイルがありません (Maya / Strata / FreeToken / llm-server)</option>`, "cal-profile", renderCalibrate, sel.value || calSaved().profile || undefined);
   const p = ps.find(x => x.id === sel.value) || null;
   const sess = p ? liveOf(p.id) : null;
   const st = $("#cal-prof-state");
@@ -288,7 +290,7 @@ function renderCalibrate() {
   const sth = `<span class="dot"></span>` + (sess ? (sess.ready ? `稼働中 :${sess.port || "-"}` : "起動中…") : "未起動");
   if (st.innerHTML !== sth) st.innerHTML = sth;
   $("#cal-prof-note").textContent = !p ? "Maya / Strata / FreeToken / llm-server のプロファイルを作成してください。"
-    : sess ? "実行前に launcher がこのサーバーを停止します (GPU 独占 / その後は再起動は手動)"
+    : sess ? "実行前に launcher がこのサーバーを停止します (GPU を占有するため。完了後の再起動は手動です)"
     : ($("#cal-restart").checked ? "未起動 → 調整完了後に自動起動します。"
                                  : "未起動 → 調整のみ実行します (完了後は起動タブから開始)");
   $("#cal-start").disabled = S.cal.busy || !!S.cal.active || !p;
@@ -315,9 +317,9 @@ function renderCalActive(run) {
   // ホールド中もライブ数値 (経過 / 段チップ / 状態) だけは in-place で進める
   if (el.childElementCount && (uiScrolling() || uiBusyIn(el))) patchFields(el, calActiveCard(run));
   // スクロール中は組み直しを後回し (調整値表の横スクロールバーを掴んだままにできる)
-  if (uiScrolling() && el.childElementCount) { deferRender("cal-act", () => renderCalActive(run)); return; }
+  if (uiScrolling() && el.childElementCount) { deferRender("cal-act", () => renderCalActive((S.cal.jobs || []).find(r => r.id === S.cal.active) || null)); return; }
   // テキスト選択して読んでいる間 / アニメーション中も後回し (操作中のオブジェクトを巻き込まない)
-  if (uiBusyIn(el) && el.childElementCount) { deferRender("cal-act", () => renderCalActive(run)); return; }
+  if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("cal-act", () => renderCalActive((S.cal.jobs || []).find(r => r.id === S.cal.active) || null)); return; }
   const html = calActiveCard(run);
   // ライブ更新は実行中だけ。完了済みカードは内容が変わらない限り組み直さない
   if (html === S.cal._ca && el.childElementCount) return;
@@ -332,13 +334,13 @@ function calActiveCard(run) {
   const secs = (run.finished_at ? run.finished_at : Date.now() / 1000) - (run.started_at || 0);
   const logs = S.cal.logs[run.id] || "";
   const tail = logs.split("\n").filter(Boolean).slice(-25).join("\n");
-  return `<div class="card" style="border-color:#c6dafc">
+  return `<div class="card notice info">
     <div class="row">
       <span data-f="badge">${calStatusBadge(run)}</span>
       <b class="grow ellip" style="font-size:15px">${esc(run.profile_name)}</b>
       <span class="chip ${esc(run.backend)}">${esc(run.backend_name)}</span>
       ${run.status === "running" || run.status === "queued"
-        ? `<button class="danger" style="min-height:34px;font-size:12.5px" onclick="calCancel('${run.id}')"><svg class=ic aria-hidden=true><use href=#i-stop /></svg> 中断</button>`
+        ? `<button class="danger" style="min-height:34px;font-size:12.5px" onclick="calCancel('${run.id}')" ${S.busy["cal-cancel:"+run.id]?"disabled":""}>${S.busy["cal-cancel:"+run.id]?'<span class="spin"></span> 中断中…':'<svg class=ic aria-hidden=true><use href=#i-stop /></svg> 中断'}</button>`
         : `<button class="ghost" style="min-height:34px;font-size:12.5px" onclick="calPoll(true)"><svg class=ic aria-hidden=true><use href=#i-refresh /></svg></button>`}
     </div>
     <div class="row" data-f="chips" style="gap:6px;margin-top:8px;flex-wrap:wrap">&nbsp;${calStepChips(run)}</div>
@@ -361,9 +363,10 @@ function renderCalHistory(active) {
     if (S.cal._ch !== empty) { S.cal._ch = empty; el.innerHTML = empty; }   // 空欄も毎回は書き直さない
     return;
   }
+  const curActive = () => (S.cal.jobs || []).find(r => r.id === S.cal.active) || null;
   // スクロール中は組み直しを後回し (調整値表の横スクロールバーを掴んだままにできる)
-  if (uiScrolling() && el.childElementCount) { deferRender("cal-hist", () => renderCalHistory(active)); return; }
-  if (uiBusyIn(el) && el.childElementCount) { deferRender("cal-hist", () => renderCalHistory(active)); return; }
+  if (uiScrolling() && el.childElementCount) { deferRender("cal-hist", () => renderCalHistory(curActive())); return; }
+  if (!_userIntent && uiBusyIn(el) && el.childElementCount) { deferRender("cal-hist", () => renderCalHistory(curActive())); return; }
   const head = `<h2 class="view-title" style="margin-top:18px">履歴 (${runs.length})</h2>`;
   const rowsHtml = runs.map(r => {
     const open = S.cal.open === r.id;
@@ -380,7 +383,7 @@ function renderCalHistory(active) {
         · ${r.finished_at ? fmtAgo(r.finished_at) : "-"}</div>
       <div class="row" style="margin-top:8px">
         <button onclick="calToggle('${r.id}')">${open ? "<svg class=ic aria-hidden=true><use href=#i-chev_up /></svg> 閉じる" : "<svg class=ic aria-hidden=true><use href=#i-article /></svg> 結果"}</button>
-        <button class="ghost" onclick="calOpenLog('${r.id}')">${S.cal.openLog === r.id ? "<svg class=ic aria-hidden=true><use href=#i-chev_up /></svg> ログ閉じる" : "<svg class=ic aria-hidden=true><use href=#i-receipt /></svg> ログ"}</button>
+        <button class="ghost" onclick="calOpenLog('${r.id}')">${S.cal.openLog === r.id ? "<svg class=ic aria-hidden=true><use href=#i-chev_up /></svg> ログを閉じる" : "<svg class=ic aria-hidden=true><use href=#i-terminal /></svg> ログ"}</button>
         <span class="grow"></span>
         <button class="ghost danger" onclick="calDelete('${r.id}')">削除</button>
       </div>
@@ -388,7 +391,7 @@ function renderCalHistory(active) {
         ${r.error ? esc(r.error) : "完了"}${r.report && r.report.application_record ? ` · 適用記録: ${esc(r.report.application_record)}` : ""}</div>`
         : ""}
       ${S.cal.openLog === r.id ? `<div style="margin-top:6px">${S.cal.logError
-        ? `<span style="color:var(--err)">ログ取得失敗: ${esc(S.cal.logError)}</span>`
+        ? `<span style="color:var(--err)">ログの取得に失敗しました: ${esc(S.cal.logError)}</span>`
         : calLogBox(r.id, 320)}</div>` : ""}
     </div>`;
   }).join("");
@@ -399,8 +402,9 @@ function renderCalHistory(active) {
   const _ls = logScrollSnap(el);                // 組み直したときだけ位置・開閉を復元
   // 見出しと行を分離: 変わった行だけ組み直す (patchRows が行のログ位置も復元)
   if (!el.querySelector("[data-rows]")) el.innerHTML = `<div data-head></div><div data-rows></div>`;
-  setHtml(el.querySelector("[data-head]"), head, "cal-hist-head", () => renderCalHistory(active));
-  patchRows(el.querySelector("[data-rows]"), rowsHtml, "cal-hist", () => renderCalHistory(active));
+  const redoHist = () => { S.cal._ch = ""; renderCalHistory(curActive()); };
+  setHtml(el.querySelector("[data-head]"), head, "cal-hist-head", redoHist);
+  patchRows(el.querySelector("[data-rows]"), rowsHtml, "cal-hist", redoHist);
   logScrollBack(el, _ls);
 }
 

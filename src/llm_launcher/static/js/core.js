@@ -62,14 +62,49 @@ const uiScrolling = () => Date.now() < _scrollHoldUntil;
 /* 保留にする再描画は 1 枠 1 本 (ポーリングごとに積算するとタイマーが溜まる)。操作が
    350ms 空いた時点で 1 回だけ走らせるので、遅れても 1 ポーリング分 + 0.4 秒で追いつく。
    呼び出し側は「枠が空のとき (初回) は後回しにしない」こと = 画面が空白にならない。 */
-const _deferTimers = {};
+const _deferTimers = {}, _deferFns = {};
 function deferRender(key, fn) {
+  _deferFns[key] = fn;
   if (_deferTimers[key]) return;
   _deferTimers[key] = setTimeout(() => {
     delete _deferTimers[key];
+    const fn = _deferFns[key];
+    delete _deferFns[key];
+    if (!fn) return;
     if (uiScrolling()) { deferRender(key, fn); return; }
     fn();
   }, 400);
+}
+let _userIntent = 0;
+function userRender(fn) {
+  _userIntent++;
+  try { return fn(); }
+  finally { _userIntent--; }
+}
+const _cssEsc = s => (typeof CSS !== "undefined" && CSS.escape) ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&");
+function preserveFocus(el, write) {
+  const ae = document.activeElement;
+  let key = null, selStart = null, selEnd = null, st = null;
+  if (ae && ae !== document.body && el && el.contains(ae)) {
+    if (ae.id) key = `#${_cssEsc(ae.id)}`;
+    else if (ae.dataset && ae.dataset.key) key = `[data-key="${_cssEsc(ae.dataset.key)}"]`;
+    else if (ae.name) key = `${ae.tagName.toLowerCase()}[name="${_cssEsc(ae.name)}"]`;
+    try {
+      if (typeof ae.selectionStart === "number") { selStart = ae.selectionStart; selEnd = ae.selectionEnd; }
+    } catch { /* input type does not support selection */ }
+    st = ae.scrollTop;
+  }
+  write();
+  if (key && el && el.isConnected) {
+    const next = el.querySelector(key);
+    if (next && typeof next.focus === "function") {
+      try { next.focus({preventScroll: true}); } catch { next.focus(); }
+      if (selStart != null && typeof next.setSelectionRange === "function") {
+        try { next.setSelectionRange(selStart, selEnd); } catch { /* ignore */ }
+      }
+      if (st != null) next.scrollTop = st;
+    }
+  }
 }
 /* --- 操作中のオブジェクトは周期再描画に巻き込まない ---------------------------
    innerHTML の差し替えは要素ごと入れ替えるので、入力中のフォームは消え、選択して
@@ -113,6 +148,10 @@ function uiBusyIn(el) {
     for (const a of el.getAnimations({subtree: true})) {
       const t = a.effect && a.effect.getTiming && a.effect.getTiming();
       if (t && t.iterations === Infinity) continue;
+      const tgt = a.effect && a.effect.target;
+      if (tgt && tgt.matches && tgt.matches("button, .fchip, .switch .track, .mbar i")) continue;
+      if (typeof CSSTransition !== "undefined" && a instanceof CSSTransition &&
+          t && typeof t.duration === "number" && t.duration <= 250) continue;
       if (a.playState === "running" || a.playState === "pending") return true;
     }
   }
@@ -141,12 +180,12 @@ const _htmlCache = new WeakMap();
 function setHtml(el, html, key, redo) {
   if (!el) return false;
   if (_htmlCache.get(el) === html) return false;
-  if (el.childElementCount && (uiScrolling() || uiBusyIn(el) || formDirty(el))) {
+  if (el.childElementCount && (formDirty(el) || (!_userIntent && (uiScrolling() || uiBusyIn(el))))) {
     deferRender(key, redo || (() => setHtml(el, html, key, redo)));
     return false;
   }
   const _ls = logScrollSnap(el);
-  el.innerHTML = html;
+  preserveFocus(el, () => { el.innerHTML = html; });
   logScrollBack(el, _ls);
   stampForm(el);
   _htmlCache.set(el, html);
@@ -158,7 +197,7 @@ function setHtml(el, html, key, redo) {
 function setOptions(sel, html, key, redo, pick) {
   if (!sel) return false;
   if (sel._optHtml === html && sel.childElementCount) return false;
-  if (sel.childElementCount && (document.activeElement === sel || uiBusyIn(sel))) {
+  if (!_userIntent && sel.childElementCount && (document.activeElement === sel || uiBusyIn(sel))) {
     deferRender(key, redo || (() => setOptions(sel, html, key, redo, pick)));
     return false;
   }
@@ -272,7 +311,7 @@ function patchRows(el, html, key, redo) {
   if (!el) return false;
   if (_htmlCache.get(el) === html) return false;
   // スクロールの慣性は容器全体の問題なので全体を後回し (従来どおり)
-  if (el.childElementCount && uiScrolling()) {
+  if (!_userIntent && el.childElementCount && uiScrolling()) {
     deferRender(key, redo || (() => patchRows(el, html, key, redo)));
     return false;
   }
@@ -289,9 +328,9 @@ function patchRows(el, html, key, redo) {
     news.forEach((n, i) => {
       const o = olds[i], nh = n.outerHTML;
       if (_htmlCache.get(o) === nh) return;   // 変わっていない行: 触らない
-      if (uiBusyIn(o) || formDirty(o)) { held = true; return; }
+      if (formDirty(o) || (!_userIntent && uiBusyIn(o))) { held = true; return; }
       const snap = logScrollSnap(o);
-      o.replaceWith(n);
+      preserveFocus(el, () => { o.replaceWith(n); });
       logScrollBack(el, snap);              // 差し替えた行のログ位置 / 開閉だけ復元
       stampForm(n);
       _htmlCache.set(n, nh);
@@ -304,12 +343,12 @@ function patchRows(el, html, key, redo) {
     return true;
   }
   // 顔ぶれ (キー列) の変更は全体差し替え (稀)。操作中なら後回し
-  if (el.childElementCount && (uiBusyIn(el) || formDirty(el))) {
+  if (el.childElementCount && (formDirty(el) || (!_userIntent && uiBusyIn(el)))) {
     deferRender(key, redo || (() => patchRows(el, html, key, redo)));
     return false;
   }
   const snap = logScrollSnap(el);
-  el.innerHTML = html;
+  preserveFocus(el, () => { el.innerHTML = html; });
   logScrollBack(el, snap);
   [...el.children].forEach((c, i) => { if (news[i]) _htmlCache.set(c, news[i].outerHTML); });
   stampForm(el);
@@ -349,7 +388,7 @@ function statusBadge(s) {
   const map = {
     running:  s.ready ? ["ok","稼働中"] : ["warn","起動中"],
     starting: ["warn","起動中"], stopping: ["info","停止中"],
-    exited:   ["","終了"], failed: ["err","異常終了"], lost: ["purple","切断記録"],
+    exited:   ["","終了"], failed: ["err","異常終了"], lost: ["purple","状態不明"],
   };
   const [cls, label] = map[s.status] || ["", s.status];
   return `<span class="badge ${cls}"><span class="dot"></span>${label}</span>`;
@@ -357,13 +396,18 @@ function statusBadge(s) {
 
 /* ============================================================= polling */
 let refreshTimer = null, logTimer = null, sysTimer = null, clockTimer = null, benchTimer = null, calTimer = null, insTimer = null, codingTimer = null;
+let _rSeq = 0, _rApplied = 0;
 async function refresh(silent = true) {
+  const seq = ++_rSeq;
   /* ランプ (live-dot) は「接続」専用。描画中の JS 例外を接続エラーと取り違えると、
      サーバーが健全なのに画面が赤く沈んで見える (実事故: 実行中の段バッジ組み立てで
      undefined 参照 → 履歴ごと消灯)。取得と描画を try で分ける。 */
   try {
     const next = await api("/api/state");
+    if (seq < _rApplied) return;
+    _rApplied = seq;
     $("#live-dot").classList.add("on");
+    if ($("#live-label")) $("#live-label").textContent = "接続中";
     const sys = next.system;
     S.hdr = { host: sys.hostname, ip: sys.ip };   // 右上の吹き出しに出す (ヘッダにはアイコンだけ)
     renderAcct();
@@ -376,9 +420,11 @@ async function refresh(silent = true) {
     S._stateSig = sig;
     if (unchanged) { tickLive(); return; }
   } catch (e) {
+    if (seq < _rApplied) return;
     $("#live-dot").classList.remove("on");
+    if ($("#live-label")) $("#live-label").textContent = "切断";
     S.hdr = { err: true }; renderAcct();          // 接続エラーは吹き出しの中と live-dot の赤で示す
-    if (!silent) toast("状態取得に失敗: " + e.message);
+    if (!silent) toast("状態の取得に失敗しました: " + e.message);
     return;
   }
   try { renderAll(!silent); }
@@ -507,6 +553,12 @@ function applyRoute() {
     closeAcct();
     document.querySelectorAll("nav#sidemen button[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
     document.querySelectorAll("main section.view").forEach(v => v.classList.toggle("hidden", v.id !== "view-" + tab));
+    const hv = $("#hdr-view");
+    const ab = document.querySelector(`nav#sidemen button[data-tab="${tab}"]`);
+    if (hv && ab) {
+      const label = [...ab.childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join("");
+      hv.textContent = label || tab;
+    }
     S.tab = tab;
   }
   syncDialog(r);
@@ -553,21 +605,24 @@ const codingVisible = () => S.tab === "bench" && !!S.bench && S.bench.mode === "
 /* ============================================================= render */
 function renderAll(force) {
   if (!S.state) return;
-  // コーディングベンチのビューアー (2 実装並列) だけ画面幅を広げる
-  document.querySelector("main").style.maxWidth =
-    (codingVisible() && S.coding && S.coding.tab === "viewer") ? "1600px" : "";
-  renderTabBadges();
-  if (S.tab === "home") renderHome();
-  if (S.tab === "launch") renderLaunch();
-  if (S.tab === "running") renderRunning(force);
-  if (S.tab === "history") renderHistory(force);
-  if (S.tab === "profiles") renderProfiles();
-  if (S.tab === "backends") renderBackends();
-  if (S.tab === "playground") renderPlayground();
-  if (S.tab === "bench") { renderBench(); if (codingVisible()) renderCoding(); }
-  if (S.tab === "calibrate") renderCalibrate();
-  if (S.tab === "setup") renderSetup();
-  if (S.tab === "models") renderModels();
+  const run = () => {
+    // コーディングベンチのビューアー (2 実装並列) だけ画面幅を広げる
+    document.querySelector("main").style.maxWidth =
+      (codingVisible() && S.coding && S.coding.tab === "viewer") ? "1600px" : "";
+    renderTabBadges();
+    if (S.tab === "home") renderHome();
+    if (S.tab === "launch") renderLaunch();
+    if (S.tab === "running") renderRunning(force);
+    if (S.tab === "history") renderHistory(force);
+    if (S.tab === "profiles") renderProfiles();
+    if (S.tab === "backends") renderBackends();
+    if (S.tab === "playground") renderPlayground();
+    if (S.tab === "bench") { renderBench(); if (codingVisible()) renderCoding(); }
+    if (S.tab === "calibrate") renderCalibrate();
+    if (S.tab === "setup") renderSetup();
+    if (S.tab === "models") renderModels();
+  };
+  if (force) userRender(run); else run();
 }
 function renderTabBadges() {
   const n = liveSessions().length;
@@ -595,43 +650,77 @@ function meter(label, used, total, unitFn){
     <div class="mbar"><i class="${meterPct(pct)}" style="width:${pct}%"></i></div></div>`;
 }
 /* ---------------- actions ---------------- */
-async function startProfile(pid, force = false) {
-  S.busy[pid] = true; renderAll(true);
+async function act(key, fn, {optimistic, after} = {}) {
+  if (S.busy[key]) return;
+  S.busy[key] = true;
+  if (optimistic) optimistic();
+  renderAll(true);
   try {
-    const s = await api("/api/sessions", {method:"POST", body:{profile_id: pid, force}});
-    toast(`起動しました: ${s.profile_name} [${s.backend_name}] (pid ${s.pid})`);
-    S.openLogs.add(s.id);
-    switchTab("running");
-  } catch (e) {
-    if (e.status === 409 && /force/.test(e.message)) {
-      if (confirm(e.message + "\n\n強制的に起動しますか?")) return startProfile(pid, true);
-    } else toast("起動失敗: " + e.message);
-  } finally { S.busy[pid] = false; renderAll(true); }
+    return await fn();
+  } finally {
+    S.busy[key] = false;
+    if (after) await after();
+    else await refresh(false);
+  }
+}
+async function startProfile(pid, force = false) {
+  let retryForce = false;
+  let started = null;
+  await act(pid, async () => {
+    try {
+      const s = await api("/api/sessions", {method:"POST", body:{profile_id: pid, force}});
+      started = s;
+      if (S.state && Array.isArray(S.state.sessions) && !S.state.sessions.some(x => x.id === s.id)) {
+        S.state.sessions.unshift(s);
+      }
+      toast(`起動しました: ${s.profile_name} [${s.backend_name}] (pid ${s.pid})`);
+      S.openLogs.add(s.id);
+    } catch (e) {
+      if (e.status === 409 && /force/.test(e.message)) {
+        if (confirm(e.message + "\n\n強制的に起動しますか？")) retryForce = true;
+      } else toast("起動に失敗しました: " + e.message);
+    }
+  }, {
+    after: async () => {
+      if (retryForce) return;
+      await refresh(false);
+      if (started) switchTab("running");
+    },
+  });
+  if (retryForce) return startProfile(pid, true);
 }
 async function stopSession(sid) {
-  S.busy[sid] = true; renderAll(true);
-  try { await api(`/api/sessions/${sid}/stop`, {method:"POST"}); toast("停止しました"); }
-  catch (e) { toast("停止失敗: " + e.message); }
-  finally { S.busy[sid] = false; refresh(false); }
+  await act(sid, async () => {
+    try { await api(`/api/sessions/${sid}/stop`, {method:"POST"}); toast("停止しました"); }
+    catch (e) { toast("停止に失敗しました: " + e.message); }
+  }, {
+    optimistic: () => { const s = sessionById(sid); if (s) s.status = "stopping"; },
+  });
 }
 async function restartSession(sid, force = false) {
-  S.busy[sid] = true; renderAll(true);
-  try {
-    const s = await api(`/api/sessions/${sid}/restart`, {method:"POST", body:{force}});
-    toast("再起動しました");
-    if (S.openLogs.has(sid)) { S.openLogs.delete(sid); S.openLogs.add(s.id); delete S.logCursor[s.id]; delete S.logBuf[s.id]; }
-  } catch (e) {
-    if (e.status === 409 && /force/.test(e.message)) {
-      if (confirm(e.message + "\n\n強制的に再起動しますか?")) return restartSession(sid, true);
-    } else toast("再起動失敗: " + e.message);
-  } finally { S.busy[sid] = false; refresh(false); }
+  let retryForce = false;
+  await act(sid, async () => {
+    try {
+      const s = await api(`/api/sessions/${sid}/restart`, {method:"POST", body:{force}});
+      toast("再起動しました");
+      if (S.openLogs.has(sid)) { S.openLogs.delete(sid); S.openLogs.add(s.id); delete S.logCursor[s.id]; delete S.logBuf[s.id]; }
+    } catch (e) {
+      if (e.status === 409 && /force/.test(e.message)) {
+        if (confirm(e.message + "\n\n強制的に再起動しますか？")) retryForce = true;
+      } else toast("再起動に失敗しました: " + e.message);
+    }
+  }, {
+    optimistic: () => { const s = sessionById(sid); if (s) s.status = "stopping"; },
+    after: async () => { if (!retryForce) await refresh(false); },
+  });
+  if (retryForce) return restartSession(sid, true);
 }
 async function deleteSession(sid) {
-  if (!confirm("履歴とログを削除しますか?")) return;
+  if (!confirm("このセッションの履歴とログを削除しますか？")) return;
   try {
     await api(`/api/sessions/${sid}`, {method:"DELETE"});
     S.openLogs.delete(sid); delete S.logBuf[sid]; delete S.logCursor[sid]; toast("削除しました"); refresh(false);
-  } catch (e) { toast("削除失敗: " + e.message); }
+  } catch (e) { toast("削除に失敗しました: " + e.message); }
 }
 
 /* ---------------- 稼働中 / セッション履歴 (共通パーツ) ---------------- */
@@ -641,9 +730,9 @@ function logPanel(sid, open) {
     <div class="row" style="margin-top:8px">
       <label class="switch" style="padding:4px 0;min-height:0"><input type="checkbox" ${S.autoScroll[sid]!==false?"checked":""} onchange="S.autoScroll['${sid}']=this.checked;this.dataset.base=this.checked?'1':'0'"><span class="track"></span><span class="lab" style="font-size:12px">自動スクロール</span></label>
       <span class="grow"></span>
-      <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="downloadLog('${sid}')"><svg class=ic aria-hidden=true><use href=#i-download /></svg> DL</button>
-      <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="copyLog('${sid}')"><svg class=ic aria-hidden=true><use href=#i-clipboard /></svg> コピー</button>
-      <button class="ghost" style="min-height:32px;padding:4px 10px;font-size:12px" onclick="clearLogView('${sid}')">画面クリア</button>
+      <button class="ghost sm" onclick="downloadLog('${sid}')"><svg class=ic aria-hidden=true><use href=#i-download /></svg> ダウンロード</button>
+      <button class="ghost sm" onclick="copyLog('${sid}')"><svg class=ic aria-hidden=true><use href=#i-clipboard /></svg> コピー</button>
+      <button class="ghost sm" onclick="clearLogView('${sid}')">表示をクリア</button>
     </div>
     <pre class="logbox" id="logbox-${sid}"></pre>
   </div>`;
@@ -665,7 +754,7 @@ function restoreLogBuffers() {
 function toggleLog(sid) {
   if (S.openLogs.has(sid)) S.openLogs.delete(sid);
   else { S.openLogs.add(sid); pumpLogs(); }
-  if (isLive(sessionById(sid))) renderRunning(true); else renderHistory(true);
+  userRender(() => { if (isLive(sessionById(sid))) renderRunning(true); else renderHistory(true); });
 }
 function clearLogView(sid) {
   S.logBuf[sid] = "";
@@ -685,13 +774,13 @@ async function copyLog(sid) {
     document.body.appendChild(ta); ta.focus(); ta.setSelectionRange(0, txt.length);
     let ok = false; try { ok = document.execCommand("copy"); } catch {}
     ta.remove();
-    toast(ok ? `ログをコピーしました (${txt.length.toLocaleString()} 文字)` : "コピー権限がありません。画面クリア前に手動選択でお願いします");
+    toast(ok ? `ログをコピーしました (${txt.length.toLocaleString()} 文字)` : "クリップボードにコピーできませんでした。ログを選択して手動でコピーしてください");
   }
 }
 async function downloadLog(sid) {
   const s = (S.state.sessions||[]).find(x=>x.id===sid);
   let txt = S.logBuf[sid];
-  if (txt == null) { try { txt = (await api(`/api/sessions/${sid}/log?cursor=0`)).text; } catch(e){ return toast("取得失敗: "+e.message);} }
+  if (txt == null) { try { txt = (await api(`/api/sessions/${sid}/log?cursor=0`)).text; } catch(e){ return toast("ログの取得に失敗しました: "+e.message);} }
   const blob = new Blob([txt||""], {type:"text/plain;charset=utf-8"});
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);

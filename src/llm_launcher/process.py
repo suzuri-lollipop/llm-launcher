@@ -294,7 +294,7 @@ class ProcessManager:
         g = oom.guard(cfg)
         self.last_guard = g
         if not g["ok"] and not force:
-            raise MemoryGuardError(g["message"] + "。空きを空けるか、force で起動してください。")
+            raise MemoryGuardError(g["message"] + "。メモリを空けるか、force で強制起動してください。")
 
         # 停止直後の起動ガード: 前のエンジンが arena を解放中なら RAM が二重確保されて
         # OS ごと固まりうる (実測で停止後の解放に数十秒)。稼働中の他セッションに属する
@@ -305,8 +305,8 @@ class ProcessManager:
             raise MemoryGuardError(
                 f"前のエンジン (pid {', '.join(map(str, ling[:4]))}) がまだメモリを解放中です "
                 "(Strata のピン留め arena は数十 GiB で、解放に数十秒かかります)。"
-                "このまま起動すると RAM 過コミットで OS が固まるため拒否しました。"
-                "数秒待って再試行するか、force で起動してください。")
+                "このまま起動すると RAM のオーバーコミットで OS が応答しなくなるおそれがあるため、起動を中止しました。"
+                "数秒待って再試行するか、force で強制起動してください。")
 
         env = os.environ.copy()
         # venv の python を絶対パスで直接起動しても bin/ は PATH に入らない
@@ -529,7 +529,7 @@ class ProcessManager:
             self.self_oom = await asyncio.to_thread(oom.protect_self, cfg["score_adj"])
             if not self.self_oom["applied"]:
                 print(f"oom-guard: launcher 自身を保護できません ({self.self_oom['error']}) "
-                      "— OOM kill 時に一番最初に kill されます。再起動・ログ管理まで巻き添えになります",
+                      "— OOM 発生時に真っ先に強制終了されます。再起動・ログ管理も停止します",
                       file=sys.stderr)
             elif cfg["score_adj"] < 0:
                 print(f"oom-guard: launcher の oom_score_adj={cfg['score_adj']} "
