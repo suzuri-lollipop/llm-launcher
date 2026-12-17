@@ -71,16 +71,16 @@
   "help": "CUDA: keep MoE experts and the PLE table in host memory (streamed)",
   "type": "bool"
  },
+ "--kv": {
+  "aliases": [],
+  "default": "auto",
+  "help": "KV cache storage dtype: auto, f32, f16, or int8 (grouped-64 symmetric).",
+  "type": "str"
+ },
  "--kv-blocks": {
   "aliases": [],
   "help": "KV blocks (tokens = blocks * block-size).",
   "type": "int"
- },
- "--kv-cache-dtype": {
-  "aliases": [],
-  "default": "auto",
-  "help": "CUDA: KV cache storage precision (`auto`, `fp8`, `fp16`, `f32`). `auto` uses FP8 (E4M3 c_kv + FP16 k_pe) for 576-wide MLA layers and FP16 for sparse indexer caches.",
-  "type": "str"
  },
  "--max-batched-tokens": {
   "aliases": [],
@@ -162,7 +162,7 @@
  },
  "--spec": {
   "aliases": [],
-  "help": "Maximum DFly2 speculative draft tokens per round (default: 5 when the `.basalt` pack includes a DFly2 drafter; pass `--spec 0` to disable).",
+  "help": "Maximum DFly2 / in-file MTP speculative draft tokens per round (default: 5 for `.basalt` DFly2, 4 for Qwen4 MTP; pass `--spec 0` to disable).",
   "type": "int"
  },
  "--stage-engram": {

@@ -4,7 +4,7 @@
 "use strict";
 VIEWS.calibrate = `
   <section id="view-calibrate" class="view hidden">
-    <h2 class="view-title">キャリブレーション <span class="muted">Maya / Strata / FreeToken の「この PC 向け調整」を 1 ボタンで実行</span></h2>
+    <h2 class="view-title">キャリブレーション <span class="muted">Maya / Strata / FreeToken / llm-server の「この PC 向け調整」を 1 ボタンで実行</span></h2>
     <div id="cal-active"></div>
     <div class="card">
       <div class="row" style="gap:8px">
@@ -94,7 +94,7 @@ function openCalibration(pid) {
    supported は /api/calibrations の応答 (サーバー側 CAL_BACKENDS と同じ)。初回描画の前に
    ボタンを出すため、応答前は同じ集合をローカル既定値で持つ — ここがサーバーより狭いと
    セットアップ③ と「完了後にキャリブレーション」が最初の 1 描画だけ消える。 */
-const CAL_FALLBACK = ["freetoken", "freetoken-fork", "maya", "strata", "strata-fork"];
+const CAL_FALLBACK = ["freetoken", "freetoken-fork", "llm-server", "maya", "strata", "strata-fork"];
 function calSupports(bid) {
   const list = (S.cal && (S.cal.supported || []).length) ? S.cal.supported : CAL_FALLBACK;
   return list.includes(bid);
@@ -114,17 +114,19 @@ async function calRun(pid, restart, opts) {
   if (d.busy || d.active) { toast("キャリブレーションがすでに実行中です"); return false; }
   const p = profileById(pid);
   const b = p && backendById(p.backend);
-  if (!p || !calSupports(p.backend)) { toast("Maya / Strata / FreeToken のプロファイルで実行できます"); return false; }
+  if (!p || !calSupports(p.backend)) { toast("Maya / Strata / FreeToken / llm-server のプロファイルで実行できます"); return false; }
   const live = liveOf(pid);
   const isFt = p.backend === "freetoken" || p.backend === "freetoken-fork";
   const modeSel = isFt && $("#cal-mode") ? $("#cal-mode").value : "";
   const isMulti = isFt && modeSel === "multi";
   const t = isMulti ? "~15-25分 (4腕 × エンジン再起動)"
       : { maya: "~10-15分 (DS4 は 25-40分)", "strata": "~15-30分 (measure) + apply",
+          "llm-server": "~3-8分 (CUDA カーネル・投機デコード env 実測)",
           "freetoken": "~3-4時間 (全部測りの1発)", "freetoken-fork": "~3-4時間 (全部測りの1発)" }[p.backend] || "長時間";
   const warn = (live ? "稼働中のサーバーを停止して GPU を独占します。\n" : "") +
                `${b?.name || p.backend}: この PC 向け調整を実行します (${t}, PC はその間占有されます)。\n` +
                (p.backend === "strata" ? "設定は backup + smoke test 付きで適用されます。\n" : "") +
+               (p.backend === "llm-server" ? "GPU カーネル分割・MoE ディスパッチ・投機デコードの LK_* 環境変数を座標降下で実測比較し、最速の組み合わせをプロファイルの env へ書き戻します。\n" : "") +
                (isMulti ? "none / mixed / piped / piped+short-first の 4 腕をプロファイルの全並列数 (decode / 短時間差到着の 2 プローブ) で実測し、合算 tok/s が最も高い腕を選びます (stall は悪化ガード)。勝者の並行ノブ一式 (不要なら明示的 0) を起動構成へ書き戻します。\n"
                         : isFt ? (ftIsErnie(p.values, p.name)
                             ? "ERNIE 5.5 は投機デコード非対応 (同梱 DSpark ヘッドは未 served) — none / lookup の自動選定 + 内部ノブの A/B まで全部実測し、勝者の env を起動構成へ自動記載します (投機フラグは立てません)。\n"
@@ -143,8 +145,8 @@ async function calRun(pid, restart, opts) {
     calPoll(true);
     return true;
   } catch (e) {
-    // メモリガードの拒否は理由が長い (必要な空き / 止めるべきもの) ので、消える前に読めるよう長めに出す
-    toast("開始失敗: " + e.message, /空きメモリ/.test(e.message) ? 12000 : 3500);
+    // メモリガードやパラメータ検証の拒否は理由が長いので、消える前に読めるよう長めに出す
+    toast("開始失敗: " + e.message, /空きメモリ/.test(e.message) ? 12000 : e.message.length > 50 ? 9000 : 3500);
     return false;
   }
   finally { d.busy = false; calPoll(true); renderSetup(); }
@@ -223,7 +225,7 @@ function calStatusBadge(r) {
 const CAL_STEP_LABEL = {create: "profile 作成", measure: "measure", review: "review", apply: "apply",
                         parallel: "並列校正",
                         calibrate: "実測調整", speed: "drafter 速度計測",
-                        sweep: "MTP sweep", "calibrate-lookup": "lookup sweep",
+                        sweep: "MTP sweep", "lk-sweep": "CUDA env sweep", "calibrate-lookup": "lookup sweep",
                         "calibrate-multi": "multi 並行校正",
                         auto: "自動選定", "phase-mtp": "MTP 実測", "phase-dspark": "DSpark 実測",
                         "phase-lookup": "lookup 実測", tournament: "決勝"};
@@ -261,6 +263,8 @@ function calPreview(p) {
     return "maya.sh --calibrate --no-start --config <maya-<model>.json>  (起動せず実測 → config へ書き戻し)";
   if (p.backend === "strata" || p.backend === "strata-fork")
     return "strata.py engine calibrate --profile <保存profile> --measure --exclusive --out <report.json> → --review-result → --apply-result";
+  if (p.backend === "llm-server")
+    return "LK_* 環境変数 (GPU MoE ディスパッチ / MoE 分割 / INT8 TC 閾値 / MLA Split-K / DFly2 Graph 等) を座標降下で実測 → 勝者をプロファイルの env へ書き戻し";
   return (ftIsErnie(p.values, p.name)
        ? "single: none / lookup を実測 (auto 選定。ERNIE 5.5 は投機デコード非対応) → 勝者の env を書き戻し / "
        : ftIsInkling(p.values, p.name)
@@ -276,14 +280,14 @@ function renderCalibrate() {
   // setOptions = 顔ぶれが変わらなければ触らない / ドロップダウンを開いている間は組み直さない
   setOptions(sel, ps.length
     ? ps.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(backendById(p.backend)?.name || p.backend)}</option>`).join("")
-    : `<option value="">対象プロファイルがありません (Maya / Strata / FreeToken)</option>`, "cal-profile", renderCalibrate);
+    : `<option value="">対象プロファイルがありません (Maya / Strata / FreeToken / llm-server)</option>`, "cal-profile", renderCalibrate);
   const p = ps.find(x => x.id === sel.value) || null;
   const sess = p ? liveOf(p.id) : null;
   const st = $("#cal-prof-state");
   st.className = "badge " + (sess ? (sess.ready ? "ok" : "warn") : "");
   const sth = `<span class="dot"></span>` + (sess ? (sess.ready ? `稼働中 :${sess.port || "-"}` : "起動中…") : "未起動");
   if (st.innerHTML !== sth) st.innerHTML = sth;
-  $("#cal-prof-note").textContent = !p ? "Maya / Strata / FreeToken のプロファイルを作成してください。"
+  $("#cal-prof-note").textContent = !p ? "Maya / Strata / FreeToken / llm-server のプロファイルを作成してください。"
     : sess ? "実行前に launcher がこのサーバーを停止します (GPU 独占 / その後は再起動は手動)"
     : ($("#cal-restart").checked ? "未起動 → 調整完了後に自動起動します。"
                                  : "未起動 → 調整のみ実行します (完了後は起動タブから開始)");

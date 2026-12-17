@@ -3480,7 +3480,7 @@ def create_app(root: Path) -> FastAPI:
             raise HTTPException(400, "このプロファイルにバックエンドが設定されていません")
         if bid not in CAL_BACKENDS:
             raise HTTPException(400, f"{BACKENDS[bid]['name']} はキャリブレーションに対応していません"
-                                     " (Maya / Strata / FreeToken のプロファイルで実行できます)")
+                                     " (Maya / Strata / FreeToken / llm-server のプロファイルで実行できます)")
         mode = (body.mode or "").strip().lower()
         if mode not in ("", "current", "auto", "single", "multi"):
             raise HTTPException(400, "mode は current / auto / single / multi のいずれかです")
@@ -3572,10 +3572,14 @@ def create_app(root: Path) -> FastAPI:
                  "requirements": spec.get("requirements", ""),
                  "cmake": bool(spec.get("cmake")),
                  "cargo": bool(spec.get("cargo")),
-                 "hy4_profile": ("module/basalt/data/profiles/hy4flash-42x512.prof"
-                                 if bid == "llm-server"
-                                 and (root / "module/basalt/data/profiles/hy4flash-42x512.prof").is_file()
-                                 else ""),
+                 "hy4_profile": (next(
+                     (rel for rel in (
+                         "module/basalt/data/profiles/hy4flash-42x512.prof",
+                         "module/llm-server/refs/basalt/data/profiles/hy4flash-42x512.prof",
+                         "data/profiles/hy4flash-42x512.prof",
+                     ) if (root / rel).is_file()),
+                     "",
+                 ) if bid == "llm-server" else ""),
                  "tools_step": bool(spec.get("tools_step")),
                  "tools_label": spec.get("tools_label", ""),
                  "tool": ("cargo" if spec.get("cargo")

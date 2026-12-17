@@ -152,3 +152,50 @@
 - **Mapped Doorbell + 非同期 CPU→GPU Join 効果 (`T=0.7`)**: OFF `47.00 tok/s` → ON **`50.81 tok/s`**（**+3.81 tok/s / +8.1%**、`cpu_join` ホスト待ち `234 µs → 14 µs`）。
 - **非ピン留め decode PCIe 分散の A/B（`host_pinned=false` 時）**: 4 並列集計が `skip 8`: `64.82 → 73.56 tok/s`、ロスレス: `36.31 → 58.74 tok/s` と CPU 専任が圧倒したため、`--pin-experts` 有効時のみ自動発動へ確定。
 - **`--stage-engram` の A/B（247 GiB RAM 環境）**: ON 時は `274 GiB > 247 GiB` で 6.8 GiB スワップ発生（起動 117 s、`cpu_us/layer=3,446 µs`）、OFF 時は内蔵 `engram-warmer` によりスワップ 0・起動 20 s で定常最高速。
+
+---
+
+## 4. 大容量単一 GPU (RTX PRO 6000 96 GB) + 中容量 RAM (128 GB) / 262K コンテキスト & Think 区間の恒久対策 (2026-12-17)
+
+§0〜§3 が対象とした 24 GB × 2 + 247 GiB RAM 環境とは別に、**RTX PRO 6000 Blackwell (96 GB VRAM) × 1 + 128 GB RAM** 構成・262,144 コンテキスト (`--max-seqs 6..8`) での実機ログから、大容量単一 GPU + 中容量 RAM 特有の複合ボトルネックを特定し、既存施策と重複しない恒久対策を `module/llm-server` および `llm-launcher` 双方へ実装した。
+
+### 4-1. 実機ログから判明した複合ボトルネック
+1. **匿名エキスパート staging / mmap ウォームによる 128 GB RAM ページキャッシュ追い出し (`18 tok/s` → コールド `7 tok/s`)**:
+   - `Hy4-flash-NVFP4.basalt` は `"experts"` `77.84 GiB`（全 `20,992` エキスパート）+ `"engram"` `59.01 GiB` = **`136.85 GiB`** であり、128 GB RAM（実効 ~125 GiB）へ両方を同時に保持できない。
+   - 既定の `stage_experts_in_ram()` が 77.84 GiB の匿名 RAM を消費すると Engram テーブルの ~40 GiB がディスクへ追い出され、さらに `--no-stage-experts` 指定時にも `warm_expert_tier_from_profile` 経由の mmap 読み込みが 77.84 GiB のファイルページキャッシュを解放せず、かつ `--no-stage-experts` 時に `spawn_engram_warmer()` がスキップされていた。その結果、Engram 4 層（1 トークン 64 回・6 トークン検証で 384 回の 4 KiB ランダム参照）で NVMe ページフォルトが発生し、1 ラウンド所要時間がウォーム時の **`21.4 ms` (`65〜76 tok/s`, ピーク `111〜172 tok/s`) → コールド `68.7〜75 ms` (`7〜28 tok/s`)** へ低下した。
+2. **Think (`<think>`) / 長文生成区間における `DraftPolicy` の `k=1` ロックアウト**:
+   - `DraftPolicy` の既定コスト曲線 `PRIOR_SHAPE`（最大 `1.80×`）が CPU オフロード前提だったことに加え、起動直後のコールド Engram 区間（`68〜75 ms/round`）で `w = 3..6` に高コストが記録された後、Engram が温まって `w = 2` だけ `21.4 ms/round` へ短縮されると、`anchor_base_ms()` が古い `w = 3..6` を引きずったまま `can_beat_prefix()` が DFly2 を **`k = 1`（`1.02〜1.50 draft/round`、`mean_committed ≈ 1.80〜1.85`）で恒久打ち切り**し、`w ≥ 3` が二度と再観測されない正帰還ロックアウトが発生していた。
+3. **`ExpertTier` 余剰スロット確保・未利用 D2H DMA・`llm-launcher` CLI 不整合**:
+   - 96 GB GPU では `ExpertTier` が実エキスパート数 `20,992` (`77.84 GiB`) を超える `22,188〜22,315` スロット (`82.7 GiB`) を確保して ~4.9 GiB VRAM を空費し、`--expert-profile` 省略時の全量ウォームも未実装だった。また全エキスパート GPU0 常駐時でも 41 層すべてで `latent` (`m × 1536 × 4 B`) の不要な PCIe D2H DMA が走っていた。
+   - `llm-launcher` 側の `fields/llm-server.json`・`backends.py`・`setup.js` が旧 `--kv-cache-dtype fp8` のまま残り、`llm-server` 現行 CLI (`--kv auto|int8|f16|f32`) と乖離していた。
+
+### [x] 4-2. `module/llm-server` 側の恒久対策
+- **対象**: `crates/basalt/{Cargo.toml,src/load.rs}`, `crates/backend-cuda/src/lib.rs`, `crates/models/src/dfly2.rs`, `crates/engines/src/high_throughput.rs`, `crates/server/src/main.rs`
+- **実施内容**:
+  1. **大容量単一 GPU + 中容量 RAM の自動判定 (`main.rs`, `backend-cuda`)**:
+     - 全エキスパート (`77.84 GiB`) + 推定 KV/Indexer プール + `9 GiB` 余白が GPU 空き VRAM に収まる場合（例: RTX PRO 6000 96 GB）かつホスト `MemTotal < experts + engram + 32 GiB`（`< ~169 GiB`、例: 128 GB RAM）では、`--no-stage-experts` 未指定でも `stage_experts_in_ram()` を自動スキップ（`--pin-experts` / `LK_FORCE_STAGE_EXPERTS=1` で明示強制可能）。
+     - 併せて `CudaBackend::new` が `>= 88 GiB` VRAM GPU（または `LK_GPU_EMBD=1`）で 376 MiB Q8_0 `token_embd` を自動的に GPU GDDR7 常駐化（`LK_GPU_EMBD=0` / `LK_HOST_EMBD=1` でホスト維持可能）し、`embed` と `dfly_head_two_steps` の PCIe 経由参照を排除。
+  2. **`ExpertTier` 上限キャップ (`20,992`) ＋ `.prof` 不要の 100% 自動ウォーム (`backend-cuda`, `basalt`, `main.rs`)**:
+     - `init_expert_tier` 内部でロード済み routed expert blob 数（`20,992`、または `LK_EXPERT_SLOTS` 上書き）により自動確保スロット数を上限キャップし、96 GB GPU で ~4.9 GiB の空費 VRAM を解放。
+     - `slots >= total_routed_experts` かつ未充填スロットが残る場合（`--expert-profile` 省略時を含む）、`Pack::routed_expert_pairs()` + `warm_expert_tier_pairs()` で起動時に全 20,992 エキスパートを 100% GPU 充填。
+  3. **全量 GPU 充填直後の `"experts"` ページキャッシュ 77.84 GiB 解放 ＋ `spawn_engram_warmer()` 遅延起動 (`basalt/load.rs`, `main.rs`)**:
+     - `Pack::release_experts_page_cache()` を追加し、mmap 経由で全 20,992 エキスパートの GPU 転送が完了した直後に `"experts"` セクション限定で `madvise(MADV_DONTNEED)`（interior PTE 解除）＋ `posix_fadvise(POSIX_FADV_DONTNEED)` を実行（`"gguf"` / `"dense"` / `"engram"` は一切触らない）。これにより 128 GB ホストの `MemAvailable` を ~115 GiB へ即時回復。
+     - `--stage-engram` と `spawn_engram_warmer()` を `stage_experts` 分岐から分離し、`experts_staged == false` 時は上記ページキャッシュ解放の直後にバックグラウンド `engram-warmer` を起動して 59.01 GiB Engram テーブルをスワップ 0 で順次キャッシュ化。
+  4. **100% GPU0 ローカル常駐層における 41 層ホスト同期・D2H/H2D の完全排除 (`LK_GPU_MOE_DISPATCH`)**:
+     - `ExpertTier` の `layer_local_count` / `grid_epoch` により全エキスパート GPU0 常駐層を O(1) 判定し、レイヤごとの `[n_experts]` デバイスポインタ＆スケール表（41 層合計 492 KiB）を 1 回だけキャッシュ。
+     - `LK_GPU_MOE_DISPATCH=1`（既定 ON、`"0"` で無効化）時は 1-CTA デバイスグルーピングカーネル `k_pack_local_moe_groups` + `lk_gpu_local_moe_nvfp4` で `d_both` から直接 GPU0 上に `GroupedMeta` を組み、`route_doorbell_wait`・ホストグルーピング・H2D・`cudaEventSynchronize` を 41 層すべてスキップ（`m > 16` prefill でも不要な `latent` D2H をスキップ）。
+  5. **70-SM ハードコード撤廃 & GPU 最適化ノブの `LK_*` 環境変数化 (`lk_cuda.cu`, `backend-cuda`)**:
+     - `lk_gemm_q8_0_i8_tc_multi` (`< 280` → `sm_count * LK_TC_SPLITK_MULT`)・`lk_mla_attention_{f16,i8}` (`< 140` → `sm_count * 2` + `LK_MLA_SPLITK_MULT`)・`lk_dfly_mla_attention`（`dfly2.rs` の `split_k_tier` 境界不変を保ちつつ `LK_MLA_SPLITK_MULT` 適用）・`lk_q8_screen2_argmax`（`SCREEN2_BLOCKS=256` → SM 整合 `LK_SCREEN2_BLOCKS`、188 SM では `376` CTAs = 2 フル波）をすべて SM 数自動適応＋環境変数化。
+     - `LK_MOE_SPLIT_M`（既定 `2`）で `mc <= 2` 軽グループ (`CAP=2` 高 occupancy) と `mc >= 3` 重グループ (`CAP=4/8`) を分割起動し、1 個のホットエキスパートが 45〜90 個の単一トークンエキスパートを 68-reg `CAP=8` へ引き上げる劣化を解消。`LK_MOE_ROW_MULT`（既定 `4`）で SM 波乗数を調整可能に。
+     - `LK_GEMV_ADAPT`（既定 `1`）で 188 SM 上の `n=3072/1536` (`192` CTAs = 51.1% SM 効率) や BF16 ルータ (`128` CTAs) の wave 偏りを自動回避、`LK_Q8_TC_MIN_M`（既定 `7`）で Q8_0 INT8 Tensor Core 切替閾値を調整可能に。すべての真偽値 `LK_*`（`LK_Q8_DP4A`, `LK_DFLY_GRAPH`, `LK_GPU_EMBD`, `LK_DRAFT_GPU_COST` 等）で `"0"` / `"1"` を厳密解釈。
+  6. **`DraftPolicy` 全 VRAM 常駐コスト曲線 ＋ コールドウォームアップ後のロックアウト解消 (`models/dfly2.rs`, `main.rs`)**:
+     - `PRIOR_SHAPE_GPU_RESIDENT = [1.0, 1.0, 1.04, 1.08, 1.12, 1.16, 1.20, 1.25, 1.30]` を導入（全 20,992 エキスパート GPU 常駐時に自動有効化、`LK_DRAFT_GPU_COST=0|1` で明示上書き可）。
+     - `anchor_base_ms()` を直近 24 ラウンド以内の新鮮な窓優先に改め、`observe()` 末尾へ物理ステップ比上限ガードを追加。コールド Engram 学習後に `w=2` が温まっても古い `w ≥ 3` の高コストが引き下げられ、Think / 長文日本語生成でも多トークン投機 (`k = 3..5`) が維持されることを単体テスト 2 本で検証。
+
+### [x] 4-3. `llm-launcher` 側の恒久対策・ワンクリックキャリブレーション統合
+- **対象**: `src/llm_launcher/fields/llm-server.json`, `src/llm_launcher/backends.py`, `src/llm_launcher/calibrate.py`, `src/llm_launcher/app.py`, `src/llm_launcher/static/setup.js`, `src/llm_launcher/static/js/views/{calibrate,setup,profiles,launch}.js`, `tests/test_{calibrate,llm_server_backend,setup_recommend,installs_tool}.py`
+- **実施内容**:
+  - `gen_fields.py --only llm-server` で `fields/llm-server.json` を再生成し、`backends.py`・`setup.js` (`RUNCFG["llm-server"]` / `cfRecommend` / `applyLlmServerDefaults`) を現行 `--kv` (`auto` / `int8` / `f16` / `f32`) へ完全同期（タイト VRAM または `context_len >= 131072` で `int8` を推奨、`.basalt` 既定 `int8`）。
+  - `render_argv()` と `setup.js` に後方互換マイグレーションを実装し、旧 `v1.1.10` プロファイルの `kv_cache_dtype: "fp8"` / `"fp16"` を自動的に `--kv int8` / `--kv f16` へ変換（`llm-server` 本体の fail-closed 仕様を維持）。
+  - `applyLlmServerDefaults()` で単一大容量 GPU (`vram0 >= 88 GiB`) かつ中容量 RAM (`< 192 GiB`) の Hy4 プロファイルに `no_stage_experts = true` を自動設定。`app.py` の `hy4_profile` 探索パスを `module/basalt/...`・`module/llm-server/refs/basalt/...`・`data/profiles/...` の多重候補へ拡張。
+  - **`llm-server` ワンクリック・キャリブレーション追加 (`calibrate.py`, `calibrate.js`, `setup.js`)**: `CAL_BACKENDS` に `"llm-server"` を追加し、`LK_GPU_MOE_DISPATCH` / `LK_MOE_SPLIT_M` / `LK_MOE_ROW_MULT` / `LK_GEMV_ADAPT` / `LK_Q8_TC_MIN_M` / `LK_Q8_DP4A` / `LK_MLA_SPLITK_MULT` / `LK_DFLY_GRAPH` / `LK_SPEC_CONF_THRESH` を座標降下 (+1.5% 採用閾値・並行 2% 悪化ガード・起動ログによる非該当ノブ自動スキップ) で実測し、勝者の `LK_*` 環境変数を `profile["env"]` へ自動書き戻す仕組みを統合（目安 3〜8 分）。

@@ -683,3 +683,23 @@ def test_ernie_kv_bytes_use_dsa_slab_cost_model():
     assert got["plain_bf16"]["bytes"] == 96 * 1024
     assert got["er_ctx"]["rec"]["ctx"] == "524288"
     assert got["plain_ctx"]["rec"]["ctx"] == "262144"
+
+
+def test_llm_server_kv_recommendation_uses_int8_for_long_context_or_tight_vram():
+    """llm-server は grouped-64 int8 KV を採用 (fp8 は非対応)。
+    24GB 級のタイト VRAM、または 96GB でも 128K〜262K 以上の長文では int8 を推奨し、
+    96GB + 32K の余裕構成では auto (既定 FP16) を推奨する。"""
+    got = _run([
+        {"kind": "rec", "name": "pro6000_262k", "backend": "llm-server",
+         "sys": _hw([_gpu(96, cc=12.0)], ram_gib=128),
+         "sel": _sel(ctx="262144", kv="auto", par="6"), "engine": None},
+        {"kind": "rec", "name": "pro6000_32k", "backend": "llm-server",
+         "sys": _hw([_gpu(96, cc=12.0)], ram_gib=128),
+         "sel": _sel(ctx="32768", kv="auto", par="4"), "engine": None},
+        {"kind": "rec", "name": "pro4000_32k", "backend": "llm-server",
+         "sys": _hw([_gpu(24, cc=12.0)], ram_gib=247),
+         "sel": _sel(ctx="32768", kv="auto", par="4"), "engine": None},
+    ])
+    assert got["pro6000_262k"]["rec"]["kv"] == "int8"
+    assert got["pro6000_32k"]["rec"]["kv"] == "auto"
+    assert got["pro4000_32k"]["rec"]["kv"] == "int8"
