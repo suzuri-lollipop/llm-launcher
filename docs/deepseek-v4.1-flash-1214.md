@@ -77,7 +77,7 @@ DeepSeek-V4.1-Flash-1214 はファイルサイズのうち **103〜189 GiB が E
 | **`DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt`** | 314.7 GiB | **188.8 GiB** | ~126 GiB (`Q5_K`) | `PAIR1` routed experts (171.54 GiB, avg 2.70 bpw) + `Q8_0` trunk/head/DSpark | **Mean KL 0.0748** / **Chat KL 0.0536** / **Mean Top-1 90.30%** / **40/40** | **◎** | **○** | **SSD** | **✕** | **Env A / Env B の `.basalt` 最高精度本命** |
 | **`DeepSeek-V4.1-Flash-1214-STQ-1.75bpw.basalt`** | 253.0 GiB | **127.1 GiB** | ~126 GiB (`Q5_K`) | `PAIR1` routed experts (109.89 GiB, avg 1.73 bpw) + `Q8_0` trunk/head/DSpark | Mean KL 0.2068 / Chat KL 0.1623 / Mean Top-1 83.25% / **40/40** | **◎** | **◎** | **◎** | **SSD** | **Env C の最有力本命（60%超 VRAM 常駐）** 兼 Env D の高精度 SSD 3 階層候補 |
 
-> **差別化ポイント**: 本家 Basalt は現状 `STQ` v8 パックで `--gpu-mode peer` を拒否（`split` のみ）かつ標準ビルドが Blackwell (`sm_120`) 限定だが、`llm-server` は自前カーネルにより **Env A での 2GPU compute peer** および **Env D (`sm_86` RTX 3090)** の両方へ展開できる。
+> **差別化ポイント**: 本家 Basalt `v0.8.0` は `STQ` v8 パックで `split` / `peer` の両モードに対応した一方、`Xylolabs STQ-2.7bpw.basalt` 内蔵 DSpark の `blk.0.hc_attn_fn.weight` が `Q8_0` のため既定起動（DSpark 有効）は `not the expected fp32 tensor` で失敗する（`--spec 0` 必須）。また標準ビルドは Blackwell (`sm_120`) 中心だが、`llm-server` は `be.linear` 経由で `Q8_0` mHC をそのまま扱う DSpark ローダと自前カーネルにより、**Env A での 2GPU compute peer + DSpark** および **Env D (`sm_86` RTX 3090)** の両方へ展開できる。
 
 ### 3.4 `AtomicChat`（速度・精度 `.gguf`）
 
@@ -196,8 +196,10 @@ Phase 1〜3 および `llm-launcher` 連携の全コンポーネントを `deeps
 | スケジューラ不変性 + CUDA ⇄ CPU (`deepseek41_scheduler_and_cuda_parity`) | chunked prefill (`cap=5`) + 2 系列バッチ、F32 / MXFP4 | sched: **`0.000e0`** (bit-identical) / CUDA vs CPU: F32 **1.187e-3**, MXFP4 **4.335e-3** (`argmax_mm=0`) |
 | 排他的 VRAM/RAM 配置 + 3 階層 SSD オフロード + `.prof` (`deepseek41_three_tier_offload_and_prof_parity`) | MXFP4 36 エキスパートを 6 VRAM スロット + 6 RAM スロット + SSD 退避（50 SSD reads / 50 evictions）で実行 | 3-tier vs full GPU: **`0.000e0`** (bit-identical) / vs CPU: **4.335e-3** (`argmax_mm=0`) |
 | `.basalt` v8 `STQ-Trellis PAIR1` + `MXFP8` Engram (`deepseek41_basalt_v8_stq_pair1_and_mxfp8_engram_end_to_end`) | v2 `.basalt` コンテナ + `experts.layout` v8 可変ビット幅 (`192..=212`) + `MXFP8` (type 43) Engram + `dspark/gguf` セクション、3 階層 CUDA vs AVX2 `q15` CPU | CUDA vs CPU: **1.331e-4** (mean **2.749e-5**, `argmax_mm=0`) / 単体 CUDA `PAIR1` decode: **6.23e-7**, TC prefill: **1.21e-3** |
+| Clean-Room `DSpark` (`dflash`) + 0-VRAM `SuffixDrafter` (`deepseek41_dspark_and_suffix_speculative_parity`) | 3 段 mHC ブロック投機ドラフタ（`Q8_0` mHC ネイティブ対応）＋ `RadixCache` SWA+DSpark スナップショット復元＋スタンドアロン `SuffixDrafter` | CPU vs CUDA `propose_dspark`: **5/5 トークン一致** (`max_conf_diff = 2.682e-7`) / `spec_k=5` vs `spec_k=0` chunked prefill + RadixCache 復元: **bit-exact** (`hits=16, drafted=52`) / `SuffixDrafter`: **bit-exact** (PASS) |
+| ワイド `k` CUDA デコード GEMV 回帰 (`gemv_wide_k_m1_matches`) | `Q8_0` (`k=20480, n=24` = `dspark.blk.*.hc_*_fn` / `k=15360, n=64`) `m=1,2` および `F32` (`k=15360, n=1088`) `m=1` の 48 KiB 動的共有メモリ上限フォールバック | 全形状 0-smem パスへ安全フォールバックし参照一致 (PASS) |
 | マルチアーキ CUDA リリースビルド | `LK_CUDA_ARCHES="compute_86,code=sm_86;compute_120a,code=sm_120a"` で `server` + `verify` | **`sm_86` (RTX 3090) & `sm_120a` (Blackwell) 両対応ビルド成功** |
-| CI ゲート (`scripts/ci.sh`) + `llm-launcher` pytest | `cargo fmt --check`, `cargo clippy -D warnings` (CPU/CUDA), `cargo test --workspace --release`, `verify sched/check/cross`, `pytest` 72 件 | **ALL GATES PASSED (72/72 pytest PASS)** |
+| CI ゲート (`scripts/ci.sh`) + `llm-launcher` pytest | `cargo fmt --check`, `cargo clippy -D warnings` (CPU/CUDA), `cargo test --workspace --release` (`backend-cuda` 59/59 PASS), `verify sched/check/cross`, `pytest tests/test_llm_server_backend.py` (13/13) | **ALL GATES PASSED** |
 
 ### 起動コマンド例（Env A〜D）
 
@@ -218,3 +220,79 @@ Phase 1〜3 および `llm-launcher` 連携の全コンポーネントを `deeps
   --expert-profile data/profiles/deepseek41-1214.prof \
   --port 8080
 ```
+
+---
+
+## 8. 実機ベンチマーク記録（1M / Native FP4-FP8 KV コンテキスト）
+
+計測環境 **Env A**: 2× NVIDIA RTX PRO 4000 Blackwell (24 GB VRAM × 2, `sm_120`, CUDA 13.2) + Dual Xeon E5-2699 v4 (44 cores / 88 threads, 2 NUMA) + RAM 256 GB (247 GiB)。  
+対象パック: `Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt` — `DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt` (314.7 GiB, STQ-Trellis v8 `PAIR1`, `Q8_0` trunk/DSpark, `Q6_K` head, `Q5_K` Engram)。  
+計測スクリプト: `bench_dsv41.py all`（単独 4 ケース `temperature=0.0` + 並列 `c=2` staggered / `c=4` `temperature=0.6`, 共有システムプロンプト ~350 tok）。
+
+### 8.1 Basalt `v0.8.0` (`e9411f12b`) ベースライン（1M / `--kv fp8` / `--gpu 0,1 --gpu-mode split`）
+
+- **既定起動（DSpark 有効）の挙動**:
+  - レイヤ分割 `0..19` (CUDA0) / `20..39 + head + drafter` (CUDA1)、1M `--kv fp8` (`0.97 GiB`) の計画までは通過した直後、内蔵 `dspark/gguf` のロードで以下エラーにより終了（exit code 1）:
+    `basalt: error: dspark: blk.0.hc_attn_fn.weight is not the expected fp32 tensor`
+  - 原因: `Xylolabs STQ-2.7bpw.basalt` の `dspark/gguf` セクションでは `blk.{0,1,2}.hc_{attn,ffn}_fn.weight` (`[20480, 24]`) が `Q8_0` 量子化で格納されているため、F32 を要求する上流 Basalt `v0.8.0` の DSpark ローダと非互換。
+- **`--spec 0` 起動構成（ベースライン計測条件）**:
+  - コマンド: `bin/basalt serve DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt --alias deepseek41 --host 127.0.0.1 --port 18080 --gpu 0,1 --gpu-mode split --max-context 1048576 --kv fp8 --spec 0 --max-running 4 --stall-seconds 300 --health-loading 503`
+  - 起動時間: **91.7 s**（`loaded 179.4 GiB 95.2s`、dense `7.86 GiB`、`1M --kv fp8` 理論上限 `0.97 GiB`）
+  - 配置・メモリ:
+    - GPU0: `23,354 MiB` 使用（レイヤ `0..19`、VRAM エキスパートティア `17.88 GiB` = `1,580` スロット = 平均 `79/384` per layer、21%）
+    - GPU1: `23,391 MiB` 使用（レイヤ `20..39 + head`、VRAM エキスパートティア `17.65 GiB` = `1,560` スロット = 平均 `78/384` per layer、20%）
+    - 合計 VRAM エキスパート: **`3,140` スロット (`35.53 GiB`)**（可変バイト幅パッキング）、RAM エキスパート: `171.6 GiB` (`384/384` 全常駐、file spill `0`)、CPU プール `43 workers`
+    - 実行後 `basalt` プロセス: `VmRSS = 181.98 GB` / **`VmSwap = 0 kB`**
+
+| ベンチマーク項目 | prompt / comp | TTFT | Prefill tok/s | Decode tok/s | Total / Wall | 備考 (`hit` / `pcie`) |
+| :--- | --: | --: | --: | --: | --: | :--- |
+| `math_warm` (greedy) | 43 / 24 | 3.19 s | 13.5 | **20.41** | 4.32 s | `hit=83.2%`, `pcie=6.6%` (`391`) |
+| `japanese_256` (greedy) | 88 / 256 | 2.22 s | 39.6 | **26.66** | 11.79 s | `hit=90.2%`, `pcie=3.0%` |
+| `python_256` (greedy) | 62 / 256 | 2.44 s | 25.4 | **24.15** | 13.00 s | `hit=88.1%`, `pcie=3.9%` |
+| `long_prefill` (greedy) | 3,735 / 128 | 6.86 s | **544.5** | **21.62** | 12.73 s | `hit=87.2%`, `pcie=4.4%` (`StqPeerPrefill`) |
+| `parallel_c2_staggered` (`temp=0.6`) | 377–382 / 256 | 5.56 / 10.98 s | — | avg **14.23** / agg **13.98** | 18.31 s | `hit=84.8–84.9%`, `pcie=5.5%` (steady `28 tok/s`) |
+| `parallel_c4` (`temp=0.6`) | 377–382 / 512 | 5.68–17.29 s | — | avg **9.74** / agg **18.66** | 27.44 s | `hit=83.2–83.6%`, `pcie=6.2–6.3%` (steady `38 tok/s`, r1 は `376c` プレフィックス再利用) |
+
+### 8.2 `llm-server` 1M / `--kv fp4` 参照ベースライン（DSpark 導入前、`--spec 0`）
+
+- 起動条件: `--backend cuda --host-experts --kv fp4 --context-len 1048576 --kv-blocks 65536 --max-seqs 4 --ram-reserve-mib 4096 --expert-profile deepseek41-1214.prof`
+- 起動時間: **63 s**、KV 確保後の GPU0 空き VRAM `13.90 GiB`
+- 配置・メモリ: GPU0 `762` スロット + Peer GPU1 `1,497` スロット = 合計 **`2,259` スロット (`34.22 GiB`)**（固定 max-blob `15.51 MiB` 割当）、RAM エキスパート `15,360` (`171.55 GiB`)、`ssd_cold_experts = 0`、`ssd_reads = 0`、`VmSwap = 0 kB`
+- 実測速度（DSpark 導入前）: 単独デコード **4.05 tok/s**（TTFT `2.47 s`、`tier hit rate 46.1% → 61.4%`）
+
+### 8.3 `llm-server` 1M / `--kv fp4` + Clean-Room `DSpark` (`--draft-experts 32`) + `SuffixDrafter`
+
+- **起動構成**:
+  - コマンド: `./module/llm-server/target/release/llm-server --model DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt --backend cuda --host-experts --kv fp4 --context-len 1048576 --kv-blocks 65536 --max-seqs 4 --decode-prefill-tokens 16 --decode-prefill-interval 2 --ram-reserve-mib 4096 --draft-experts 32 --expert-profile deepseek41-1214.prof --host 127.0.0.1 --port 18080`
+  - 起動時間: **65.7 s**（内蔵 `dspark/gguf` 474 テンソル / **`2.316 GiB`** を `0.43 s` でロード；上流 Basalt `v0.8.0` が `Q8_0` mHC で起動失敗する同パック上でネイティブ稼働）
+  - 配置・メモリ:
+    - 1M `--kv fp4` + DSpark 確保後の GPU0 空き VRAM: `11.43 GiB`
+    - 合計 VRAM エキスパート: GPU0 `599` スロット + Peer GPU1 `1,497` スロット = **`2,096` スロット (`31.75 GiB`)**（固定 max-blob `15.51 MiB` 割当）
+    - RAM エキスパート: `15,360` (`171.55 GiB`)、`ssd_cold_experts = 0`、`ssd_reads = 0`
+    - 実行後使用量: GPU0 `22,550 MiB` / GPU1 `23,973 MiB`、`llm-server` プロセス `VmRSS = 183.63 GiB` (`192,554,060 kB`) / **`VmSwap = 0 kB`**、`schedule failed = 0`
+
+| ベンチマーク項目 | prompt / comp | TTFT | Prefill tok/s | Decode tok/s | Total / Wall | DSpark 採択・備考（区間 / 累計） |
+| :--- | --: | --: | --: | --: | --: | :--- |
+| `math_warm` (greedy) | 43 / 24 | 4.15 s | 10.4 | **4.38** | 9.40 s | `391`、req `accept=56.0%` / `mean_committed=2.40` |
+| `japanese_256` (greedy) | 88 / 256 | 2.79 s | 31.5 | **4.87** | 55.18 s | req `accept=61.1%` / `1.84`（累計 `60.5%`）、`tier_hit=64.3%` |
+| `python_256` (greedy) | 62 / 256 | 6.40 s | 9.7 | **5.68** | 51.34 s | req **`accept=86.5%` / `4.47`**（累計 `73.9%` / `2.60`、**+40%** vs `--spec 0`） |
+| `long_prefill` (greedy) | 3,735 / 128 | 60.40 s | **61.8** | **4.18** | 90.76 s | req `accept=53.7%` / `2.65`（累計 `68.9%` / `2.61`） |
+| `parallel_c2_staggered` (`temp=0.6`) | 377–382 / 256 | 7.93 / 11.55 s | — | avg **2.33** / agg **3.85** | 66.49 s | batch `accept=38.5%` / `2.40`（累計 `56.9%` / `2.55`） |
+| `parallel_c4` (`temp=0.6`) | 377–382 / 512 | 1.07–14.71 s | — | avg **1.61** / agg **5.56** | 92.04 s | batch `accept=42.3%` / `2.20`（累計 `51.1%` / `2.41`）、`r0` は RadixCache+DSpark 復元で `TTFT=1.07s` |
+
+### 8.4 3 構成比較サマリと次段の高速化ボトルネック
+
+| 比較項目 | Basalt `v0.8.0` (`1M/fp8`, `--spec 0`) | `llm-server` (`1M/fp4`, `--spec 0`) | `llm-server` (`1M/fp4` + Clean-Room `DSpark` 32 exp + `SuffixDrafter`) |
+| :--- | :--- | :--- | :--- |
+| 起動時間 | 91.7 s | **63.0 s** | **65.7 s**（DSpark ロード `0.43 s`） |
+| `STQ-2.7bpw` 内蔵 DSpark (`Q8_0` mHC) | 起動不可 (`fp32` 要求エラー) | 無効 (`--spec 0`) | **ネイティブ稼働 (`2.316 GiB`, 採択率 `51–86.5%`)** |
+| GPU エキスパート配置 (`tier_hit_rate`) | **`3,140` スロット** 可変パッキング (`83.2–90.2%`) | `2,259` スロット 固定 max-blob (`46.1–61.4%`) | `2,096` スロット 固定 max-blob (`45.7–64.3%`) |
+| 単独デコード (`math` / `jp` / `python`) | **20.41 / 26.66 / 24.15 tok/s** | 4.05 tok/s (参照) | **4.38 / 4.87 / 5.68 tok/s**（最大 **+40%** 改善） |
+| 長文プレフィル (`3,735 tok`) | **544.5 tok/s** (TTFT `6.86 s`) | — | 61.8 tok/s (TTFT `60.40 s`) / decode `4.18 tok/s` |
+| 並列 `C=2` / `C=4` (aggregate) | **13.98 / 18.66 tok/s** (steady `28 / 38`) | — | 3.85 / 5.56 tok/s (`RadixCache` プレフィックス再利用確認) |
+| メモリ健全性 (`VmSwap` / `ssd_reads`) | `0 kB` / `0` | `0 kB` / `0` | **`0 kB` / `0`** |
+
+**実測ログから確定した次段（優先度 2〜4）の主要ボトルネック**:
+1. **可変サイズ STQ スロットパッキング（最優先）**: `llm-server` は全エキスパートを最大サイズ `15.51 MiB` の均一スロットで確保しているため `2,096` スロット（`tier_hit_rate = 45.7–64.3%`）に留まる。Basalt 同等の可変サイズパッキングを導入すると `~3,100` スロット（`83–90%` ヒット）へ拡大し、PCIe ミス転送量を約 1/3〜1/4 に圧縮できる。
+2. **CPU + PCIe ハイブリッド MoE デコード有効化（`cpu_pairs = 0` 解消）**: 計測ログ上で全エキスパートミスが PCIe 経由 GPU 実行（`cpu_pairs = 0`, `pcie_dec_exp = 71,680`）となっており、Dual Xeon 44 コアの AVX2 `PAIR1` CPU 実行と PCIe 転送を並列分割するハイブリッドパスを STQ に適用すれば、単独・並列双方のデコード帯域を大幅に底上げできる。
+3. **Peer GPU 並列プレフィル（`StqPeerPrefill` 相当）**: `long_prefill` の `61.8 tok/s` vs Basalt `544.5 tok/s` の差は、Peer GPU1 常駐エキスパートの分散プレフィル計算およびバッチ TC GEMM 化の有無に起因するため、2GPU 分散プレフィル経路の導入が長文 TTFT 短縮に最も効く。

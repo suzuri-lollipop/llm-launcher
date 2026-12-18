@@ -1787,10 +1787,14 @@ function cfRecommend(backend, hw, sel, engine, ctxList, model) {
   else if (backend === "strata" || backend === "maya")
     rec.kv = tight ? { v: "int8", why: `${vramTxt} はタイト → メモリ半減` }
            : { v: "fp16", why: `${vramTxt} に余裕 → 品質優先` };
-  else if (backend === "llm-server")
-    rec.kv = (tight || ctxN >= 131072)
-      ? { v: "int8", why: `${vramTxt} / ${CF_TOK(ctxN)} — grouped-64 int8 KV (262K ≒ 2.2GiB) と SWA リング KV で圧縮し GPU エキスパート常駐枠を最大化` }
-      : { v: "auto", why: `エンジン既定 (FP16 KV + SWA リング KV)` };
+  else if (backend === "llm-server") {
+    const isDsv41 = !!(model && /deepseek[-_.]?v?4(?:\.1)?|deepseek41/i.test(String(model.id || model.name || model.repo_id || "")));
+    rec.kv = isDsv41
+      ? { v: "fp4", why: `DeepSeek-V4.1 ネイティブ FP4/FP8 KV (MXFP8 窓 + NVFP4 圧縮 KV + MXFP4 インデクサ、920 B/tok → 1M ≒ 0.92 GiB)` }
+      : (tight || ctxN >= 131072)
+        ? { v: "int8", why: `${vramTxt} / ${CF_TOK(ctxN)} — grouped-64 int8 KV (262K ≒ 2.2GiB) と SWA リング KV で圧縮し GPU エキスパート常駐枠を最大化` }
+        : { v: "auto", why: `エンジン既定 (FP16 KV + SWA リング KV)` };
+  }
   else if (backend === "basalt")
     /* 家系が受け付ける形式のみから選ぶ (不正値はエンジンが起動を拒否する)。
        タイトなら圧縮形式を先頭に探す — Hy4-flash / Gemma 4 は fp8 が圧縮の受け口で
@@ -2100,9 +2104,9 @@ const RUNCFG = {
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
     kv:  { key: "kv", label: "KV キャッシュ形式",
-           hint: "KV キャッシュの格納精度です。int8 (grouped-64 対称量子化) で 262K コンテキストも約 2.2 GiB に圧縮し、GPU エキスパート常駐枠を最大化します",
-           opts: [["auto", "auto", "既定 (FP16)"], ["int8", "int8", "省 VRAM"],
-                  ["f16", "f16", ""], ["f32", "f32", "検証用"]], cur: v => v || "auto" },
+           hint: "KV キャッシュの格納精度です。DeepSeek-V4.1 はネイティブ fp4 (MXFP8 窓 + NVFP4 圧縮 KV, 920 B/tok) で 1M 文脈も約 0.92 GiB、Hy4 等は int8 (grouped-64) で 262K 約 2.2 GiB に圧縮します",
+           opts: [["auto", "auto", "既定"], ["fp4", "fp4", "DeepSeek V4.1 ネイティブ"],
+                  ["int8", "int8", "省 VRAM"], ["f16", "f16", ""], ["f32", "f32", "検証用"]], cur: v => v || "auto" },
     par: { key: "max_seqs", label: "並列数 (同時リクエスト数)",
            hint: "継続的バッチングで同時に処理するリクエスト数の上限です (Hy4-flash は 4〜8 目安)",
            opts: [["1", "1", ""], ["2", "2", ""], ["4", "4", ""],
@@ -2888,7 +2892,9 @@ function applyLlmServerDefaults(vals, on, mp) {
     const legacyKv = String(vals.kv_cache_dtype || "").trim().toLowerCase();
     if (!String(vals.kv || "").trim()) {
       vals.kv = legacyKv === "fp16" ? "f16"
-        : (legacyKv === "f32" || legacyKv === "auto" || legacyKv === "f16" ? legacyKv : "int8");
+        : (legacyKv === "f32" || legacyKv === "auto" || legacyKv === "f16" || legacyKv === "fp4"
+          ? legacyKv
+          : (isDeepSeek41 ? "fp4" : "int8"));
       if (on) on.kv = true;
     }
     if ("kv_cache_dtype" in vals) delete vals.kv_cache_dtype;
@@ -2921,18 +2927,34 @@ function applyLlmServerDefaults(vals, on, mp) {
     }
     if (isDeepSeek41) {
       const gpus = (W.hw && W.hw.gpus) || [];
-      const totalVramMib = gpus.reduce((s, g) => s + (Number(g.memory_total_mib || g.vram_mib || 0) || 0), 0);
-      const ramGb = Number((W.hw && (W.hw.ram_gb || W.hw.mem_total_gb)) || 0)
+      const totalVramGiB = gpus.reduce(
+        (s, g) => s + (Number(g.vramGiB) || (Number(g.memory_total_mib || g.vram_mib || 0) / 1024) || 0),
+        0,
+      );
+      const ramGiB = Number((W.hw && (W.hw.ramGiB || W.hw.ram_gb || W.hw.mem_total_gb)) || 0)
         || (Number((W.hw && W.hw.ram_mib) || 0) / 1024);
-      // 64 GB RAM 帯 (Env C / Env D) では OOM 回避のため RAM 予約を 6 GiB に広げる
+      // 64 GB RAM 帯 (Env C / Env D) は 6 GiB、128-256 GB RAM 帯は Engram ページキャッシュ保護のため 16 GiB を予約
       if (!String(vals.ram_reserve_mib || "").trim()) {
-        vals.ram_reserve_mib = (ramGb > 0 && ramGb <= 80) ? "6144" : "4096";
+        vals.ram_reserve_mib = (ramGiB > 0 && ramGiB <= 80)
+          ? "6144"
+          : ((ramGiB > 80 && ramGiB <= 288) ? "16384" : "4096");
         if (on) on.ram_reserve_mib = true;
       }
       // 24 GB 単 GPU (RTX 3090 等 = Env D) はドラフタの VRAM 占有を避け --spec 0 を推奨
-      if (totalVramMib > 0 && totalVramMib <= 28672 && !String(vals.spec || "").trim()) {
+      if (totalVramGiB > 0 && totalVramGiB <= 28 && !String(vals.spec || "").trim()) {
         vals.spec = "0";
         if (on) on.spec = true;
+      }
+      // context_len 未指定時は 1M context vs 1024 blocks 不整合を防ぐため実用上限と kv_blocks を自動付与
+      if (!String(vals.context_len || "").trim()) {
+        const defaultCtx = (totalVramGiB > 0 && totalVramGiB <= 28) ? 32768 : 65536;
+        const bs = parseInt(String(vals.block_size || ""), 10) || 16;
+        vals.context_len = String(defaultCtx);
+        if (on) on.context_len = true;
+        if (!String(vals.kv_blocks || "").trim()) {
+          vals.kv_blocks = String(Math.ceil(defaultCtx / bs));
+          if (on) on.kv_blocks = true;
+        }
       }
     }
   }

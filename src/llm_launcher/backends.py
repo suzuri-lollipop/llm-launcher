@@ -852,24 +852,27 @@ def build_llm_server() -> dict[str, Any]:
     fields = [
         F("--model", "モデル (.gguf / .basalt)",
           placeholder="GGUF (分割は先頭シャード) または .basalt ファイル",
-          help="GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等) または Basalt .basalt v2 パック (Hy4-flash)"),
+          help="GGUF v3 (Llama / Qwen2・3・4 / DeepSeek-V4.1 / Mistral / MoE 等) または Basalt .basalt v2/v3 パック (Hy4-flash / DeepSeek-V4.1-Flash)"),
         F("--tokenizer", "トークナイザーディレクトリ (任意)",
           placeholder="空 = モデル内蔵トークナイザー",
           help="HF トークナイザーディレクトリ (tokenizer.json)。省略時はモデル内蔵語彙を使用"),
+        F("--mmproj", "外部 Vision プロジェクタ (.gguf・任意)",
+          placeholder="空 = パック内蔵 vision/mmproj を自動読込",
+          help="マルチモーダル画像入力用の外部 mmproj GGUF。省略時は .basalt 内蔵 vision/mmproj を自動使用"),
         F("--chat-template", "チャットテンプレート (Jinja・任意)",
           placeholder="空 = モデル既定"),
         F("--device", "CUDA デバイス番号", section="parallel", placeholder="0"),
-        F("--kv", "KV キャッシュ精度", section="sched", choices=["auto", "f16", "int8", "f32"],
-          placeholder="auto",
-          help="KV キャッシュの格納精度: auto (MLA/DeepSeek41 は f16・標準は f32) / int8 (262k 向け grouped-64 対称 INT8) / f16 / f32"),
         F("--context-len", "最大コンテキスト長", section="sched", placeholder="空 = モデル既定"),
         F("--max-seqs", "最大同時リクエスト数", section="sched", placeholder="空 = 既定 (32)"),
         F("--kv-blocks", "KV ブロック数", section="sched",
           placeholder="空 = 自動 (tokens = blocks × block-size)"),
         F("--block-size", "KV ブロックサイズ", section="sched", placeholder="空 = 既定 (16)"),
         F("--kv", "KV キャッシュ精度", section="cache",
-          choices=["auto", "int8", "f16", "f32"], default="auto",
-          help="CUDA: KV キャッシュ格納形式 (auto = 既定 FP16 / int8 = grouped-64 対称量子化・262K 等の長文省 VRAM 推奨 / f16 / f32)"),
+          choices=["auto", "fp4", "fp8", "int8", "f16", "f32"], default="auto",
+          help="CUDA: KV キャッシュ格納形式 (auto = DeepSeek41 は fp4・MLA は f16・標準は f32 / "
+               "fp4 = DeepSeek-V4.1 ネイティブ MXFP8 窓 + NVFP4 圧縮 KV + MXFP4 インデクサ (920 B/tok, 1M 文脈 ≒ 0.92 GiB) / "
+               "fp8 = ネイティブ FP8 E4M3 KV (Hy4/標準向け) / "
+               "int8 = grouped-64 対称量子化 / f16 / f32)"),
         F("--max-batched-tokens", "1ステップ総トークン予算", section="sched", placeholder="空 = 既定 (4096)"),
         F("--max-prefill-tokens", "1ステップ prefill 予算", section="sched", placeholder="空 = 既定 (3072)"),
         F("--chunk-cap", "リクエスト単位 chunk 上限", section="sched", placeholder="空 = 既定 (1024)"),
@@ -918,6 +921,12 @@ def build_llm_server() -> dict[str, Any]:
         F("--dspark", "外部 DSpark ドラフタ (.gguf・任意)", section="exec",
           placeholder="DeepSeek-V4.1-Flash 用外部 DSpark GGUF パス",
           help="DeepSeek-V4.1-Flash 用 3-stage DSpark 投機的デコードドラフタ (.gguf)"),
+        F("--draft-experts", "DSpark ドラフタ常駐エキスパート数/段", section="exec",
+          placeholder="空 = 既定 (32 / 128, 約 2.31 GiB VRAM) / 0 = 全 128 常駐",
+          help="DeepSeek-V4.1-Flash DSpark の各ステージで GPU 0 VRAM に保持する上位エキスパート数 (32 推奨)"),
+        F("--dspark-profile", "DSpark ルーティングプロファイル (.prof・任意)", section="exec",
+          placeholder="空 = 内蔵 3x128 ランキング",
+          help="DSpark の 3x128 エキスパート保持順位を上書きする Basalt 互換 .prof パス"),
         F("--route-tail-skip", "損失的ルーティング: tail-skip 順位", section="exec",
           placeholder="0 = 無効 / Hy4-flash (top-16) 推奨は 8 (4 以下は非推奨)",
           help="CUDA decode 窓限定: 非常駐エキスパートの順位が R 以下 (0 始まり) ならスキップ。"
@@ -982,11 +991,12 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
                "cors_origin", "image_url_host", "image_dir", "script",
                "max_context", "kv", "ple_io"},
     # llm-server: エンジン既定値に任せる任意項目は既定 OFF (--backend は既定 ON で cuda/cpu を明示)
-    "llm-server": {"tokenizer", "chat_template", "device", "kv", "kv_blocks", "block_size",
+    "llm-server": {"tokenizer", "mmproj", "chat_template", "device", "kv", "kv_blocks", "block_size",
                    "context_len", "max_seqs", "max_batched_tokens", "max_prefill_tokens",
                    "chunk_cap", "decode_prefill_tokens", "decode_prefill_interval",
                    "threads", "expert_slots", "vram_reserve_mib", "ram_reserve_mib",
                    "expert_profile", "record_expert_profile", "dspark",
+                   "draft_experts", "dspark_profile",
                    "route_tail_skip", "route_prior", "spec"},
 }
 
@@ -1794,13 +1804,15 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
     return cfg
 
 
-def _normalize_llm_server_kv(raw: str) -> str:
-    """llm-server の旧プロファイル値 (fp8 / fp16) を現行 --kv (int8 / f16) へ正規化する。"""
+def _normalize_llm_server_kv(raw: str, *, legacy: bool = False) -> str:
+    """llm-server の KV 精度値を正規化する（旧 kv_cache_dtype=fp8 は互換のため int8 へ移行、明示 --kv fp8 はネイティブ FP8 のまま保持）。"""
     low = raw.lower()
-    if low == "fp8":
+    if legacy and low == "fp8":
         return "int8"
     if low == "fp16":
         return "f16"
+    if low in ("nvfp4", "mxfp4"):
+        return "fp4"
     return raw
 
 
@@ -1912,13 +1924,15 @@ def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str
                 elif not bool(on.get(key, field.get("default_on", True))):
                     continue
             val = values.get(key)
+            from_legacy_kv = False
             if backend.get("id") == "llm-server" and key == "kv" and not str(val or "").strip():
                 val = values.get("kv_cache_dtype")
+                from_legacy_kv = val is not None
             if val is None:
                 continue
             sval = str(val).strip()
             if backend.get("id") == "llm-server" and key == "kv" and sval:
-                sval = _normalize_llm_server_kv(sval)
+                sval = _normalize_llm_server_kv(sval, legacy=from_legacy_kv)
             if field["type"] == "bool":
                 if sval.lower() in TRUTHY:
                     argv.append(field["flag"])

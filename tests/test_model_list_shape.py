@@ -58,10 +58,13 @@ def test_scanners_agree_on_weights_criteria(tmp_path: Path):
 
 
 def test_wizard_local_list_uses_loadable_shape():
-    # バックエンド別の形: basalt = .basalt / llama.cpp = gguf / 他 = 汎用重み
-    assert 'const shape = W.backend === "basalt" ? "basalt" : (W.backend === "llamacpp" ? "gguf" : "");' in WIZARD_JS
+    # バックエンド別の形: basalt = .basalt / llama.cpp = gguf / llm-server = gguf+basalt / 他 = 汎用重み
+    assert 'const shape = W.backend === "basalt" ? "basalt"' in WIZARD_JS
+    assert 'W.backend === "llamacpp" ? "gguf"' in WIZARD_JS
+    assert 'W.backend === "llm-server" ? "gguf+basalt" : ""' in WIZARD_JS
     assert ": m.has_weights));" in WIZARD_JS          # 他バックエンドは汎用重みのみ
     assert 'shape === "basalt" ? (m.basalt || []).length' in WIZARD_JS  # basalt は pack から
+    assert 'shape === "gguf+basalt" ? ((m.gguf || []).length || (m.basalt || []).length)' in WIZARD_JS
     # pack 名の suffix は basalt バックエンドのときだけ (他で basalt 名を見せない)
     assert 'W.backend === "basalt" && (m.basalt || []).length' in WIZARD_JS
 

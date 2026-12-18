@@ -49,6 +49,9 @@ def test_table_matches_clap_args_in_submodule():
     assert table["--ram-reserve-mib"]["default"] == 4096
     assert table["--record-expert-profile"]["type"] == "str"
     assert table["--dspark"]["type"] == "str"
+    assert table["--draft-experts"]["type"] == "int"
+    assert table["--dspark-profile"]["type"] == "str"
+    assert table["--mmproj"]["type"] == "str"
     assert table["--kv"]["type"] == "str"
     assert table["--kv"]["default"] == "auto"
     assert table["--no-decode-pcie-split"]["type"] == "bool"
@@ -87,11 +90,14 @@ def test_llm_server_meta_and_model_list():
 
 def test_required_and_default_off_fields():
     b = backends.BACKENDS["llm-server"]
+    keys = [f["key"] for f in b["fields"]]
+    assert len(keys) == len(set(keys)), f"duplicate field keys: {[k for k in keys if keys.count(k) > 1]}"
     assert {f["key"] for f in b["fields"] if f.get("required")} == {"model", "host", "port"}
     off = {f["key"] for f in b["fields"] if f.get("default_on") is False}
-    for key in ("tokenizer", "device", "kv_blocks", "kv", "context_len", "max_seqs",
+    for key in ("tokenizer", "mmproj", "device", "kv_blocks", "kv", "context_len", "max_seqs",
                 "decode_prefill_tokens", "decode_prefill_interval",
                 "ram_reserve_mib", "record_expert_profile", "dspark",
+                "draft_experts", "dspark_profile",
                 "expert_profile", "route_tail_skip", "route_prior", "spec"):
         assert key in off
     # --backend は既定 ON (cuda / cpu を明示)
@@ -137,6 +143,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "route_tail_skip": "8",
             "no_decode_pcie_split": True,
             "no_suffix_draft": True,
+            "draft_experts": "32",
             "host": "0.0.0.0",
             "port": "8090",
         },
@@ -148,6 +155,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "decode_prefill_interval": True,
             "kv": True,
             "route_tail_skip": True,
+            "draft_experts": True,
         },
     }
     argv2 = backends.render_argv(b, p_hy4, python="py", binary=bin_path, root=Path("/r"))
@@ -156,8 +164,10 @@ def test_render_argv_gguf_and_basalt_profiles():
     assert argv2[argv2.index("--max-seqs") + 1] == "8"
     assert argv2[argv2.index("--decode-prefill-tokens") + 1] == "16"
     assert argv2[argv2.index("--decode-prefill-interval") + 1] == "2"
+    assert argv2.count("--kv") == 1
     assert argv2[argv2.index("--kv") + 1] == "int8"
     assert argv2[argv2.index("--route-tail-skip") + 1] == "8"
+    assert argv2[argv2.index("--draft-experts") + 1] == "32"
     assert "--no-decode-pcie-split" in argv2
     assert "--no-suffix-draft" in argv2
 
@@ -176,7 +186,7 @@ def test_render_argv_migrates_legacy_kv_cache_dtype():
         "on": {"backend": True, "kv_cache_dtype": True},
     }
     argv = backends.render_argv(b, p_fp8, python="py", binary=bin_path, root=Path("/r"))
-    assert "--kv" in argv
+    assert argv.count("--kv") == 1
     assert argv[argv.index("--kv") + 1] == "int8"
     assert "--kv-cache-dtype" not in argv
 
@@ -191,6 +201,7 @@ def test_render_argv_migrates_legacy_kv_cache_dtype():
         "on": {"backend": True, "kv_cache_dtype": True},
     }
     argv16 = backends.render_argv(b, p_fp16, python="py", binary=bin_path, root=Path("/r"))
+    assert argv16.count("--kv") == 1
     assert argv16[argv16.index("--kv") + 1] == "f16"
 
     p_off = {
@@ -205,6 +216,37 @@ def test_render_argv_migrates_legacy_kv_cache_dtype():
     }
     argv_off = backends.render_argv(b, p_off, python="py", binary=bin_path, root=Path("/r"))
     assert "--kv" not in argv_off
+
+    kv_fld = next(f for f in b["fields"] if f["key"] == "kv")
+    assert "fp4" in kv_fld["options"]
+    assert "fp8" in kv_fld["options"]
+    p_fp4 = {
+        "values": {
+            "model": "/models/DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt",
+            "backend": "cuda",
+            "kv": "fp4",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv": True},
+    }
+    argv_fp4 = backends.render_argv(b, p_fp4, python="py", binary=bin_path, root=Path("/r"))
+    assert argv_fp4.count("--kv") == 1
+    assert argv_fp4[argv_fp4.index("--kv") + 1] == "fp4"
+
+    p_native_fp8 = {
+        "values": {
+            "model": "/models/Hy4-flash-NVFP4.basalt",
+            "backend": "cuda",
+            "kv": "fp8",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv": True},
+    }
+    argv_fp8 = backends.render_argv(b, p_native_fp8, python="py", binary=bin_path, root=Path("/r"))
+    assert argv_fp8.count("--kv") == 1
+    assert argv_fp8[argv_fp8.index("--kv") + 1] == "fp8"
 
 
 def test_render_argv_requires_binary():

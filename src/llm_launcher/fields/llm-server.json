@@ -46,9 +46,19 @@
   "help": "CUDA device index.",
   "type": "int"
  },
+ "--draft-experts": {
+  "aliases": [],
+  "help": "DSpark drafter experts kept per stage on DeepSeek-V4.1-Flash (default: 32; pass 0 for all 128).",
+  "type": "int"
+ },
  "--dspark": {
   "aliases": [],
   "help": "External DSpark speculative drafter GGUF file (DeepSeek-V4.1-Flash).",
+  "type": "str"
+ },
+ "--dspark-profile": {
+  "aliases": [],
+  "help": "Optional 3x128 Basalt routing profile (.prof) overriding the built-in DSpark expert ranking.",
   "type": "str"
  },
  "--expert-profile": {
@@ -79,7 +89,7 @@
  "--kv": {
   "aliases": [],
   "default": "auto",
-  "help": "KV cache storage dtype: auto, f32, f16, or int8 (grouped-64 symmetric).",
+  "help": "KV cache storage dtype: auto, fp4 (DeepSeek-V4.1 native MXFP8+NVFP4+MXFP4), fp8 (native E4M3), int8, f16, or f32.",
   "type": "str"
  },
  "--kv-blocks": {
@@ -101,6 +111,11 @@
   "aliases": [],
   "help": "Max concurrent sequences.",
   "type": "int"
+ },
+ "--mmproj": {
+  "aliases": [],
+  "help": "External multimodal vision projector GGUF (`mmproj`). Auto-loaded from `.basalt` packs that embed `vision/mmproj` when omitted.",
+  "type": "str"
  },
  "--model": {
   "aliases": [],
@@ -178,7 +193,7 @@
  },
  "--spec": {
   "aliases": [],
-  "help": "Maximum DFly2 / in-file MTP speculative draft tokens per round (default: 5 for `.basalt` DFly2, 4 for Qwen4 MTP; pass `--spec 0` to disable).",
+  "help": "Maximum DFly2 / DSpark / in-file MTP speculative draft tokens per round (default: 5 for DFly2 / DSpark, 4 for Qwen4 MTP or standalone DeepSeek41 SuffixDrafter; pass `--spec 0` to disable).",
   "type": "int"
  },
  "--stage-engram": {
