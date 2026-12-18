@@ -15,6 +15,7 @@ VIEWS.home = `
       <div class="card">
         <div class="card-h">リソース使用率</div>
         <div id="home-meters"><span class="muted"><span class="spin"></span> 読み込み中…</span></div>
+        <div id="home-ram-alloc"></div>
       </div>
     </div>
     <div class="card" style="margin-top:12px">
@@ -22,10 +23,10 @@ VIEWS.home = `
       <div id="home-gpus"></div>
     </div>
     <div class="card" style="margin-top:12px">
-      <div class="card-h">デコード速度 <span class="muted" style="font-weight:400;letter-spacing:0;margin-left:4px">全スロット合算 · 直近 60 秒 · 下表: スロット内訳 / 1 日平均アクティブ数</span></div>
+      <div class="card-h">プレフィル・デコード速度 <span class="muted" style="font-weight:400;letter-spacing:0;margin-left:4px">全スロット合算 · 直近 60 秒 · 下表: スロット内訳 / 1 日平均アクティブ数</span></div>
       <div class="par-tools">
         <label class="par-lab" for="home-par-select">サーバー</label>
-        <select id="home-par-select" class="par-sel" onchange="parChoose(this.value)" aria-label="デコード速度を表示するサーバー"></select>
+        <select id="home-par-select" class="par-sel" onchange="parChoose(this.value)" aria-label="プレフィル・デコード速度を表示するサーバー"></select>
         <span class="badge" id="home-par-state"><span class="dot"></span>—</span>
         <span class="muted" id="home-par-count"></span>
         <span class="grow"></span>
@@ -60,6 +61,7 @@ function renderHome(){
   renderHomeTiles();
   renderHomeHost();
   renderHomeMeters();
+  renderHomeRamAlloc();
   renderHomeGpus();
   renderHomeParallel();
   renderHomeLive();
@@ -184,21 +186,71 @@ function renderHomeMeters(){
   // 構造が変わらなければ数値だけ in-place → .mbar i の width トランジションが生きたまま
   if (!meterPatch(el, out)) setHtml(el, out, "home-meters", renderHomeMeters);
 }
-/* ---------------- dashboard: GPU VRAM 割り当て (FreeToken /v1/meminfo 中継) ----------------
-   Maya の GPU マップと同じ「カードに何が載っているか」: 重み / KV / SWA / MoE / GDN /
-   予備 / 残余 / 空き(推定) を確保量で積み上げ、凡例に GB を出す。エンジンの CUDA
-   ordinal は CUDA_VISIBLE_DEVICES でずれ得るので、nvidia-smi のカードとは UUID 優先
-   (無ければ index) で突き合わせる。1 枚を複数セッションが共有すればセッション毎の棒。 */
+/* ---------------- dashboard: GPU VRAM / Host RAM 割り当て (/v1/meminfo 中継) ----------------
+   Maya の GPU マップと同じ「カード / ホスト RAM に何が載っているか」:
+   VRAM は 重み / KV / SWA / ドラフタ / MoE / GDN / 予備 / 残余 / 空き(推定) を積み上げ、
+   Host RAM は ホスト重み / KV (RAM) / MoE (RAM) / Engram/PLE / プロセス他 / 他プロセス/OS / 空き
+   および 3 層 MoE 配置 (VRAM / RAM / SSD) を表示する。 */
 const VRAM_PARTS = [
   {k:"weights", label:"重み", c:"#5f6368"},
   {k:"kv", label:"KV", c:"#188038"},
   {k:"swa", label:"SWA", c:"#1a73e8"},
+  {k:"drafter", label:"ドラフタ", c:"#00897b"},
   {k:"moe", label:"MoE", c:"#b06000"},
   {k:"mamba", label:"GDN", c:"#8430ce"},
   {k:"overhead", label:"オーバーヘッド", c:"#9aa0a6"},
   {k:"residual", label:"その他", c:"#bdc1c6"},
   {k:"free", label:"空き (推定)", c:"var(--surface-3)"},
 ];
+const RAM_PARTS = [
+  {k:"weights", label:"ホスト重み", c:"#5f6368"},
+  {k:"kv", label:"KV (RAM)", c:"#188038"},
+  {k:"moe", label:"MoE (RAM)", c:"#b06000"},
+  {k:"engram", label:"Engram/PLE", c:"#00897b"},
+  {k:"overhead", label:"プロセス他", c:"#9aa0a6"},
+  {k:"other", label:"他プロセス/OS", c:"#bdc1c6"},
+  {k:"free", label:"空き", c:"var(--surface-3)"},
+];
+function renderHomeRamAlloc(){
+  const el = $("#home-ram-alloc");
+  if (!el) return;
+  const rows = [];
+  for (const [sid, doc] of Object.entries(S.vram || {})){
+    if (!doc || !doc.host_ram || !doc.host_ram.parts) continue;
+    const hr = doc.host_ram;
+    const sess = sessionById(sid);
+    const label = sess ? sess.profile_name : (doc.model || sid);
+    const total = hr.total_bytes || 0;
+    const parts = hr.parts || {};
+    const segs = RAM_PARTS.map(p => ({...p, b: parts[p.k] || 0})).filter(p => p.b > 0);
+    const bar = total > 0
+      ? `<div class="mbar" style="display:flex;height:10px;background:var(--line)">${segs.map(p =>
+          `<i style="width:${(100*p.b/total).toFixed(2)}%;background:${p.c};border-radius:0;transition:none" title="${p.label} ${fmtGB(p.b)}"></i>`).join("")}</div>`
+      : "";
+    const chips = segs.map(p =>
+      `<span style="display:inline-flex;align-items:center;gap:4px"><i style="width:8px;height:8px;border-radius:2px;background:${p.c};${p.k==="free"?"border:1px solid var(--line);":""}display:inline-block"></i>${p.label} <b>${fmtGB(p.b)}</b></span>`).join("");
+    const tiers = hr.tiers;
+    let tierLine = "";
+    if (tiers && ((tiers.total_experts || 0) > 0 || (tiers.engram_disk_bytes || 0) > 0)) {
+      const tbits = [];
+      if ((tiers.total_experts || 0) > 0) {
+        tbits.push(`MoE 層配置: VRAM ${parInt(tiers.vram_experts)} / RAM ${parInt(tiers.ram_experts)} / SSD ${parInt(tiers.ssd_experts)} (計 ${parInt(tiers.total_experts)})`);
+      }
+      if (parNum(tiers.hit_rate_pct) != null) tbits.push(`VRAM ヒット率 ${parF1(tiers.hit_rate_pct)}%`);
+      if (parNum(tiers.ram_hit_rate_pct) != null) tbits.push(`RAM ヒット率 ${parF1(tiers.ram_hit_rate_pct)}%`);
+      if ((tiers.ssd_reads || 0) > 0) tbits.push(`SSD 読込 ${parInt(tiers.ssd_reads)} 回`);
+      if ((tiers.engram_disk_bytes || 0) > 0) tbits.push(`Engram/PLE 合計 ${fmtGB(tiers.engram_disk_bytes)}`);
+      if (tbits.length) tierLine = `<div class="muted" style="margin-top:4px;font-size:11px">${esc(tbits.join(" · "))}</div>`;
+    }
+    rows.push(`<div style="margin-top:8px;border-top:1px dashed var(--line);padding-top:6px">
+      <div class="m-hd"><b>RAM 割り当て</b><span class="r ellip" style="max-width:62%" title="${esc(label)}">${esc(label)}${hr.rss_bytes ? ` · RSS ${fmtGB(hr.rss_bytes)}` : ""}</span></div>
+      ${bar}
+      <div class="row muted" style="gap:8px;flex-wrap:wrap;margin-top:5px;font-size:11px">${chips}</div>
+      ${tierLine}
+    </div>`);
+  }
+  setHtml(el, rows.join(""), "home-ram-alloc", renderHomeRamAlloc);
+}
 function vramRowsForGpu(g){
   const out = [];
   for (const [sid, doc] of Object.entries(S.vram || {})){
@@ -343,7 +395,8 @@ const PAR_STEPS = [10, 20, 30, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500,
                    600, 750, 800, 1000, 1200, 1500, 2000, 2500, 3000, 4000, 5000,
                    6000, 8000, 10000, 12000, 15000, 20000, 25000, 30000];
 const PAR_SERVERS = new Set(["strata", "strata-fork", "maya", "basalt",
-                             "vllm", "sglang", "llamacpp", "freetoken", "freetoken-fork"]);
+                             "vllm", "sglang", "llamacpp", "freetoken", "freetoken-fork",
+                             "llm-server"]);
 
 function parInit(){
   if (!S.homePar) {
@@ -427,9 +480,12 @@ async function parPoll(force){
 function parSample(d){
   const live = (d && d.live) || {};
   const slots = Array.isArray(d && d.slots) ? d.slots : [];
+  const pre = typeof live.prefill_tok_s === "number" ? live.prefill_tok_s
+    : (typeof live.prefill_tok_s_mean === "number" ? live.prefill_tok_s_mean : null);
   return {
     t: typeof d.fetched_at === "number" ? d.fetched_at : Date.now() / 1000,
     total: typeof live.tok_s === "number" ? live.tok_s : null,
+    prefill: pre,
     slots: slots.map(s => ({
       slot: typeof s.slot === "number" ? s.slot : null,
       tok_s: typeof s.tok_s === "number" ? s.tok_s : null,
@@ -440,20 +496,23 @@ function parSample(d){
 function parHistorySamples(d){
   const hist = (d && d.history) || {};
   const raw = Array.isArray(hist.tok_s) ? hist.tok_s : [];
+  const preH = Array.isArray(hist.prefill_tok_s) ? hist.prefill_tok_s : [];
   const slotH = Array.isArray(hist.slot_tok_s) ? hist.slot_tok_s : [];
   // アクティブ数履歴は launcher がポーリング毎に覚えたもの (tok/s 履歴より
   // 短いことがある)。各系列とも右端 (現在) を揃えて添字を引き直す。
   const actH = Array.isArray(hist.active) ? hist.active : [];
-  const n = Math.max(raw.length, actH.length,
+  const n = Math.max(raw.length, preH.length, actH.length,
                      slotH.reduce((m, a) => Math.max(m, (a || []).length), 0));
   if (!n) return [];
   const now = typeof d.fetched_at === "number" ? d.fetched_at : Date.now() / 1000;
   return Array.from({ length: n }, (_, i) => {
     const v = raw.length ? raw[raw.length - n + i] : null;
+    const pv = preH.length ? preH[preH.length - n + i] : null;
     const av = actH.length ? actH[actH.length - n + i] : null;
     return {
       t: now - (n - i),
       total: typeof v === "number" && Number.isFinite(v) ? v : null,
+      prefill: typeof pv === "number" && Number.isFinite(pv) ? pv : null,
       slots: slotH.map((a, k) => {
         const sv = a && a[a.length - n + i];
         return { slot: k, tok_s: typeof sv === "number" && Number.isFinite(sv) ? sv : null };
@@ -491,9 +550,13 @@ function parSegments(values, yFn){
   if (cur.length) out.push(cur);
   return out;
 }
-// basalt の Decode ヒーロー: 合算 (All) 1 本だけの 60 秒チャート。
+// basalt の Decode/Prefill ヒーロー: 合算 1 本だけの 60 秒チャート。
 // スロット毎の線はこのチャートには重ねず、下の Slot 行で各自のグラフを持つ。
-function parChart(agg, max){
+function parChart(agg, max, opts){
+  const o = opts || {};
+  const stroke = o.color || "var(--acc)";
+  const aria = o.aria || "全スロット合算のデコード速度、直近 60 秒";
+  const tag = o.label || "全体";
   const W = 1000, H = 200, top = 12, bottom = 10;
   const y = v => H - bottom - Math.min(Math.max(v, 0) / max, 1) * (H - top - bottom);
   let out = "";
@@ -502,16 +565,16 @@ function parChart(agg, max){
     out += `<line x1="0" y1="${py.toFixed(1)}" x2="${W}" y2="${py.toFixed(1)}" stroke="var(--line)" stroke-width="1" stroke-dasharray="2 5" vector-effect="non-scaling-stroke"/>`;
   });
   parSegments(agg, y).forEach(pts => {
-    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--acc)" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+    out += `<polyline points="${pts.join(" ")}" fill="none" stroke="${stroke}" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
   });
   let last = -1;
   for (let i = agg.length - 1; i >= 0; i--) if (Number.isFinite(agg[i])) { last = i; break; }
   let lab = "";
   if (last >= 0) {
-    out += `<circle cx="${(last / (PAR_HIST - 1) * W).toFixed(1)}" cy="${y(agg[last]).toFixed(1)}" r="2.4" fill="var(--acc)" vector-effect="non-scaling-stroke"/>`;
-    lab = `<span class="par-cl" style="top:${(y(agg[last]) / H * 100).toFixed(1)}%;color:var(--acc)">全体</span>`;
+    out += `<circle cx="${(last / (PAR_HIST - 1) * W).toFixed(1)}" cy="${y(agg[last]).toFixed(1)}" r="2.4" fill="${stroke}" vector-effect="non-scaling-stroke"/>`;
+    lab = `<span class="par-cl" style="top:${(y(agg[last]) / H * 100).toFixed(1)}%;color:${stroke}">${esc(tag)}</span>`;
   }
-  return `<div class="par-chart"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="全スロット合算のデコード速度、直近 60 秒">${out}</svg>${lab}</div>`;
+  return `<div class="par-chart"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(aria)}">${out}</svg>${lab}</div>`;
 }
 // basalt の slotRows のミニグラフ列: スロット毎の 60 秒スパークライン
 function parSpark(values, max){
@@ -552,20 +615,25 @@ function parSlotTable(latest, series, p){
   const rows = slots.map((s, k) => {
     const idx = s.slot == null ? k : s.slot;
     const busy = (s.state || "") !== "idle";
+    const reading = s.state === "reading" || s.state === "prefill";
     const prompt = s.prompt_tokens != null ? s.prompt_tokens : s.held_tokens;
-    if (busy) p.slotLast[idx] = { state: s.state, tok_s: s.tok_s, generated: s.generated, prompt };
-    const shown = busy ? { state: s.state, tok_s: s.tok_s, generated: s.generated, prompt }
+    const rateVal = (reading && parNum(s.prefill_tok_s) != null) ? s.prefill_tok_s : s.tok_s;
+    if (busy) p.slotLast[idx] = { state: s.state, tok_s: rateVal, generated: s.generated, prompt };
+    const shown = busy ? { state: s.state, tok_s: rateVal, generated: s.generated, prompt }
                        : (p.slotLast[idx] || { state: "idle", prompt });
     const [label, cls] = (busy ? st[s.state || ""] : st.idle) || [s.state || "-", ""];
     const mut = busy ? "" : " mut";
     const ctx = busy ? prompt : (s.held_tokens != null ? s.held_tokens : shown.prompt);
+    const ctxText = (reading && parNum(s.prompt_read) != null && parNum(prompt) != null && s.prompt_read < prompt)
+      ? `${parInt(s.prompt_read)}/${parInt(prompt)} / ${ctxLabel(s.n_ctx || maxCtx)}`
+      : `${parInt(ctx)} / ${ctxLabel(s.n_ctx || maxCtx)}`;
     const acc = s.accept != null ? s.accept + "%" : "-";
     return `<div class="par-srow" data-row="slot-${idx}" role="row">
       <span class="par-slotid"><span class="nm">Slot ${idx + 1}</span><i class="${cls}">${esc(label)}</i></span>
       <span class="par-num${mut}">${parF1(shown.tok_s)}</span>
       <span class="par-sk">${parSpark(series[k] || [], max)}</span>
       <span class="par-num par-gen${mut}">${parInt(shown.generated)}</span>
-      <span class="par-num par-ctx${mut}">${parInt(ctx)} / ${ctxLabel(s.n_ctx || maxCtx)}</span>
+      <span class="par-num par-ctx${mut}">${ctxText}</span>
       <span class="par-num par-acc${mut}">${acc}</span>
     </div>`;
   }).join("");
@@ -598,9 +666,9 @@ function renderHomeParallel(){
     cntEl.textContent = "";
     rateEl.innerHTML = "-";
     setHtml(el, `<div class="par-empty">
-      デコード速度 (/metrics / /v1/stats) を公開するサーバーが稼働していません。<br>
+      プレフィル・デコード速度 (/metrics / /v1/stats) を公開するサーバーが稼働していません。<br>
       グラフを描くには、起動タブからサーバーを起動してください。<br>
-      <span class="muted">スロットごとの内訳に対応: Strata / Basalt / FreeToken / llama.cpp (--slots)。SGLang は --enable-metrics、llama.cpp の合算は --metrics が必要です。</span>
+      <span class="muted">スロットごとの内訳に対応: llm-server / Strata / Basalt / FreeToken / llama.cpp (--slots)。SGLang は --enable-metrics、llama.cpp の合算は --metrics が必要です。</span>
     </div>`, "home-par", renderHomeParallel);
     if (dailyEl) setHtml(dailyEl, "", "par-daily", renderHomeParallel);
     return;
@@ -630,6 +698,16 @@ function renderHomeParallel(){
   if (parNum(live.waiting) > 0) bits.push(`待ち ${parInt(live.waiting)}`);
   cntEl.textContent = bits.join(" · ");
   const nowTok = parNum(live.tok_s);
+  const nowPre = parNum(live.prefill_tok_s) != null ? parNum(live.prefill_tok_s) : parNum(live.prefill_tok_s_mean);
+  const lastPre = parNum(live.last_prefill_tok_s);
+  const preVal = (nowPre != null && nowPre > 0) ? nowPre : lastPre;
+  const preTag = (nowPre != null && nowPre > 0) ? "プレフィル" : "直近プレフィル";
+  const lpTok = parNum(live.last_prefill_tokens), lpCache = parNum(live.last_prefill_cached);
+  const cachePct = (lpTok != null && lpTok > 0 && lpCache != null && lpCache > 0)
+    ? Math.min(100, Math.round(lpCache / lpTok * 100)) : null;
+  const preRateHtml = preVal != null
+    ? `<span class="par-act" title="プレフィル処理速度"><span class="par-sub">${preTag}</span> <b style="color:var(--warn)">${parF1(preVal)}</b><span class="par-unit">tok/s</span>${cachePct != null ? `<span class="par-sub">(再利用 ${cachePct}%)</span>` : ""}</span>`
+    : "";
   // 1日平均アクティブ数: リセット時刻起点の窓平均 (launcher が 1 分バケットで
   // 蓄積)。瞬間値ではなく 1 日の平均をここに出す。詳細グラフは下の 1 日セクション。
   // ピーク (1 分平均の最大) も平均の隣に添える。
@@ -641,8 +719,8 @@ function renderHomeParallel(){
     ? `<span class="par-act" title="${parDailyWhen(daily.window_start)} からのアクティブ (処理中) リクエスト本数の平均 · リセット時刻 ${esc(daily.reset_time || "")} · 観測 ${parInt(daily.minutes)} 分${peakTip}${parNum(live.active) != null ? ` · 現在 ${parInt(live.active)} 本` : ""}">1 日平均 <b>${parF1(dAvg)}</b><span class="par-unit">本</span>${dPeak != null ? `・ピーク <b>${parF1(dPeak)}</b><span class="par-unit">本</span>` : ""}</span>`
     : "";
   rateEl.innerHTML = (nowTok != null
-    ? `<b>${parF1(nowTok)}</b><span class="par-unit">tok/s</span><span class="par-sub">全スロット合算</span>`
-    : `<span class="par-sub">-</span>`) + actHtml;
+    ? `<b>${parF1(nowTok)}</b><span class="par-unit">tok/s</span><span class="par-sub">デコード</span>`
+    : `<span class="par-sub">-</span>`) + preRateHtml + actHtml;
   /* 1 日窓 (リセット時刻 input を含む) は別容器: 毎秒のチャート更新は入力欄に触らず、
      入力中 / 未保存編集のある間は組み直さない (setHtml の formDirty / uiBusyIn)。 */
   if (dailyEl) setHtml(dailyEl, parDailySection(p), "par-daily", renderHomeParallel);
@@ -659,25 +737,47 @@ function renderHomeParallel(){
   const values = [];
   agg.forEach(v => { if (parNum(v) != null) values.push(v); });
   const max = parNice(Math.max(20, ...values));
-  let chart;
+  const preAgg = parPadded(p.samples.map(x => x.prefill));
+  const preValues = [];
+  preAgg.forEach(v => { if (parNum(v) != null) preValues.push(v); });
+  const preMax = parNice(Math.max(20, ...preValues, lastPre || 0));
+  const hasPrefill = preValues.length > 0 || lastPre != null;
+  let decChart;
+  let preChart;
   if (p.samples.length < 2) {
-    chart = `<div class="par-chart-empty"><span class="spin"></span> 次の 1 秒サンプルを待っています…</div>`;
+    decChart = `<div class="par-chart-empty"><span class="spin"></span> 次の 1 秒サンプルを待っています…</div>`;
+    preChart = `<div class="par-chart-empty"><span class="spin"></span> 次の 1 秒サンプルを待っています…</div>`;
   } else {
-    chart = parChart(agg, max);
+    decChart = parChart(agg, max, { color: "var(--acc)", aria: "全スロット合算のデコード速度、直近 60 秒", label: "デコード" });
+    preChart = hasPrefill
+      ? parChart(preAgg, preMax, { color: "var(--warn)", aria: "プレフィル速度、直近 60 秒", label: "プレフィル" })
+      : `<div class="par-chart-empty">このバックエンドはプレフィル速度を出力していません</div>`;
   }
   const errNote = p.error ? `<div class="par-note err">${esc(p.error)}</div>` : "";
   const model = latest && latest.server && latest.server.model ? latest.server.model : "";
-  const meta = `<div class="par-meta">
-    <span>${model ? esc(model) : ""}</span>
+  const decMeta = `<div class="par-meta">
+    <span class="par-chart-title">デコード速度${model ? ` · <span class="muted" style="font-weight:400">${esc(model)}</span>` : ""}</span>
     <span>max ${parInt(max)} tok/s</span>
     <span>${p.samples.length} 点 / ${PAR_HIST} 秒</span>
+  </div>`;
+  const preMetaSub = preVal != null
+    ? `${preTag} ${parF1(preVal)} tok/s${cachePct != null ? ` · 再利用 ${cachePct}%` : ""}`
+    : (hasPrefill ? "待機中" : "");
+  const preMeta = `<div class="par-meta">
+    <span class="par-chart-title">プレフィル速度${preMetaSub ? ` · <span class="muted" style="font-weight:400">${esc(preMetaSub)}</span>` : ""}</span>
+    <span>${hasPrefill ? `max ${parInt(preMax)} tok/s` : "-"}</span>
   </div>`;
   /* チャート (毎秒のライブ) とスロット表を別容器に: 表でテキスト選択して読んで
      いる間は表だけ後回しになり、チャートと現在値は動き続ける。 */
   if (!el.querySelector("[data-par-chart]")) el.innerHTML = `<div data-par-chart></div><div data-par-slots></div>`;
   const chEl = el.querySelector("[data-par-chart]"), slEl = el.querySelector("[data-par-slots]");
-  const chartHtml = `<div class="par-chart-wrap">${meta}${chart}
-    <div class="par-axis"><span>60 秒前</span><span>30 秒</span><span>現在</span></div>
+  const chartHtml = `<div class="dash-2col par-dual">
+    <div class="par-chart-wrap">${decMeta}${decChart}
+      <div class="par-axis"><span>60 秒前</span><span>30 秒</span><span>現在</span></div>
+    </div>
+    <div class="par-chart-wrap">${preMeta}${preChart}
+      <div class="par-axis"><span>60 秒前</span><span>30 秒</span><span>現在</span></div>
+    </div>
   </div>${errNote}`;
   if (chEl._html !== chartHtml) { chEl._html = chartHtml; chEl.innerHTML = chartHtml; }
   /* スロット表は行単位: 1 行を選択して読んでいても、他のスロットの数値は進む */

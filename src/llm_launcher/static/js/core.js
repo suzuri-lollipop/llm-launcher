@@ -437,12 +437,11 @@ async function refreshSystem() {
   if (S.tab === "home") renderHome();
   if (S.tab === "backends") renderOomCard();
 }
-/* GPU 欄の VRAM 割り当て内訳: 稼働中の FreeToken 系セッションだけ /v1/meminfo 中継を引く。
-   Maya の GPU マップと同じ「カードに何が載っているか」をエンジンからもらう。取得失敗は
-   前回の値を保つ (一時エラーで内訳を消さない)。セッションが無ければ空にしておく。 */
+/* GPU 欄の VRAM / ホスト RAM 割り当て内訳: 稼働中の FreeToken / llm-server 系セッションだけ
+   /v1/meminfo 中継を引く。取得失敗は前回の値を保つ (一時エラーで内訳を消さない)。 */
 async function refreshVram() {
   const servers = (S.state?.sessions || []).filter(s =>
-    isLive(s) && s.ready && (s.backend === "freetoken" || s.backend === "freetoken-fork"));
+    isLive(s) && s.ready && ["freetoken", "freetoken-fork", "llm-server"].includes(s.backend));
   if (!servers.length) { S.vram = {}; return; }
   const next = {};
   await Promise.all(servers.map(async s => {

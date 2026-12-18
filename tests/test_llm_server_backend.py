@@ -574,3 +574,26 @@ def test_llm_server_calibration_grid_and_profile_env_writeback(tmp_path):
     assert saved_env["LK_GPU_MOE_DISPATCH"] == "1"
     assert saved_env["LK_MOE_ROW_MULT"] == "6"
     assert saved_env["LK_DFLY_GRAPH"] == "1"
+
+
+def test_llm_server_metrics_and_meminfo_frontend_wiring():
+    """llm-server が速度グラフ・VRAM/Host RAM 内訳のバックエンド一覧および UI に配線されている。"""
+    from llm_launcher import parallel_metrics as pm
+
+    assert "llm-server" in pm.PAR_BACKENDS
+    assert "llm-server" in pm.MEMINFO_BACKENDS
+    assert "drafter" in pm.MEMINFO_PARTS
+    assert "engram" in pm.RAM_PARTS
+
+    static = ROOT / "src" / "llm_launcher" / "static"
+    core_js = (static / "js" / "core.js").read_text(encoding="utf-8")
+    home_js = (static / "js" / "views" / "home.js").read_text(encoding="utf-8")
+    running_js = (static / "js" / "views" / "running.js").read_text(encoding="utf-8")
+
+    assert '"llm-server"' in core_js and "refreshVram" in core_js
+    assert '"llm-server"' in home_js and "PAR_SERVERS" in home_js
+    assert 'id="home-ram-alloc"' in home_js and "renderHomeRamAlloc" in home_js
+    assert '{k:"drafter"' in home_js and "RAM_PARTS" in home_js
+    assert "par-dual" in home_js and "プレフィル速度" in home_js
+    assert "parChoose(" in running_js and "メトリクス" in running_js
+
