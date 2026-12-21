@@ -224,7 +224,11 @@ def gen_vllm(root: Path) -> dict[str, Any]:
                  "--generation-config", "--distributed-executor-backend", "--swap-space"]:
         if f'"{flag}"' in au or f"'{flag}'" in au:
             note(flag)
-    fe = (base / "entrypoints/launchers/cli_args.py").read_text()
+    # vLLM は entrypoints/launchers/cli_args.py から entrypoints/common/cli_args.py へ移動した
+    _cli_args = base / "entrypoints/common/cli_args.py"
+    if not _cli_args.is_file():
+        _cli_args = base / "entrypoints/launchers/cli_args.py"
+    fe = _cli_args.read_text()
     for flag in ["--api-key", "--enable-auto-tool-choice", "--host", "--port", "--root-path",
                  "--uvicorn-log-level", "--disable-uvicorn-access-log", "--disable-fastapi-docs",
                  "--allow-credentials", "--chat-template-content-format", "--enable-prompt-tokens-details"]:
