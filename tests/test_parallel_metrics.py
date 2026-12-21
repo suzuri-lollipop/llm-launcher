@@ -648,3 +648,179 @@ def test_prometheus_parse_and_counter_reset():
     assert tr.slot_rate("task-1", 30, 22.0) == 10.0
     tr.prune_slots(set())
     assert tr.slot_rate("task-1", 5, 24.0) is None      # 破棄済みはまた初回扱い
+
+
+def test_parallel_llm_server_live_decode_prefill_and_slots(tmp_path: Path, monkeypatch):
+    """llm-server の /metrics + /slots 中継: デコード速度・プレフィル速度・60秒履歴・
+    スロット毎の prefill 進捗と投機受容率を正しく正規化して返す。"""
+    _run_session(tmp_path, "llm-server", "llm-server")
+    metrics = {
+        "max_num_batched_tokens": 2048,
+        "model": "/models/Hy4-flash-NVFP4.basalt",
+        "vision": False,
+        "time": 1793940010.0,
+        "engine": {
+            "model": "/models/Hy4-flash-NVFP4.basalt",
+            "model_label": "Hy4-flash-NVFP4.basalt",
+            "max_context": 262144,
+            "kv_cache_dtype": "int8",
+            "spec_k": 5,
+        },
+        "live": {
+            "state": "generating",
+            "tok_s": 72.5,
+            "prefill_tok_s": 3420.0,
+            "prefill_tok_s_mean": 3420.0,
+            "last_prefill_tok_s": 3420.0,
+            "last_prefill_tokens": 1024,
+            "last_prefill_cached": 512,
+            "parallel": 4,
+            "running": 2,
+            "active": 2,
+            "waiting": 1,
+            "queued": 1,
+            "slots": {"total": 4, "active": 2, "queue_depth": 1},
+        },
+        "history": {
+            "tok_s": [0.0, 50.0, 72.5],
+            "prefill_tok_s": [0.0, 3420.0, 0.0],
+            "slot_tok_s": [[0.0, 50.0, 72.5], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        },
+        "requests": [],
+    }
+    slot_rows = [
+        {
+            "id": 0, "n_ctx": 262144, "is_processing": True, "state": "decoding",
+            "tok_s": 72.5, "generated": 48, "prompt_tokens": 1024, "prefill_done": 1024,
+            "ctx_used": 1072, "reused": 512, "ttft_s": 0.15, "prefill_tok_s": 3420.0,
+            "drafts_offered": 40, "drafts_accepted": 30,
+        },
+        {
+            "id": 1, "n_ctx": 262144, "is_processing": True, "state": "prefill",
+            "tok_s": 0.0, "generated": 0, "prompt_tokens": 2048, "prefill_done": 1024,
+            "ctx_used": 1024, "reused": 0, "ttft_s": None, "prefill_tok_s": 3100.0,
+            "drafts_offered": 0, "drafts_accepted": 0,
+        },
+    ]
+
+    def fake_urlopen(req, timeout=2.0):
+        body = slot_rows if req.full_url.endswith("/slots") else metrics
+        return FakeResponse(json.dumps(body).encode("utf-8"))
+
+    import llm_launcher.app as app_mod
+    monkeypatch.setattr(app_mod.urllib.request, "urlopen", fake_urlopen)
+    app = create_app(tmp_path)
+    status, body = asyncio.run(asgi_call(app, "GET", "/api/sessions/s_new/parallel"))
+    assert status == 200
+    assert body["backend"] == "llm-server"
+    assert body["server"]["model"] == "Hy4-flash-NVFP4.basalt"
+    assert body["live"]["tok_s"] == 72.5
+    assert body["live"]["prefill_tok_s"] == 3420.0
+    assert body["live"]["last_prefill_tok_s"] == 3420.0
+    assert body["live"]["last_prefill_tokens"] == 1024
+    assert body["live"]["last_prefill_cached"] == 512
+    assert body["history"]["tok_s"] == [0.0, 50.0, 72.5]
+    assert body["history"]["prefill_tok_s"] == [0.0, 3420.0, 0.0]
+    assert len(body["slots"]) == 2
+    assert body["slots"][0]["accept"] == 75
+    assert body["slots"][0]["reused"] == 512
+    assert body["slots"][1]["state"] == "prefill"
+    assert body["slots"][1]["prompt_read"] == 1024
+    assert body["slots"][1]["prefill_tok_s"] == 3100.0
+
+
+def test_parallel_llm_server_legacy_static_metrics_returns_502(tmp_path: Path, monkeypatch):
+    """旧 llm-server バイナリ (静的 /metrics で live 欠如) は 502 で再ビルドを案内する。"""
+    _run_session(tmp_path, "llm-server", "llm-server")
+    legacy = {"max_num_batched_tokens": 4096, "model": "old.gguf", "vision": False}
+
+    def fake_urlopen(req, timeout=2.0):
+        return FakeResponse(json.dumps(legacy).encode("utf-8"))
+
+    import llm_launcher.app as app_mod
+    monkeypatch.setattr(app_mod.urllib.request, "urlopen", fake_urlopen)
+    app = create_app(tmp_path)
+    status, body = asyncio.run(asgi_call(app, "GET", "/api/sessions/s_new/parallel"))
+    assert status == 502
+    assert "cargo build --release -p server" in body["detail"]
+
+
+def test_meminfo_llm_server_dual_gpu_and_host_ram_tiers(tmp_path: Path, monkeypatch):
+    """llm-server の /v1/meminfo 中継: 2 GPU Compute Peer + drafter + Host RAM 内訳と 3 層 MoE。"""
+    _run_session(tmp_path, "llm-server", "llm-server")
+    gib = 1 << 30
+    raw_doc = {
+        "model": "/models/Hy4-flash-NVFP4.basalt",
+        "tp_size": 2,
+        "ranks": [
+            {
+                "rank": 0,
+                "gpus": [{"index": 0, "name": "RTX PRO 4000", "uuid": "GPU-0000", "total_bytes": 24 * gib}],
+                "device_total_bytes": 24 * gib,
+                "weights_bytes": 6 * gib,
+                "nonpool_overhead_bytes": 1 * gib,
+                "residual_bytes": 1 * gib,
+                "live_bytes": 20 * gib,
+                "pools": {"kv": 2 * gib, "swa": 1 * gib, "drafter": 1 * gib, "moe": 8 * gib, "mamba": 0},
+            },
+            {
+                "rank": 1,
+                "gpus": [{"index": 1, "name": "RTX PRO 4000", "uuid": "GPU-1111", "total_bytes": 24 * gib}],
+                "device_total_bytes": 24 * gib,
+                "weights_bytes": 0,
+                "nonpool_overhead_bytes": 0,
+                "residual_bytes": 1 * gib,
+                "live_bytes": 19 * gib,
+                "pools": {"kv": 0, "swa": 0, "drafter": 0, "moe": 18 * gib, "mamba": 0},
+            },
+        ],
+        "totals": {"device_total_bytes": 48 * gib},
+        "host_ram": {
+            "total_bytes": 128 * gib,
+            "rss_bytes": 48 * gib,
+            "parts": {
+                "weights": 2 * gib,
+                "kv": 0,
+                "moe": 36 * gib,
+                "engram": 8 * gib,
+                "overhead": 2 * gib,
+                "other": 12 * gib,
+                "free": 68 * gib,
+            },
+            "tiers": {
+                "vram_experts": 10000,
+                "ram_experts": 8000,
+                "ssd_experts": 3504,
+                "total_experts": 21504,
+                "hit_rate_pct": 88.4,
+                "ram_hit_rate_pct": 94.2,
+                "ssd_reads": 17,
+                "engram_disk_bytes": 59 * gib,
+            },
+        },
+    }
+
+    def fake_urlopen(req, timeout=2.0):
+        assert req.full_url.endswith("/v1/meminfo")
+        return FakeResponse(json.dumps(raw_doc).encode("utf-8"))
+
+    import llm_launcher.app as app_mod
+    monkeypatch.setattr(app_mod.urllib.request, "urlopen", fake_urlopen)
+    app = create_app(tmp_path)
+    status, body = asyncio.run(asgi_call(app, "GET", "/api/sessions/s_new/meminfo"))
+    assert status == 200
+    assert len(body["gpus"]) == 2
+    g0, g1 = body["gpus"]
+    assert g0["uuid"] == "GPU-0000" and g0["parts"]["drafter"] == 1 * gib
+    assert g0["parts"]["moe"] == 8 * gib and g0["parts"]["free"] == 4 * gib
+    assert sum(g0["parts"].values()) == g0["total_bytes"]
+    assert g1["uuid"] == "GPU-1111" and g1["parts"]["moe"] == 18 * gib
+    assert sum(g1["parts"].values()) == g1["total_bytes"]
+    hr = body["host_ram"]
+    assert hr["total_bytes"] == 128 * gib and hr["rss_bytes"] == 48 * gib
+    assert sum(hr["parts"].values()) == hr["total_bytes"]
+    assert hr["parts"]["moe"] == 36 * gib and hr["parts"]["engram"] == 8 * gib
+    assert hr["tiers"]["vram_experts"] == 10000
+    assert hr["tiers"]["hit_rate_pct"] == 88.4
+    assert hr["tiers"]["ssd_reads"] == 17
+

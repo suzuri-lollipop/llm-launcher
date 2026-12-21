@@ -82,6 +82,7 @@ function sessionCard(s) {
       <button onclick="toggleLog('${s.id}')">${open ? "ログを閉じる" : "<svg class=ic aria-hidden=true><use href=#i-article /></svg> ログ"}</button>
       ${s.ready && s.port ? `<button onclick="openPlayground('${s.id}')"><svg class=ic aria-hidden=true><use href=#i-chat /></svg> プレイグラウンド</button>` : ""}
       ${s.ready && s.port ? `<button onclick="openBench('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-chart /></svg> ベンチマーク</button>` : ""}
+      ${s.ready && s.port && PAR_SERVERS.has(s.backend) ? `<button class="need-dashboard" onclick="parChoose('${s.id}');switchTab('home')">${IC("monitor")} メトリクス</button>` : ""}
       ${calSupports((profileById(s.profile_id) || {}).backend) ? `<button class="need-cal" onclick="calProfileQuick('${s.profile_id}')"><svg class=ic aria-hidden=true><use href=#i-target /></svg> キャリブレーション</button>` : ""}
     </div>
     ${logPanel(s.id, open)}

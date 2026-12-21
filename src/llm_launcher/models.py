@@ -71,6 +71,85 @@ _SIZE_MAX_FILES = 20000
 _GGUF_SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")
 # ディレクトリ正体の重み (GGUF ファイル選択と併せて DIR 指定も出す判定)
 _DIR_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt")
+# llm-server が直接ロードできる .basalt パックのアーキテクチャ一覧
+LLM_SERVER_BASALT_ARCHS = frozenset({"hy4flash", "deepseek41", "qwen4exp"})
+_LLM_SERVER_BASALT_NAME_RE = re.compile(r"(hy4|deepseek[-_.]?v?4\.?1|qwen4|qwen3\.?8)", re.I)
+_BASALT_ARCH_RE = re.compile(rb'"arch"\s*:\s*"([A-Za-z0-9_.-]+)"')
+_BASALT_GGUF_ARCH_RE = re.compile(rb'"general\.architecture"\s*:\s*"([A-Za-z0-9_.-]+)"')
+_BASALT_ARCH_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _basalt_pack_arch(path: Path) -> str:
+    """Read `.basalt` v2 (`BASALTMF`) meta arch (`meta.arch` or `gguf_kv['general.architecture']`).
+
+    Results are cached by `(path, mtime_ns, size)`. Returns `""` for non-BASALTMF or
+    unreadable files so synthetic unit-test placeholders remain safe.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    cached = _BASALT_ARCH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    arch = ""
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(64)
+            if len(hdr) < 24 or hdr[:8] != b"BASALTMF":
+                _BASALT_ARCH_CACHE[key] = ""
+                return ""
+            ver, nsec, _total = struct.unpack("<IIQ", hdr[8:24])
+            if ver != 2 or nsec == 0 or nsec > 1024:
+                _BASALT_ARCH_CACHE[key] = ""
+                return ""
+            meta_off = meta_sz = 0
+            for _ in range(nsec):
+                ent = f.read(128)
+                if len(ent) < 128:
+                    break
+                name = ent[:64].split(b"\0", 1)[0].decode("utf-8", "ignore")
+                if name == "meta":
+                    meta_off, meta_sz = struct.unpack("<QQ", ent[64:80])
+                    break
+            if meta_sz > 0 and meta_sz <= (64 << 20):
+                f.seek(meta_off)
+                raw = f.read(meta_sz)
+                if meta_sz <= (1 << 20):
+                    meta = json.loads(raw)
+                    if isinstance(meta, dict):
+                        val = meta.get("arch") or (
+                            (meta.get("gguf_kv") or {}).get("general.architecture")
+                            if isinstance(meta.get("gguf_kv"), dict) else ""
+                        )
+                        arch = str(val or "").strip().lower()
+                else:
+                    m = _BASALT_ARCH_RE.search(raw[:4096]) or _BASALT_GGUF_ARCH_RE.search(raw)
+                    if m:
+                        arch = m.group(1).decode("ascii", "ignore").strip().lower()
+                    else:
+                        meta = json.loads(raw)
+                        if isinstance(meta, dict):
+                            val = meta.get("arch") or (
+                                (meta.get("gguf_kv") or {}).get("general.architecture")
+                                if isinstance(meta.get("gguf_kv"), dict) else ""
+                            )
+                            arch = str(val or "").strip().lower()
+    except (OSError, ValueError, struct.error):
+        arch = ""
+    if len(_BASALT_ARCH_CACHE) > 2048:
+        _BASALT_ARCH_CACHE.clear()
+    _BASALT_ARCH_CACHE[key] = arch
+    return arch
+
+
+def llm_server_basalt_ok(repo_id: str, pack: dict[str, Any]) -> bool:
+    """Return True if a scanned `.basalt` pack is supported by `llm-server`."""
+    arch = str(pack.get("arch") or "").strip().lower()
+    if arch:
+        return arch in LLM_SERVER_BASALT_ARCHS
+    return bool(_LLM_SERVER_BASALT_NAME_RE.search(f"{repo_id}/{pack.get('name') or ''}"))
 
 
 def gguf_sidecar_kind(path: str) -> str | None:
@@ -313,7 +392,7 @@ def _weights_in(d: Path, max_files: int = 400) -> tuple[bool, list[dict[str, Any
             if suf == ".gguf":
                 gguf.append({"name": prefix + f.name, "size": size})
             if suf == ".basalt":
-                basalt.append({"name": prefix + f.name, "size": size})
+                basalt.append({"name": prefix + f.name, "size": size, "arch": _basalt_pack_arch(f)})
             if len(gguf) + len(basalt) >= max_files:
                 return
 
@@ -1222,7 +1301,10 @@ def build_inventory(root: Path, profiles: list[dict[str, Any]],
                 elif bid == "llamacpp":
                     ok = bool(local.get("gguf")) or bool(local.get("has_weights"))
                 elif bid == "llm-server":
-                    ok = bool(local.get("gguf")) or bool(local.get("basalt"))
+                    ok = bool(local.get("gguf")) or any(
+                        llm_server_basalt_ok(str(local.get("repo_id") or repo), p)
+                        for p in (local.get("basalt") or [])
+                    )
                 else:
                     ok = bool(local.get("has_weights")) or bool(local.get("gguf"))
             entries.append({**sm, "downloaded": ok,

@@ -147,7 +147,12 @@ function hfPickerHtml(f) {
       for (const g of (m.basalt || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name} (${fmtSize(g.size)})`});
     } else if (bid === "llm-server") {
       for (const g of (m.gguf || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""} (${fmtSize(g.size)})`});
-      for (const g of (m.basalt || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name} (${fmtSize(g.size)})`});
+      for (const g of (m.basalt || [])) {
+        const ok = typeof window.llmServerBasaltOk === "function"
+          ? window.llmServerBasaltOk(m, g)
+          : (g.arch ? ["hy4flash", "deepseek41", "qwen4exp"].includes(String(g.arch).toLowerCase()) : /(hy4|deepseek[-_.]?v?4\.?1|qwen4|qwen3\.?8)/i.test(`${m.repo_id || ""}/${g.name || ""}`));
+        if (ok) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name} (${fmtSize(g.size)})`});
+      }
     } else if (bid === "llamacpp") {
       for (const g of (m.gguf || [])) opts.push({v: `${m.snapshot}/${g.name}`, label: `${tag}${m.repo_id} · ${g.name}${g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : ""} (${fmtSize(g.size)})`});
       if (!(m.gguf || []).length && m.has_weights !== false)

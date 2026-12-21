@@ -36,7 +36,11 @@ _PROM_LABEL = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 # デコード速度グラフ中継 (と平均アクティブ数のサンプリング) が対応するバックエンド。
 # フロントエンドの PAR_SERVERS (home.js) はこの一覧と揃える。
 PAR_BACKENDS = ("strata", "strata-fork", "maya", "basalt",
-                "vllm", "sglang", "llamacpp", "freetoken", "freetoken-fork")
+                "vllm", "sglang", "llamacpp", "freetoken", "freetoken-fork",
+                "llm-server")
+
+# /v1/meminfo (GPU VRAM / Host RAM 割り当て内訳) に対応するバックエンド。
+MEMINFO_BACKENDS = ("freetoken", "freetoken-fork", "llm-server")
 
 
 def parse_prometheus(text: str) -> tuple[dict[str, float], dict[str, str]]:
@@ -85,6 +89,9 @@ class RateTracker:
         self._counters: dict[str, tuple[float, float]] = {}
         self._slots: dict[Any, tuple[float, int]] = {}
         self.history: deque[float | None] = deque(maxlen=60)
+        # プレフィル速度 (tok/s) の 1 秒サンプル履歴と直近の非ゼロ値。
+        self.prefill_history: deque[float | None] = deque(maxlen=60)
+        self.last_prefill_tok_s: float | None = None
         # アクティブ数 (処理中リクエスト本数) の 1 秒サンプル履歴。平均アクティブ数用。
         self.active_history: deque[float | None] = deque(maxlen=60)
         # /v1/models や /props の初回取得結果 (model / max_context)。毎秒叩かない。
@@ -118,6 +125,11 @@ class RateTracker:
     def push_history(self, tok_s: float | None) -> None:
         self.history.append(tok_s)
 
+    def push_prefill(self, tok_s: float | None) -> None:
+        self.prefill_history.append(tok_s)
+        if isinstance(tok_s, (int, float)) and not isinstance(tok_s, bool) and tok_s > 0:
+            self.last_prefill_tok_s = float(tok_s)
+
     def push_active(self, active: float | None) -> None:
         self.active_history.append(active)
 
@@ -126,9 +138,10 @@ def _live(state: str, tok_s: Any, *, running: Any = None, active: Any = None,
           waiting: Any = None, queued: Any = None, parallel: Any = None,
           prefill: Any = None) -> dict[str, Any]:
     """app.py の Strata 系中継と同じ live キー一式 (フロントエンドが読む形)。"""
+    pre = _num(prefill)
     return {
         "state": state, "tok_s": _num(tok_s), "tok_s_mean": None,
-        "prefill_tok_s_mean": _num(prefill), "parallel": _num(parallel),
+        "prefill_tok_s": pre, "prefill_tok_s_mean": pre, "parallel": _num(parallel),
         "running": _num(running), "active": _num(active), "writing": None,
         "waiting": _num(waiting), "admitting": None, "outside_slots": None,
         "queued": _num(queued),
@@ -187,12 +200,17 @@ def normalize_sglang(sums: dict[str, float], labels: dict[str, str],
     if tok is None and "sglang:generation_tokens_total" in sums:
         tok = tracker.counter_rate("sglang:generation_tokens_total",
                                    sums["sglang:generation_tokens_total"], now)
+    prefill = None
+    if "sglang:prompt_tokens_total" in sums:
+        prefill = tracker.counter_rate("sglang:prompt_tokens_total",
+                                       sums["sglang:prompt_tokens_total"], now)
     running = sums.get("sglang:num_running_reqs")
     queued = sums.get("sglang:num_queue_reqs")
     return {
         "server": {"model": labels.get("model_name") or "", "max_context": None},
         "live": _live("generating" if running else "idle", tok,
-                      running=running, active=running, waiting=queued, queued=queued),
+                      running=running, active=running, waiting=queued, queued=queued,
+                      prefill=prefill),
         "slots": [],
     }
 
@@ -246,6 +264,12 @@ def normalize_llamacpp(slot_rows: list[Any], sums: dict[str, float],
     if tok is None and slots:
         # --metrics なし: スロット差分の合計で代用する (初回は 0)
         tok = sum(s["tok_s"] for s in slots)
+    prefill = None
+    if "llamacpp:prompt_tokens_total" in sums:
+        prefill = tracker.counter_rate("llamacpp:prompt_tokens_total",
+                                       sums["llamacpp:prompt_tokens_total"], now)
+    if prefill is None:
+        prefill = sums.get("llamacpp:prompt_tokens_seconds")
     running = sums.get("llamacpp:requests_processing")
     if running is None:
         running = sum(1 for s in slots if s["state"] != "idle") if slots else None
@@ -254,39 +278,40 @@ def normalize_llamacpp(slot_rows: list[Any], sums: dict[str, float],
         "server": {"model": "", "max_context": None},
         "live": _live("generating" if running else "idle", tok,
                       running=running, active=running, queued=queued,
-                      parallel=len(slots) if slots else None),
+                      parallel=len(slots) if slots else None, prefill=prefill),
         "slots": slots,
     }
 
 
-# ----------------------------------------------------------- GPU VRAM 割り当て
-# FreeToken /v1/meminfo (TP ランク合算) → GPU 単位の積み上げ棒 (Maya の GPU マップ形)。
+# ----------------------------------------------------------- GPU VRAM / Host RAM 割り当て
+# FreeToken / llm-server /v1/meminfo (TP ランク合算 + ホスト RAM) → GPU 単位 / Host RAM の積み上げ棒。
 
 # 積み上げの表示順とラベル。フロントエンドはこのキー順で色を割り当てる。
-MEMINFO_PARTS = ("weights", "kv", "swa", "moe", "mamba", "overhead", "residual", "free")
+MEMINFO_PARTS = ("weights", "kv", "swa", "drafter", "moe", "mamba", "overhead", "residual", "free")
+RAM_PARTS = ("weights", "kv", "moe", "engram", "overhead", "other", "free")
 
 
 def normalize_meminfo(doc: dict[str, Any]) -> dict[str, Any]:
-    """/v1/meminfo の ranks (1 ランク = 1 GPU) を GPU 単位の parts 行に分解する。
+    """/v1/meminfo の ranks (1 ランク = 1 GPU) と任意の host_ram を正規化する。
 
     parts はエンジンが確保した内訳 (重み + 各プール + 予備) + rank0 実測の残余 + 導出した
     空き。空きは device_total − 確保合計で、実 VRAM の押し引きではなく確保ベースの推定
     (エンジン自身の /meminfo と同じ意味づけ)。UUID / index は nvidia-smi のカードとの
     突き合わせキー (CUDA ordinal は CUDA_VISIBLE_DEVICES でずれ得るので UUID 優先)。
     """
+    def _b(v: Any) -> int:
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
+
     gpus: list[dict[str, Any]] = []
     for r in doc.get("ranks") or []:
         if not isinstance(r, dict):
             continue
         pools = r.get("pools") if isinstance(r.get("pools"), dict) else {}
-
-        def _b(v: Any) -> int:
-            return int(v) if isinstance(v, (int, float)) and v > 0 else 0
-
         parts = {
             "weights": _b(r.get("weights_bytes")),
             "kv": _b(pools.get("kv")),
             "swa": _b(pools.get("swa")),
+            "drafter": _b(pools.get("drafter") if pools.get("drafter") is not None else r.get("drafter_bytes")),
             "moe": _b(pools.get("moe")),
             "mamba": _b(pools.get("mamba")),
             "overhead": _b(r.get("nonpool_overhead_bytes")),
@@ -305,9 +330,42 @@ def normalize_meminfo(doc: dict[str, Any]) -> dict[str, Any]:
             "live_bytes": r.get("live_bytes"),
             "parts": parts,
         })
-    return {
+    out: dict[str, Any] = {
         "model": doc.get("model"),
         "tp_size": doc.get("tp_size"),
         "gpus": gpus,
         "totals": doc.get("totals") if isinstance(doc.get("totals"), dict) else {},
     }
+    hr = doc.get("host_ram")
+    if isinstance(hr, dict):
+        raw_parts = hr.get("parts") if isinstance(hr.get("parts"), dict) else {}
+        total_ram = _b(hr.get("total_bytes"))
+        ram_parts = {
+            "weights": _b(raw_parts.get("weights")),
+            "kv": _b(raw_parts.get("kv")),
+            "moe": _b(raw_parts.get("moe")),
+            "engram": _b(raw_parts.get("engram")),
+            "overhead": _b(raw_parts.get("overhead")),
+            "other": _b(raw_parts.get("other")),
+        }
+        ram_parts["free"] = max(0, total_ram - sum(ram_parts.values())) if total_ram > 0 else _b(raw_parts.get("free"))
+        raw_tiers = hr.get("tiers") if isinstance(hr.get("tiers"), dict) else None
+        norm_tiers: dict[str, Any] | None = None
+        if raw_tiers is not None:
+            norm_tiers = {
+                "vram_experts": _b(raw_tiers.get("vram_experts")),
+                "ram_experts": _b(raw_tiers.get("ram_experts")),
+                "ssd_experts": _b(raw_tiers.get("ssd_experts")),
+                "total_experts": _b(raw_tiers.get("total_experts")),
+                "hit_rate_pct": _num(raw_tiers.get("hit_rate_pct")),
+                "ram_hit_rate_pct": _num(raw_tiers.get("ram_hit_rate_pct")),
+                "ssd_reads": _b(raw_tiers.get("ssd_reads")),
+                "engram_disk_bytes": _b(raw_tiers.get("engram_disk_bytes")),
+            }
+        out["host_ram"] = {
+            "total_bytes": total_ram,
+            "rss_bytes": _b(hr.get("rss_bytes")),
+            "parts": ram_parts,
+            "tiers": norm_tiers,
+        }
+    return out
