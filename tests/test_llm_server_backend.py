@@ -74,6 +74,10 @@ def test_llm_server_meta_and_model_list():
     supported = backends.supported_models(ROOT, b)
     repos = {m["repo_id"]: m for m in supported}
     assert "unsloth/Qwen4-35B-A3B-GGUF" in repos
+    assert "jesdga/Qwen4-35B-A3B-Basalt" in repos
+    assert repos["jesdga/Qwen4-35B-A3B-Basalt"]["include"] == ["Qwen4-35B-A3B-NVFP4.basalt"]
+    assert "jesdga/Qwen3.8-Flash-Next-Basalt" in repos
+    assert repos["jesdga/Qwen3.8-Flash-Next-Basalt"]["include"] == ["Qwen3.8-FN-NVFP4-DQ6_K.basalt"]
     assert "jesdga/Hy4-flash-Basalt" in repos
     assert repos["jesdga/Hy4-flash-Basalt"]["include"] == ["Hy4-flash-NVFP4.basalt"]
     # DeepSeek-V4.1-Flash-1214 4-author matrix (jesdga / unsloth / Xylolabs / AtomicChat)
@@ -596,4 +600,51 @@ def test_llm_server_metrics_and_meminfo_frontend_wiring():
     assert '{k:"drafter"' in home_js and "RAM_PARTS" in home_js
     assert "par-dual" in home_js and "プレフィル速度" in home_js
     assert "parChoose(" in running_js and "メトリクス" in running_js
+
+
+def _write_fake_basalt(path: Path, meta_obj: dict) -> None:
+    import json
+    import struct
+
+    meta_bytes = json.dumps(meta_obj).encode("utf-8")
+    align = 2 * 1024 * 1024
+    total = align + ((len(meta_bytes) + align - 1) // align or 1) * align
+    buf = bytearray(total)
+    buf[0:8] = b"BASALTMF"
+    struct.pack_into("<IIQ", buf, 8, 2, 1, total)
+    buf[64:68] = b"meta"
+    struct.pack_into("<QQ", buf, 64 + 64, align, len(meta_bytes))
+    buf[align:align + len(meta_bytes)] = meta_bytes
+    path.write_bytes(buf)
+
+
+def test_basalt_pack_arch_and_llm_server_filter(tmp_path: Path):
+    """_basalt_pack_arch reads meta.arch or gguf_kv.general.architecture and filters llm-server packs."""
+    qwen4_pack = tmp_path / "Qwen4-35B-A3B-NVFP4.basalt"
+    _write_fake_basalt(qwen4_pack, {
+        "name": "Qwen4-35B-A3B",
+        "gguf_kv": {"general.architecture": "qwen4exp"},
+    })
+    gemma_pack = tmp_path / "Gemma4-26B-A4B.basalt"
+    _write_fake_basalt(gemma_pack, {
+        "arch": "gemma4",
+        "gguf_kv": {"general.architecture": "gemma4"},
+    })
+
+    assert models._basalt_pack_arch(qwen4_pack) == "qwen4exp"
+    assert models._basalt_pack_arch(gemma_pack) == "gemma4"
+    assert models.llm_server_basalt_ok("jesdga/Qwen4-35B-A3B-Basalt", {"name": qwen4_pack.name, "arch": "qwen4exp"})
+    assert not models.llm_server_basalt_ok("jesdga/Gemma4-Basalt", {"name": gemma_pack.name, "arch": "gemma4"})
+    assert models.llm_server_basalt_ok("jesdga/Hy4-flash-Basalt", {"name": "Hy4-flash-NVFP4.basalt", "arch": ""})
+    assert not models.llm_server_basalt_ok("jesdga/Ernie55-Basalt", {"name": "Ernie55.basalt", "arch": ""})
+
+    # Frontend wiring: setup.js & editor.js filter .basalt packs and auto-fill qwen4 .prof defaults
+    static = ROOT / "src" / "llm_launcher" / "static"
+    setup_js = (static / "setup.js").read_text(encoding="utf-8")
+    editor_js = (static / "js" / "views" / "editor.js").read_text(encoding="utf-8")
+    assert "function llmServerBasaltOk(" in setup_js
+    assert "qwen4_35b_profile" in setup_js
+    assert "qwen38_fn_profile" in setup_js
+    assert "llmServerBasaltOk" in editor_js
+
 

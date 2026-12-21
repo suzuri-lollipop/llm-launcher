@@ -41,7 +41,8 @@ from .coding import (CodingAssets, CodingError, CodingManager, PiTool,
                      sandbox_info, thinking_capability)
 from .coding_eval import CodingEvalManager
 from .installer import (INSTALL_SPECS, ActiveJobError, InstallError, InstallManager,
-                        cached_tags, clone_exists, current_ref, fork_tags, install_tool)
+                        cached_tags, clone_exists, current_ref, fork_tags, install_tool,
+                        uv_sync_label)
 from .models import (ModelError, build_inventory, classify_gguf_files, delete_entry,
                      hf_hub_cache_dir, profile_cache_misses, prune_orphan_hf_blobs,
                      scan_data_models, scan_hf_cache)
@@ -3636,6 +3637,9 @@ def create_app(root: Path) -> FastAPI:
                  # tool = このバックエンドで実際に走る install ツール表示: venv_pip spec
                  # (Strata / Maya) は uv が在っても pip を使うので、UI の手順名をジョブ実体と揃える
                  "requirements": spec.get("requirements", ""),
+                 # Basalt v0.8+: pyproject.toml + uv.lock → uv sync (uv が無ければ pip で dependencies)。
+                 # 空なら従来の requirements / -e 表示
+                 "install_label": uv_sync_label(root, spec),
                  "cmake": bool(spec.get("cmake")),
                  "cargo": bool(spec.get("cargo")),
                  "hy4_profile": (next(
@@ -3643,6 +3647,22 @@ def create_app(root: Path) -> FastAPI:
                          "module/basalt/data/profiles/hy4flash-42x512.prof",
                          "module/llm-server/refs/basalt/data/profiles/hy4flash-42x512.prof",
                          "data/profiles/hy4flash-42x512.prof",
+                     ) if (root / rel).is_file()),
+                     "",
+                 ) if bid == "llm-server" else ""),
+                 "qwen4_35b_profile": (next(
+                     (rel for rel in (
+                         "module/basalt/data/profiles/qwen4exp-40x256.prof",
+                         "module/llm-server/refs/basalt/data/profiles/qwen4exp-40x256.prof",
+                         "data/profiles/qwen4exp-40x256.prof",
+                     ) if (root / rel).is_file()),
+                     "",
+                 ) if bid == "llm-server" else ""),
+                 "qwen38_fn_profile": (next(
+                     (rel for rel in (
+                         "module/basalt/data/profiles/qwen4exp-48x512.prof",
+                         "module/llm-server/refs/basalt/data/profiles/qwen4exp-48x512.prof",
+                         "data/profiles/qwen4exp-48x512.prof",
                      ) if (root / rel).is_file()),
                      "",
                  ) if bid == "llm-server" else ""),

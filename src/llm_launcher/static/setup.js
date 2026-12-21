@@ -480,7 +480,7 @@ function renderReview() {
     ? "git clone → cargo build --release -p server (--features cuda)"
     : (`git clone → .venv → `
       + (sp.tools_step ? (sp.tools_label || "公式セットアップ経由で依存パッケージを導入")
-         : (sp.requirements ? `${toolLabel(sp)} -r ${sp.requirements}` : `${toolLabel(sp)} -e ".[${sp.extras || "accel"}]"`))
+         : (sp.install_label || (sp.requirements ? `${toolLabel(sp)} -r ${sp.requirements}` : `${toolLabel(sp)} -e ".[${sp.extras || "accel"}]"`)))
       + (sp.cmake ? " → cmake configure + build" : ""));
   $("#rv-start").disabled = false;
   $("#rv-start").textContent = "インストール";
@@ -1048,7 +1048,7 @@ async function renderModel() {
         .map(g => ({ ...m, snapshot: `${m.snapshot}/${g.name}`,
           ggufFile: g.name + (g.parts > 1 ? ` (分割 ${g.parts} ファイル)` : "") }));
       const packs = W.backend === "llm-server"
-        ? (m.basalt || []).map(g => ({ ...m, snapshot: `${m.snapshot}/${g.name}`, basaltFile: g.name }))
+        ? (m.basalt || []).filter(g => llmServerBasaltOk(m, g)).map(g => ({ ...m, snapshot: `${m.snapshot}/${g.name}`, basaltFile: g.name }))
         : [];
       if (W.backend === "llm-server") return [...files, ...packs];
       // safetensors 等 DIR 正体の重みもあれば DIR 指定を残す (NVFP4 + GGUF 併存 repo)
@@ -1591,7 +1591,7 @@ function ftModelInfo(dlReq, job, mdList, modelPath, localList) {
    default) or fp8" で exit 2、Qwen3.8-27B の 512K は "beyond the model's 262144" で
    同じく落ちる (2026-12-07 実測)。③ の選択肢を出し分けるために家系を判定する。 */
 const BS_KV = {
-  qwen4exp:   ["fp16", "int8", "q4_0", "nvfp4", "k8v4", "k8v5"],
+  qwen4exp:   ["fp16", "int8", "nvfp4", "k8v4", "k8v5"],   /* q4_0 は v0.10 で廃止 */
   qwen35:     ["fp16", "int8", "nvfp4", "k8v5"],
   qwen35moe:  ["fp16", "int8", "nvfp4", "k8v5"],   /* Qwen3.6-35B-A3B (同じ検証経路) */
   deepseek41: ["fp8", "fp16"],
@@ -1600,7 +1600,12 @@ const BS_KV = {
   gemma4:     ["fp16", "fp8"],
   ernie55:    ["fp8", "fp16"],
   glm5next:   ["fp16"],
+  mistral5:   ["fp8", "int8"],                   /* Mistral 5 Nano (fp8 が既定) */
+  museglimmer: ["fp16", "int8", "fp8", "nvfp4"],  /* Muse Glimmer 1.5 */
 };
+/* 1 系列専用 (docs/models/index.md 「Parallel slots: no: one sequence」)。エンジンが
+   --max-running を持たず起動を拒否するので並列の質問を出さない (生成 JSON も書かない) */
+const BS_SINGLE_SEQ = new Set(["glm5next", "mistral5"]);
 /* trained 長 (これを超えると --rope-scaling yarn が要る = エンジンが拒否) */
 const BS_CTX_MAX = { qwen35: 262144, gemma4: 262144 };
 /* 家系ごとの gpu-mode 受け入れと最大枚数 (module/basalt docs/models/<家系>.md と
@@ -1609,14 +1614,16 @@ const BS_CTX_MAX = { qwen35: 262144, gemma4: 262144 };
    など) は peer で 2 枚目が「would hold nothing」として落ちる (2026-12-07 実測:
    ウィザード既定の all+peer で Qwen4-35B-A3B が exit 1)。出典の無い家系 (glm52b) と
    家系不明は表に出さない = 単一カードのみ勧め、複数枚は明示選択に任せる。 */
-const BS_GPU_MODE = {
+const BS_GPU_MODE = {   /* v0.10 docs/models/index.md の gpu-mode peer / split 行 */
   qwen4exp:   { peer: 4, split: 8 },
-  deepseek41: { peer: 5, split: 2 },
-  hy4flash:   { peer: 4, split: 2 },
+  deepseek41: { peer: 5, split: false },
+  hy4flash:   { peer: 4, split: false },
   qwen35:     { peer: 2, split: 8 },
   inkling2:   { peer: 2, split: 2 },
-  ernie55:    { peer: 4, split: 2 },
+  ernie55:    { peer: 6, split: false },
   glm5next:   { peer: 2, split: false },
+  mistral5:   { peer: 6, split: false },
+  museglimmer: { peer: false, split: 8 },
 };
 /* PLE (Engram / n-gram) テーブルの目安 GiB — --ple-io ram が確保する RAM 量として推奨に出す。
    表を持たない家系は質問自体を出さない (持たない家系に --ple-io を渡すとエンジンが
@@ -1645,6 +1652,8 @@ function bsFamily(src) {
   if (/gemma/i.test(s)) return "gemma4";
   if (/ernie/i.test(s)) return "ernie55";
   if (/glm/i.test(s)) return "glm5next";
+  if (/mistral/i.test(s)) return "mistral5";
+  if (/muse|glimmer/i.test(s)) return "museglimmer";
   return "";
 }
 function bsModelInfo(dlReq, job, mdList, modelPath, localList) {
@@ -2072,9 +2081,9 @@ const RUNCFG = {
                   ["131072", "128K", ""], ["262144", "256K", ""],
                   ["524288", "512K", ""], ["1048576", "1M", ""]], cur: CF_TOK },
     kv: { key: "kv", label: "KV キャッシュ形式",
-          hint: "fp16 = 品質優先 / int8 = VRAM 半減 / q4_0・k8v4 = さらに圧縮。このモデルが受け付ける形式だけ出します (他系統の形式はエンジンが起動を拒否します)",
+          hint: "fp16 = 品質優先 / int8 = VRAM 半減 / nvfp4・k8v4 = さらに圧縮。このモデルが受け付ける形式だけ出します (他系統の形式はエンジンが起動を拒否します)",
           opts: [["fp16", "fp16", "既定"], ["int8", "int8", ""],
-                 ["q4_0", "q4_0", ""], ["k8v4", "k8v4", ""]], cur: v => v },
+                 ["nvfp4", "nvfp4", ""], ["k8v4", "k8v4", ""]], cur: v => v },
     tp: { key: "gpu", label: "GPU の使い方", short: "GPU", gpusFrom: "system",
           hint: "番号はそのカードだけを使います。先頭がメインです。2 枚以上を指定するときは gpu-mode (複数 GPU の共有方式) が必須です (v0.7.0 では auto を指定すると起動できません)",
           opts: [], cur: v => v,
@@ -2359,6 +2368,8 @@ async function renderConfig() {
   if (W.backend === "basalt") {
     W.bsModel = bsModelInfo(W.dlReq, W.job, W.mdList, (p.values || {}).model, mdLocal);
     const kvOk = W.bsModel.kv;
+    /* 1 系列専用の家系 (GLM-5.3-Flash / Mistral 5 Nano) は --max-running を拒否する */
+    if (cfg.par && BS_SINGLE_SEQ.has(W.bsModel.family)) delete cfg.par;
     /* PLE 表を持たない家系 (Inkling / Gemma / ERNIE / Qwen3.8-27B / Qwen3.6 / GLM) と、
        搭載だが表サイズの出典が無い家系 (DeepSeek-V4.1) は質問を出さない — 前者に
        --ple-io を渡すとエンジンが起動を拒否する。家系不明 (手入力 repo) も聞かない。 */
@@ -2874,6 +2885,13 @@ const profBody = (p, vals, on, name) => ({
 /* llm-server: CUDA が使える環境では --backend cuda を既定にし、選択した --context-len に
    合わせて --kv-blocks (未指定時) を自動設定する。.basalt パック (Hy4-flash 等) は CUDA 実行に
    必須の --host-experts と (存在すれば) ルーティングプロファイル --expert-profile も自動でセットする。 */
+function llmServerBasaltOk(m, g) {
+  const arch = String((g && g.arch) || "").trim().toLowerCase();
+  if (arch) return ["hy4flash", "deepseek41", "qwen4exp"].includes(arch);
+  return /(hy4|deepseek[-_.]?v?4\.?1|qwen4|qwen3\.?8)/i.test(`${(m && m.repo_id) || ""}/${(g && g.name) || ""}`);
+}
+window.llmServerBasaltOk = llmServerBasaltOk;
+
 function applyLlmServerDefaults(vals, on, mp) {
   if (!String(vals.backend || "").trim()) {
     vals.backend = (W.hw && W.hw.gpus && W.hw.gpus.length) ? "cuda" : "cpu";
@@ -2923,6 +2941,23 @@ function applyLlmServerDefaults(vals, on, mp) {
       // (256 GiB 級では 78 GiB experts + 59 GiB anon + ページキャッシュが競合するため既定のバックグラウンド温めが最速)
       if (ramGiB >= 384 && !vals.stage_engram) {
         vals.stage_engram = true;
+      }
+    }
+    if (isBasalt && /qwen4[-_.]?35b/i.test(mp)) {
+      if (!String(vals.expert_profile || "").trim()) {
+        const prof = (spec("llm-server") || {}).qwen4_35b_profile || "";
+        if (prof) {
+          vals.expert_profile = prof;
+          if (on) on.expert_profile = true;
+        }
+      }
+    } else if (isBasalt && /qwen3\.?8/i.test(mp)) {
+      if (!String(vals.expert_profile || "").trim()) {
+        const prof = (spec("llm-server") || {}).qwen38_fn_profile || "";
+        if (prof) {
+          vals.expert_profile = prof;
+          if (on) on.expert_profile = true;
+        }
       }
     }
     if (isDeepSeek41) {

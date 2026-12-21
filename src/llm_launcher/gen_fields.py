@@ -361,8 +361,56 @@ def gen_strata(root: Path, sub: str = "strata") -> dict[str, Any]:
 
 
 # -------------------------------------------------------------------- Basalt
+_BASALT_SERVER_TYPES = {"int": "int", "float": "float", "sampling": "float"}
+# sampling 型のうち整数で読むキー (serve/config.py SAMPLING_KEYS の convert=int)
+_BASALT_SAMPLING_INTS = frozenset({"top-k", "penalty-last-n", "seed"})
+
+
+def _gen_basalt_flags_toml(path: Path) -> dict[str, Any]:
+    """Basalt 0.8+ は data/flags.toml の [server] 節がサーバー CLI の正 (build_parser は
+    この表をループで add_argument するだけなので AST からは拾えない)。
+
+    表の facts → 正表: action switch / on-off は bool (on-off は --no-<name> 形も受ける)、
+    append / optional / 型なしは str、int / float / sampling は数値。hidden (--engine-bin) は落とす。
+    """
+    import tomllib
+    with open(path, "rb") as fh:
+        server = tomllib.load(fh).get("server", {})
+    out: dict[str, Any] = {}
+    for key, entry in server.items():
+        flag = entry.get("flag", {}) if isinstance(entry, dict) else {}
+        if flag.get("hidden") or key == "engine-bin":
+            continue
+        spec: dict[str, Any] = {"aliases": []}
+        action = flag.get("action")
+        ftype = flag.get("type")
+        if action in ("switch", "on-off"):
+            spec["type"] = "bool"
+        elif ftype == "sampling":
+            spec["type"] = "int" if key in _BASALT_SAMPLING_INTS else "float"
+        else:
+            spec["type"] = _BASALT_SERVER_TYPES.get(str(ftype or ""), "str")
+        if flag.get("choices"):
+            spec["choices"] = [str(c) for c in flag["choices"]]
+        if flag.get("value"):
+            spec["metavar"] = str(flag["value"])
+        default = flag.get("default")
+        if default is not None and not (isinstance(default, str) and default.startswith("{root}/")):
+            spec["default"] = default
+        if flag.get("scope"):
+            spec["scope"] = flag["scope"]
+        help_txt = entry.get("help")
+        if isinstance(help_txt, str):
+            spec["help"] = help_txt.replace("{max}", str(flag.get("max")))[:200]
+        out[f"--{key}"] = spec
+    return out
+
+
 def gen_basalt(root: Path) -> dict[str, Any]:
-    """Basalt のサーバー CLI は serve/config.py の build_parser が全て (Strata 系フォーク)。
+    """Basalt のサーバー CLI の正表。
+
+    0.8+ (data/flags.toml あり): [server] 節が build_parser の唯一の出し元なのでそこから読む。
+    0.7 以前: serve/config.py の build_parser (Strata 系フォーク) を AST で読む。
 
     モデル本体の構成 (pack・コンテキスト長・expert 階層) は basalt_config.json の
     "models" / "engine" 側に入るため、ここではサーバープロセス自体の起動フラグだけを
@@ -370,6 +418,9 @@ def gen_basalt(root: Path) -> dict[str, Any]:
     AST から拾えず、同一ソースの静的タプル (key, text) に従ってここで補う。
     --engine-bin は `basalt serve` ラッパが自分向けに付ける内部フラグなので落とす。
     """
+    toml_path = _repo(root, "basalt") / "data" / "flags.toml"
+    if toml_path.is_file():
+        return _gen_basalt_flags_toml(toml_path)
     src = (_repo(root, "basalt") / "serve" / "config.py").read_text()
     table = _argparse_table(src)
     table.pop("--engine-bin", None)
@@ -567,7 +618,7 @@ def build(root: Path, only: set[str] | None = None) -> dict[str, dict[str, Any]]
             tables["maya"] = gen_maya(root)
         else:
             print("maya: module/maya が未クローンのため skip", flush=True)
-    # Basalt (module/basalt): submodule 取得済みなら serve/config.py の build_parser から生成
+    # Basalt (module/basalt): submodule 取得済みなら data/flags.toml [server] (0.7 以前は serve/config.py) から生成
     if need("basalt"):
         if (_repo(root, "basalt") / "serve" / "config.py").exists():
             tables["basalt"] = gen_basalt(root)

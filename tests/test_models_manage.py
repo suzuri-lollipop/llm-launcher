@@ -114,7 +114,7 @@ def test_inventory_covers_all_storage_kinds(tmp_path):
     assert "GGUF" in gguf["formats"]
 
     bas = by_id["cache:jesdga/Qwen3.8-Flash-Next-Basalt"]
-    assert bas["backends"] == ["basalt"] and not bas["has_weights"]
+    assert bas["backends"] == ["basalt", "llm-server"] and not bas["has_weights"]
 
     data = next(m for m in inv["models"] if m["source"] == "data")
     assert data["repo_id"] == "org/Data" and data["owner"] == "freetoken-fork"
