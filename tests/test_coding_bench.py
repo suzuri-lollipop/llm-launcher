@@ -1440,6 +1440,9 @@ def test_api_start_validation(tmp_path, monkeypatch):
                                   {"profile_id": "p1", "thinking": "ultra"})
         assert st == 422
         # pi 未導入 → 409 (ユーザーに導入を促す)
+        # サンドボックスは環境依存 (bwrap の userns 制限 / イメージ未ビルド) で
+        # pi チェックより先に 409 になるため、pi チェック単体を見るよう固定する
+        monkeypatch.setattr(coding_mod, "sandbox_backend", lambda settings=None: "bwrap")
         monkeypatch.setattr(PiTool, "command", lambda self: "")
         st, r = await client.post("/api/coding/runs", {"profile_id": "p1"})
         assert st == 409 and "pi" in r["detail"]

@@ -99,9 +99,12 @@ INSTALL_SPECS: dict[str, dict[str, Any]] = {
         "extras": "accel",
     },
     # Basalt (Strata 系フォーク / Blackwell 向け MoE エンジン): pip パッケージでは無い
-    # (pyproject なし) ので requirements.txt を入れ、cmake でネイティブエンジン
-    # (bin/basalt) をビルドする。 submodule なので clone 済み (git submodule update --init)
-    # なら clone step はスキップされ、.venv → pip → cmake → verify だけ走る。
+    # (v0.8+ は pyproject.toml があるが [tool.uv] package = false の依存宣言だけ) ので
+    # uv sync --locked (uv.lock のピンどおり) で .venv を作り、cmake でネイティブエンジン
+    # (bin/basalt) をビルドする。uv が無いときは pyproject の dependencies を pip で直接入れる。
+    # v0.7 以前 (requirements.txt のみ) の checkout では従来どおり -r requirements.txt。
+    # submodule なので clone 済み (git submodule update --init) なら clone step はスキップされ、
+    # .venv → install → cmake → verify だけ走る。
     "basalt": {
         "clone": "https://github.com/jesdga95/basalt",
         "ref": "",
@@ -109,8 +112,9 @@ INSTALL_SPECS: dict[str, dict[str, Any]] = {
         "fork_name": "",
         "module_path": "module/basalt",
         "check": "serve.server",         # submodule を cwd にした実 import (Strata と同じ)
-        "extras": "",                    # -e . ではなく requirements.txt 側で入れる
-        "requirements": "requirements.txt",
+        "extras": "",                    # -e . は使わない (package = false)
+        "uv_sync": True,                 # pyproject.toml + uv.lock があれば uv sync --locked --inexact
+        "requirements": "requirements.txt",   # v0.7 以前の checkout 用フォールバック
         "cmake": True,                   # cmake configure + build の 2 step を install 後に挟む
         "engine_bin": "bin/basalt",      # ビルド成果物。precheck / verify はこれも要求する
         # インストール完了時に置く雛形 (既にあれば触らない)。手動起動の既定パスでもある
@@ -234,6 +238,35 @@ def _uv_candidates() -> list[Path]:
     return [Path(d).expanduser() / "uv" for d in _UV_FALLBACK_DIRS]
 
 
+def pyproject_dependencies(path: Path) -> list[str]:
+    """pyproject.toml の [project].dependencies (読めなければ空)。
+
+    Basalt v0.8+ は package = false の依存宣言だけを持つ pyproject なので、uv の無い環境では
+    この一覧を pip へ直接渡す (-e . はビルドできない)。
+    """
+    try:
+        import tomllib
+        with open(path, "rb") as fh:
+            deps = (tomllib.load(fh).get("project") or {}).get("dependencies") or []
+    except (OSError, ValueError, ImportError):
+        return []
+    return [str(d).strip() for d in deps if str(d).strip()]
+
+
+def uv_sync_label(root: Path, spec: dict[str, Any]) -> str:
+    """uv_sync spec (Basalt v0.8+) の install step の表示名。対象外 (旧 checkout 等) は ""。
+
+    start_install の分岐 (pyproject.toml + uv.lock が在るか / uv が在るか) と同じ判定で、
+    セットアップタブのプレビューと実行が食い違わないようにする。
+    """
+    if not spec.get("uv_sync"):
+        return ""
+    work = root / str(spec.get("module_path") or "")
+    if not ((work / "pyproject.toml").is_file() and (work / "uv.lock").is_file()):
+        return ""
+    return "uv sync --locked" if find_uv() else "pip install (pyproject.toml の dependencies)"
+
+
 def find_uv() -> str:
     """uv 実行ファイルの絶対パス (見つからなければ "")。返り値は argv[0] にそのまま使う。
 
@@ -295,6 +328,47 @@ def find_nvcc() -> str:
         except OSError:
             continue
     return ""
+
+
+def _format_cuda_arch(cap: str) -> str:
+    """Compute Capability 文字列 ('8.6', '12.0' 等) を nvcc gencode 指定へ変換する。"""
+    s = (cap or "").strip()
+    if "." not in s:
+        return ""
+    maj_s, min_s = s.split(".", 1)
+    if not (maj_s.isdigit() and min_s.isdigit()):
+        return ""
+    maj, mn = int(maj_s), int(min_s)
+    if maj < 7:
+        return ""
+    # Hopper (9.0) / Blackwell (10.0, 12.0) は TMA / FP4 命令のため `a` サフィックスを付与
+    suffix = "a" if (maj, mn) in ((9, 0), (10, 0), (12, 0)) else ""
+    code = f"{maj}{mn}{suffix}"
+    return f"compute_{maj}{mn},code=sm_{code}"
+
+
+def detect_cuda_arches() -> str:
+    """ローカル NVIDIA GPU の Compute Capability を nvidia-smi で検出し、
+    llm-server の `LK_CUDA_ARCHES` 形式 (セミコロン区切り) で返す。
+    検出できない環境では空文字を返し、build.rs の既定フォールバックへ委ねる。"""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return ""
+    try:
+        res = subprocess.run(
+            [smi, "--query-gpu=compute_cap", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except OSError:
+        return ""
+    if res.returncode != 0:
+        return ""
+    arches: list[str] = []
+    for line in (res.stdout or "").splitlines():
+        arch = _format_cuda_arch(line)
+        if arch and arch not in arches:
+            arches.append(arch)
+    return ";".join(arches)
 
 
 _CARGO_FALLBACK_DIRS = ("~/.cargo/bin", "/usr/local/bin", "/usr/bin")
@@ -798,11 +872,23 @@ class InstallManager:
             bin_path = str(module_dir / engine_bin)
             verify_argv = [bin_path, "--help"]
             build_argv = [cargo_path, "build", "--release", "-p", "server"]
+            extra_bins = [str(Path(cargo_path).parent)]
+            extra_env: dict[str, str] = {}
             if nvcc:
                 build_argv += ["--features", "cuda"]
+                extra_bins.append(str(Path(nvcc).parent))
+                if not (os.environ.get("LK_CUDA_ARCHES") or "").strip():
+                    arches = detect_cuda_arches()
+                    if arches:
+                        extra_env["LK_CUDA_ARCHES"] = arches
             steps.append({"name": "precheck", "argv": verify_argv, "cwd": str(module_dir)})
-            steps.append({"name": "cargo-build", "argv": build_argv, "cwd": str(module_dir),
-                          "extra_bins": [str(Path(cargo_path).parent)]})
+            build_step: dict[str, Any] = {
+                "name": "cargo-build", "argv": build_argv, "cwd": str(module_dir),
+                "extra_bins": extra_bins,
+            }
+            if extra_env:
+                build_step["extra_env"] = extra_env
+            steps.append(build_step)
             steps.append({"name": "verify", "argv": verify_argv, "cwd": str(module_dir)})
             cuda_path = nvcc
         else:
@@ -841,16 +927,32 @@ class InstallManager:
                               "cwd": str(work_dir)})
             else:
                 req = str(spec.get("requirements") or "")
-                if req:
-                    # 非 packaging リポジトリ (pyproject の無い Basalt など): requirements.txt 直指定
-                    spec_args = ["-r", req]
+                uv_proj = (bool(spec.get("uv_sync")) and (work_dir / "pyproject.toml").is_file()
+                           and (work_dir / "uv.lock").is_file())
+                if uv_proj and uv_path:
+                    # Basalt v0.8+: pyproject.toml + uv.lock (package = false)。上流の手順どおり
+                    # uv sync --locked で .venv を uv.lock のピンへ揃える (--inexact = 利用者が
+                    # 足したパッケージは消さない。cmake/python_env.cmake と同じ引数)
+                    install_argv = [uv_path, "sync", "--locked", "--inexact"]
+                elif uv_proj:
+                    # uv が無い: pyproject の dependencies (全て == ピン) を pip で直接入れる
+                    # (package = false なので -e . は使えない)
+                    deps = pyproject_dependencies(work_dir / "pyproject.toml")
+                    if not deps:
+                        raise InstallError("pyproject.toml の dependencies を読めませんでした "
+                                           "(uv をインストールすると uv sync で入れられます)")
+                    install_argv = [venvpy, "-m", "pip", "install", "--progress-bar", "off", *deps]
                 else:
-                    spec_args = ["-e", f".[{extras_str}]" if extras_str else "."]
-                if uv_path:
-                    # 絶対パスのまま argv[0] に置く — 子プロセスの PATH が短くても解る
-                    install_argv = [uv_path, "pip", "install", "--python", venvpy, *spec_args]
-                else:
-                    install_argv = [venvpy, "-m", "pip", "install", "--progress-bar", "off", *spec_args]
+                    if req:
+                        # 非 packaging リポジトリ (v0.7 以前の Basalt など): requirements.txt 直指定
+                        spec_args = ["-r", req]
+                    else:
+                        spec_args = ["-e", f".[{extras_str}]" if extras_str else "."]
+                    if uv_path:
+                        # 絶対パスのまま argv[0] に置く — 子プロセスの PATH が短くても解る
+                        install_argv = [uv_path, "pip", "install", "--python", venvpy, *spec_args]
+                    else:
+                        install_argv = [venvpy, "-m", "pip", "install", "--progress-bar", "off", *spec_args]
                 steps.append({"name": "install", "argv": install_argv, "cwd": str(work_dir)})
             cuda_path = ""
             if spec.get("cmake"):
@@ -869,15 +971,24 @@ class InstallManager:
                 # "BASALT_MODELS is not set" で止まる。"all" は cmake/models.cmake の
                 # BASALT_BUILTIN_MODELS を追うので、後からモデルが増えた build folder も取りこぼさない
                 # (リストを書くとそれを覚えたまま後から増えたモデルが抜ける)。release / CI / Docker image は
-                # すべて "all" を渡すので、launcher も同じ stance をとる — どの pack でも読める形にする。
+                # すべて "all" を渡すので、launcher も同じ stance をとる — どの pack でも読める形にする
+                # (v0.10 では省略時の既定も all になったが、旧 checkout でも通るよう明示し続ける)。
                 # 実行時点では clean で build/ が消えているかもしれないので、計画段階の実在チェック
                 # では止めず cmake 側に再構築させる (構成は差分なし、ビルドは no-op で速い)
-                steps.append({"name": "cmake",
-                              "argv": ["cmake", "-S", ".", "-B", "build",
-                                       "-DCMAKE_BUILD_TYPE=Release",
-                                       "-DBASALT_MODELS=all",
-                                       f"-DCMAKE_CUDA_COMPILER={nvcc}"],
-                              "cwd": str(module_dir)})
+                cmake_argv = ["cmake", "-S", ".", "-B", "build",
+                              "-DCMAKE_BUILD_TYPE=Release",
+                              "-DBASALT_MODELS=all",
+                              f"-DCMAKE_CUDA_COMPILER={nvcc}"]
+                if spec.get("uv_sync"):
+                    # v0.8+ の python_env ターゲット (ビルド毎に uv sync、uv が無ければ構成時に
+                    # ダウンロード) は切る — .venv は直前の install step が同じ uv.lock で作っている。
+                    # 旧 checkout では未使用変数の警告が出るだけ
+                    cmake_argv.append("-DBASALT_PYTHON_ENV=OFF")
+                # 上流の推奨は Ninja (Unix Makefiles は同じ -j で約 1/3 遅い: docs/building.md)。
+                # 既存の build/ は生成器を変えられないので、新規 (または clean) のときだけ指定する
+                if shutil.which("ninja") and (clean or not (module_dir / "build" / "CMakeCache.txt").exists()):
+                    cmake_argv[1:1] = ["-G", "Ninja"]
+                steps.append({"name": "cmake", "argv": cmake_argv, "cwd": str(module_dir)})
                 steps.append({"name": "cmake-build",
                               "argv": ["cmake", "--build", "build",
                                        "--parallel", str(os.cpu_count() or 4)],
@@ -1676,6 +1787,8 @@ class InstallManager:
         self._append_log(job, f"===== {step['name']} {time.strftime('%F %T')} =====")
         self._append_log(job, shlex.join(step["argv"]))
         env = install_env(extra_bins=step.get("extra_bins"))
+        if step.get("extra_env"):
+            env.update({str(k): str(v) for k, v in step["extra_env"].items()})
         try:
             proc = await asyncio.create_subprocess_exec(
                 *step["argv"], cwd=step["cwd"], env=env,

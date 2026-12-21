@@ -41,7 +41,8 @@ from .coding import (CodingAssets, CodingError, CodingManager, PiTool,
                      sandbox_info, thinking_capability)
 from .coding_eval import CodingEvalManager
 from .installer import (INSTALL_SPECS, ActiveJobError, InstallError, InstallManager,
-                        cached_tags, clone_exists, current_ref, fork_tags, install_tool)
+                        cached_tags, clone_exists, current_ref, fork_tags, install_tool,
+                        uv_sync_label)
 from .models import (ModelError, build_inventory, classify_gguf_files, delete_entry,
                      hf_hub_cache_dir, profile_cache_misses, prune_orphan_hf_blobs,
                      scan_data_models, scan_hf_cache)
@@ -2186,7 +2187,10 @@ def create_app(root: Path) -> FastAPI:
             frag["server"]["model"] = info.get("model") or ""
             frag["server"]["max_context"] = info.get("max_context")
         tracker.push_history(frag["live"]["tok_s"])
+        tracker.push_prefill(frag["live"].get("prefill_tok_s_mean"))
         tracker.push_active(frag["live"]["active"])
+        frag["live"]["prefill_tok_s"] = frag["live"].get("prefill_tok_s_mean")
+        frag["live"]["last_prefill_tok_s"] = tracker.last_prefill_tok_s
         return {
             "sid": sid,
             "backend": backend,
@@ -2194,7 +2198,9 @@ def create_app(root: Path) -> FastAPI:
             "fetched_at": time.time(),
             "server": frag["server"],
             "live": frag["live"],
-            "history": {"tok_s": list(tracker.history), "slot_tok_s": [],
+            "history": {"tok_s": list(tracker.history),
+                        "prefill_tok_s": list(tracker.prefill_history),
+                        "slot_tok_s": [],
                         "active": list(tracker.active_history)},
             "slots": frag["slots"],
         }
@@ -2272,6 +2278,13 @@ def create_app(root: Path) -> FastAPI:
             data = await _metrics_doc(optional=True)
             if data is None or not isinstance(data.get("live"), dict):
                 return await _parallel_other(sid, s, backend, port, headers)
+        elif backend == "llm-server":
+            data = await _metrics_doc(optional=False)
+            if not isinstance(data.get("live"), dict):
+                raise HTTPException(
+                    502,
+                    "llm-server の /metrics にライブ統計がありません。セットアップタブまたは cargo build --release -p server で再ビルドしてください",
+                )
         elif backend in ("strata", "strata-fork", "maya", "basalt"):
             data = await _metrics_doc(optional=False)
         else:
@@ -2308,12 +2321,16 @@ def create_app(root: Path) -> FastAPI:
                 accept = (round(accepted / offered * 100)
                           if isinstance(offered, (int, float)) and offered > 20
                           and isinstance(accepted, (int, float)) else None)
+                pre_slot = row.get("prefill_tok_s")
+                reused = row.get("reused")
                 slots.append({
                     "slot": row["id"] if isinstance(row.get("id"), int) else i,
                     "state": (row.get("state") or "decoding") if busy else "idle",
                     "tok_s": tok if isinstance(tok, (int, float)) else 0.0,
+                    "prefill_tok_s": pre_slot if isinstance(pre_slot, (int, float)) and not isinstance(pre_slot, bool) else None,
                     "prompt_tokens": row.get("prompt_tokens"),
                     "prompt_read": row.get("prefill_done"),
+                    "reused": reused if isinstance(reused, (int, float)) and not isinstance(reused, bool) else None,
                     "generated": row.get("generated"),
                     "elapsed_s": None,
                     "held_tokens": row.get("ctx_used"),
@@ -2332,8 +2349,10 @@ def create_app(root: Path) -> FastAPI:
                     "state": item.get("state") or "idle",
                     # basalt の slot_table と同じく待機行も 0.0 (グラフが途切れない)
                     "tok_s": tok if isinstance(tok, (int, float)) else 0.0,
+                    "prefill_tok_s": None,
                     "prompt_tokens": item.get("prompt_tokens"),
                     "prompt_read": item.get("prompt_read"),
+                    "reused": None,
                     "generated": item.get("generated"),
                     "elapsed_s": item.get("elapsed_s"),
                     "held_tokens": item.get("held_tokens"),
@@ -2369,6 +2388,19 @@ def create_app(root: Path) -> FastAPI:
         history_tok = _tail60(history.get("tok_s"))
         slot_hist = history.get("slot_tok_s")
         slot_hist = [_tail60(a) for a in slot_hist if isinstance(a, list)] if isinstance(slot_hist, list) else []
+        pre_now_raw = live.get("prefill_tok_s")
+        pre_mean_raw = live.get("prefill_tok_s_mean")
+        pre_now = (pre_now_raw if isinstance(pre_now_raw, (int, float)) and not isinstance(pre_now_raw, bool)
+                   else (pre_mean_raw if isinstance(pre_mean_raw, (int, float)) and not isinstance(pre_mean_raw, bool) else None))
+        last_pre_raw = live.get("last_prefill_tok_s")
+        last_pre = last_pre_raw if isinstance(last_pre_raw, (int, float)) and not isinstance(last_pre_raw, bool) else None
+        tracker.push_prefill(pre_now)
+        if last_pre is not None and last_pre > 0:
+            tracker.last_prefill_tok_s = float(last_pre)
+        raw_hist_pre = (history.get("prefill_tok_s") if isinstance(history.get("prefill_tok_s"), list)
+                        else history.get("prefill_tok_s_mean"))
+        history_prefill = (_tail60(raw_hist_pre) if isinstance(raw_hist_pre, list)
+                           else list(tracker.prefill_history))
         parallel = live.get("parallel")
         if not isinstance(parallel, (int, float)):
             parallel = slot_total
@@ -2409,7 +2441,11 @@ def create_app(root: Path) -> FastAPI:
                 "state": live.get("state") or "",
                 "tok_s": live.get("tok_s"),
                 "tok_s_mean": live.get("tok_s_mean"),
-                "prefill_tok_s_mean": live.get("prefill_tok_s_mean"),
+                "prefill_tok_s": pre_now,
+                "prefill_tok_s_mean": pre_mean_raw if isinstance(pre_mean_raw, (int, float)) and not isinstance(pre_mean_raw, bool) else pre_now,
+                "last_prefill_tok_s": last_pre if last_pre is not None else tracker.last_prefill_tok_s,
+                "last_prefill_tokens": live.get("last_prefill_tokens"),
+                "last_prefill_cached": live.get("last_prefill_cached"),
                 "parallel": parallel,
                 "running": running,
                 "active": active,
@@ -2419,7 +2455,8 @@ def create_app(root: Path) -> FastAPI:
                 "outside_slots": live.get("outside_slots"),
                 "queued": queued,
             },
-            "history": {"tok_s": history_tok, "slot_tok_s": slot_hist,
+            "history": {"tok_s": history_tok, "prefill_tok_s": history_prefill,
+                        "slot_tok_s": slot_hist,
                         "active": list(tracker.active_history)},
             "slots": slots,
         }
@@ -2543,7 +2580,7 @@ def create_app(root: Path) -> FastAPI:
         if not port:
             raise HTTPException(400, "このセッションはポートを解決できていません")
         backend = s.get("backend")
-        if backend not in ("freetoken", "freetoken-fork"):
+        if backend not in pm.MEMINFO_BACKENDS:
             raise HTTPException(400, "このバックエンドは VRAM 割り当てレポートに対応していません")
         key = api_key_from_argv(s.get("argv") or [])
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -3600,6 +3637,9 @@ def create_app(root: Path) -> FastAPI:
                  # tool = このバックエンドで実際に走る install ツール表示: venv_pip spec
                  # (Strata / Maya) は uv が在っても pip を使うので、UI の手順名をジョブ実体と揃える
                  "requirements": spec.get("requirements", ""),
+                 # Basalt v0.8+: pyproject.toml + uv.lock → uv sync (uv が無ければ pip で dependencies)。
+                 # 空なら従来の requirements / -e 表示
+                 "install_label": uv_sync_label(root, spec),
                  "cmake": bool(spec.get("cmake")),
                  "cargo": bool(spec.get("cargo")),
                  "hy4_profile": (next(
@@ -3607,6 +3647,22 @@ def create_app(root: Path) -> FastAPI:
                          "module/basalt/data/profiles/hy4flash-42x512.prof",
                          "module/llm-server/refs/basalt/data/profiles/hy4flash-42x512.prof",
                          "data/profiles/hy4flash-42x512.prof",
+                     ) if (root / rel).is_file()),
+                     "",
+                 ) if bid == "llm-server" else ""),
+                 "qwen4_35b_profile": (next(
+                     (rel for rel in (
+                         "module/basalt/data/profiles/qwen4exp-40x256.prof",
+                         "module/llm-server/refs/basalt/data/profiles/qwen4exp-40x256.prof",
+                         "data/profiles/qwen4exp-40x256.prof",
+                     ) if (root / rel).is_file()),
+                     "",
+                 ) if bid == "llm-server" else ""),
+                 "qwen38_fn_profile": (next(
+                     (rel for rel in (
+                         "module/basalt/data/profiles/qwen4exp-48x512.prof",
+                         "module/llm-server/refs/basalt/data/profiles/qwen4exp-48x512.prof",
+                         "data/profiles/qwen4exp-48x512.prof",
                      ) if (root / rel).is_file()),
                      "",
                  ) if bid == "llm-server" else ""),

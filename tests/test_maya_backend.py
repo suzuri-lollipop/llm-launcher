@@ -32,9 +32,9 @@ def _field(key: str) -> dict:
 
 def test_table_is_generated_from_maya_argparse():
     table = backends.load_table("maya")
-    # v1.1.70 の純正 argparse: metal (Apple Silicon 実験的) も choices に入る。
+    # 純正 argparse: metal (Apple Silicon 実験的) / intel (Arc 実験的) も choices に入る。
     # GUI の --backend は build_maya が cuda/hip を明示 (Linux launcher の対象外)
-    assert table["--backend"]["choices"] == ["cuda", "hip", "metal"]
+    assert table["--backend"]["choices"] == ["cuda", "hip", "metal", "intel"]
     assert table["--port"]["type"] == "int"
     assert table["--parallel"]["type"] == "int"
     assert table["--calibrate"]["type"] == "bool"

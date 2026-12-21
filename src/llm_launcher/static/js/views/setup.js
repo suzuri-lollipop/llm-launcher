@@ -396,8 +396,8 @@ function renderSetup() {
     ? "cargo build --release -p server (--features cuda) → バイナリ確認"
     : (sp.tools_step
       ? `${sp.tools_label || "純正 tools_step"} → import + 導入確認`
-      : (sp.requirements
-        ? `${tl} -r ${sp.requirements}`
+      : (sp.install_label || sp.requirements
+        ? (sp.install_label || `${tl} -r ${sp.requirements}`)
           + (sp.cmake ? " → cmake configure + build (bin) → import + エンジン確認" : "")
         : `${tl} -e ".[${sp.extras}]"`));
   const mid = sp && sp.cargo ? "" : ".venv 作成 → ";

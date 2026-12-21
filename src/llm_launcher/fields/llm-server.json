@@ -1,9 +1,19 @@
 {
+ "--allow-remote-image-urls": {
+  "aliases": [],
+  "help": "Allow fetching remote `http://` / `https://` image URLs (default: off to block SSRF).",
+  "type": "bool"
+ },
  "--backend": {
   "aliases": [],
   "default": "cpu",
   "help": "cpu or cuda.",
   "type": "str"
+ },
+ "--bg-pin-experts": {
+  "aliases": [],
+  "help": "Progressively page-lock the staged experts buffer in 64 MiB chunks on a background thread after startup so serving begins immediately (`D-5a`).",
+  "type": "bool"
  },
  "--block-size": {
   "aliases": [],
@@ -32,7 +42,7 @@
  },
  "--decode-prefill-interval": {
   "aliases": [],
-  "help": "Steps between piggybacked prefill chunks while decode is active (1 = every step; >= 2 reserves intervening steps for decode + DFly2).",
+  "help": "Steps between piggybacked prefill chunks while decode is active (1 = every step; >= 2 reserves intervening steps for decode + drafter).",
   "type": "int"
  },
  "--decode-prefill-tokens": {
@@ -45,6 +55,21 @@
   "default": 0,
   "help": "CUDA device index.",
   "type": "int"
+ },
+ "--draft-experts": {
+  "aliases": [],
+  "help": "DSpark drafter experts kept per stage on DeepSeek-V4.1-Flash (default: 32; pass 0 for all 128).",
+  "type": "int"
+ },
+ "--dspark": {
+  "aliases": [],
+  "help": "External DSpark speculative drafter GGUF file (DeepSeek-V4.1-Flash).",
+  "type": "str"
+ },
+ "--dspark-profile": {
+  "aliases": [],
+  "help": "Optional 3x128 Basalt routing profile (.prof) overriding the built-in DSpark expert ranking.",
+  "type": "str"
  },
  "--expert-profile": {
   "aliases": [],
@@ -74,7 +99,7 @@
  "--kv": {
   "aliases": [],
   "default": "auto",
-  "help": "KV cache storage dtype: auto, f32, f16, or int8 (grouped-64 symmetric).",
+  "help": "KV cache storage dtype: auto, fp4 (DeepSeek-V4.1 native MXFP8+NVFP4+MXFP4), fp8 (native E4M3), int8, f16, or f32.",
   "type": "str"
  },
  "--kv-blocks": {
@@ -97,6 +122,11 @@
   "help": "Max concurrent sequences.",
   "type": "int"
  },
+ "--mmproj": {
+  "aliases": [],
+  "help": "External multimodal vision projector GGUF (`mmproj`). Auto-loaded from `.basalt` packs that embed `vision/mmproj` when omitted.",
+  "type": "str"
+ },
  "--model": {
   "aliases": [],
   "help": "GGUF model file.",
@@ -117,6 +147,11 @@
   "help": "CUDA: disable decode-time CPU + dual-GPU PCIe hybrid miss splitting (run all decode/verify misses on CPU only).",
   "type": "bool"
  },
+ "--no-overlap": {
+  "aliases": [],
+  "help": "Disable the overlap scheduler (run forwards synchronously on the engine thread).",
+  "type": "bool"
+ },
  "--no-stage-experts": {
   "aliases": [],
   "help": "Do not copy a pack's experts into RAM (read from mmap instead).",
@@ -134,7 +169,6 @@
  },
  "--overlap": {
   "aliases": [],
-  "default": true,
   "help": "Run forwards on a dedicated stream thread (overlap scheduler).",
   "type": "bool"
  },
@@ -143,10 +177,27 @@
   "help": "Page-lock the full 78 GiB experts buffer with cudaHostRegister at startup (off by default to avoid a ~30s startup stall).",
   "type": "bool"
  },
+ "--ple-io": {
+  "aliases": [],
+  "default": "auto",
+  "help": "Engram / PLE table read mode: `auto` (default: `direct` when RAM cannot hold both experts and Engram, else `mmap`), `mmap` (OS page cache), or `direct` (`pread` reads avoiding page-cache thrashing on ",
+  "type": "str"
+ },
  "--port": {
   "aliases": [],
   "default": 8080,
   "type": "int"
+ },
+ "--ram-reserve-mib": {
+  "aliases": [],
+  "default": 4096,
+  "help": "MiB of host RAM to leave free when sizing exclusive RAM expert staging and the 3-tier SSD-backed cold expert cache.",
+  "type": "int"
+ },
+ "--record-expert-profile": {
+  "aliases": [],
+  "help": "Record live MoE expert routing counts into a Basalt-compatible `.prof` file.",
+  "type": "str"
  },
  "--route-prior": {
   "aliases": [],
@@ -162,7 +213,7 @@
  },
  "--spec": {
   "aliases": [],
-  "help": "Maximum DFly2 / in-file MTP speculative draft tokens per round (default: 5 for `.basalt` DFly2, 4 for Qwen4 MTP; pass `--spec 0` to disable).",
+  "help": "Maximum DFly2 / DSpark / in-file MTP speculative draft tokens per round (default: 5 for DFly2 / DSpark, 4 for Qwen4 MTP or standalone DeepSeek41 SuffixDrafter; pass `--spec 0` to disable).",
   "type": "int"
  },
  "--stage-engram": {

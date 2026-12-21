@@ -45,6 +45,13 @@ def test_table_matches_clap_args_in_submodule():
     assert table["--spec"]["type"] == "int"
     assert table["--decode-prefill-tokens"]["type"] == "int"
     assert table["--decode-prefill-interval"]["type"] == "int"
+    assert table["--ram-reserve-mib"]["type"] == "int"
+    assert table["--ram-reserve-mib"]["default"] == 4096
+    assert table["--record-expert-profile"]["type"] == "str"
+    assert table["--dspark"]["type"] == "str"
+    assert table["--draft-experts"]["type"] == "int"
+    assert table["--dspark-profile"]["type"] == "str"
+    assert table["--mmproj"]["type"] == "str"
     assert table["--kv"]["type"] == "str"
     assert table["--kv"]["default"] == "auto"
     assert table["--no-decode-pcie-split"]["type"] == "bool"
@@ -67,16 +74,34 @@ def test_llm_server_meta_and_model_list():
     supported = backends.supported_models(ROOT, b)
     repos = {m["repo_id"]: m for m in supported}
     assert "unsloth/Qwen4-35B-A3B-GGUF" in repos
+    assert "jesdga/Qwen4-35B-A3B-Basalt" in repos
+    assert repos["jesdga/Qwen4-35B-A3B-Basalt"]["include"] == ["Qwen4-35B-A3B-NVFP4.basalt"]
+    assert "jesdga/Qwen3.8-Flash-Next-Basalt" in repos
+    assert repos["jesdga/Qwen3.8-Flash-Next-Basalt"]["include"] == ["Qwen3.8-FN-NVFP4-DQ6_K.basalt"]
     assert "jesdga/Hy4-flash-Basalt" in repos
     assert repos["jesdga/Hy4-flash-Basalt"]["include"] == ["Hy4-flash-NVFP4.basalt"]
+    # DeepSeek-V4.1-Flash-1214 4-author matrix (jesdga / unsloth / Xylolabs / AtomicChat)
+    assert "jesdga/DeepSeek-V4.1-Flash-1214-Basalt" in repos
+    assert "unsloth/DeepSeek-V4.1-Flash-1214-GGUF" in repos
+    assert "Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt" in repos
+    assert "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF" in repos
+    assert "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF" in repos
+    # Every .basalt entry carries an explicit include list so huge native packs aren't accidentally fetched
+    for m in supported:
+        if m["repo_id"].endswith("-Basalt"):
+            assert m.get("include"), f"{m['repo_id']} missing explicit include filter"
 
 
 def test_required_and_default_off_fields():
     b = backends.BACKENDS["llm-server"]
+    keys = [f["key"] for f in b["fields"]]
+    assert len(keys) == len(set(keys)), f"duplicate field keys: {[k for k in keys if keys.count(k) > 1]}"
     assert {f["key"] for f in b["fields"] if f.get("required")} == {"model", "host", "port"}
     off = {f["key"] for f in b["fields"] if f.get("default_on") is False}
-    for key in ("tokenizer", "device", "kv_blocks", "kv", "context_len", "max_seqs",
+    for key in ("tokenizer", "mmproj", "device", "kv_blocks", "kv", "context_len", "max_seqs",
                 "decode_prefill_tokens", "decode_prefill_interval",
+                "ram_reserve_mib", "record_expert_profile", "dspark",
+                "draft_experts", "dspark_profile",
                 "expert_profile", "route_tail_skip", "route_prior", "spec"):
         assert key in off
     # --backend は既定 ON (cuda / cpu を明示)
@@ -122,6 +147,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "route_tail_skip": "8",
             "no_decode_pcie_split": True,
             "no_suffix_draft": True,
+            "draft_experts": "32",
             "host": "0.0.0.0",
             "port": "8090",
         },
@@ -133,6 +159,7 @@ def test_render_argv_gguf_and_basalt_profiles():
             "decode_prefill_interval": True,
             "kv": True,
             "route_tail_skip": True,
+            "draft_experts": True,
         },
     }
     argv2 = backends.render_argv(b, p_hy4, python="py", binary=bin_path, root=Path("/r"))
@@ -141,8 +168,10 @@ def test_render_argv_gguf_and_basalt_profiles():
     assert argv2[argv2.index("--max-seqs") + 1] == "8"
     assert argv2[argv2.index("--decode-prefill-tokens") + 1] == "16"
     assert argv2[argv2.index("--decode-prefill-interval") + 1] == "2"
+    assert argv2.count("--kv") == 1
     assert argv2[argv2.index("--kv") + 1] == "int8"
     assert argv2[argv2.index("--route-tail-skip") + 1] == "8"
+    assert argv2[argv2.index("--draft-experts") + 1] == "32"
     assert "--no-decode-pcie-split" in argv2
     assert "--no-suffix-draft" in argv2
 
@@ -161,7 +190,7 @@ def test_render_argv_migrates_legacy_kv_cache_dtype():
         "on": {"backend": True, "kv_cache_dtype": True},
     }
     argv = backends.render_argv(b, p_fp8, python="py", binary=bin_path, root=Path("/r"))
-    assert "--kv" in argv
+    assert argv.count("--kv") == 1
     assert argv[argv.index("--kv") + 1] == "int8"
     assert "--kv-cache-dtype" not in argv
 
@@ -176,6 +205,7 @@ def test_render_argv_migrates_legacy_kv_cache_dtype():
         "on": {"backend": True, "kv_cache_dtype": True},
     }
     argv16 = backends.render_argv(b, p_fp16, python="py", binary=bin_path, root=Path("/r"))
+    assert argv16.count("--kv") == 1
     assert argv16[argv16.index("--kv") + 1] == "f16"
 
     p_off = {
@@ -190,6 +220,37 @@ def test_render_argv_migrates_legacy_kv_cache_dtype():
     }
     argv_off = backends.render_argv(b, p_off, python="py", binary=bin_path, root=Path("/r"))
     assert "--kv" not in argv_off
+
+    kv_fld = next(f for f in b["fields"] if f["key"] == "kv")
+    assert "fp4" in kv_fld["options"]
+    assert "fp8" in kv_fld["options"]
+    p_fp4 = {
+        "values": {
+            "model": "/models/DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt",
+            "backend": "cuda",
+            "kv": "fp4",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv": True},
+    }
+    argv_fp4 = backends.render_argv(b, p_fp4, python="py", binary=bin_path, root=Path("/r"))
+    assert argv_fp4.count("--kv") == 1
+    assert argv_fp4[argv_fp4.index("--kv") + 1] == "fp4"
+
+    p_native_fp8 = {
+        "values": {
+            "model": "/models/Hy4-flash-NVFP4.basalt",
+            "backend": "cuda",
+            "kv": "fp8",
+            "host": "0.0.0.0",
+            "port": "8080",
+        },
+        "on": {"backend": True, "kv": True},
+    }
+    argv_fp8 = backends.render_argv(b, p_native_fp8, python="py", binary=bin_path, root=Path("/r"))
+    assert argv_fp8.count("--kv") == 1
+    assert argv_fp8[argv_fp8.index("--kv") + 1] == "fp8"
 
 
 def test_render_argv_requires_binary():
@@ -272,14 +333,19 @@ def test_install_spec_cargo_plan_with_and_without_cuda(tmp_path, monkeypatch):
     monkeypatch.setattr(InstallManager, "_run_install", fake_run)
     monkeypatch.setattr(installer, "find_cargo", lambda: str(fake_cargo))
 
-    # 1) CUDA 有り -> --features cuda 付き
+    # 1) CUDA 有り -> --features cuda 付き (+ 検出 GPU の LK_CUDA_ARCHES 伝播)
     monkeypatch.setattr(installer, "find_nvcc", lambda: str(fake_nvcc))
+    monkeypatch.setattr(installer, "detect_cuda_arches", lambda: "compute_86,code=sm_86")
+    monkeypatch.delenv("LK_CUDA_ARCHES", raising=False)
     mgr = InstallManager(tmp_path, JsonStore(tmp_path / "installs.json", []))
     job = asyncio.run(mgr.start_install("llm-server"))
     assert job["tool"] == "cargo"
     assert job["steps"] == ["precheck", "cargo-build", "verify"]
     build_step = next(s for s in captured[-1] if s["name"] == "cargo-build")
     assert "--features" in build_step["argv"] and "cuda" in build_step["argv"]
+    assert build_step["extra_env"]["LK_CUDA_ARCHES"] == "compute_86,code=sm_86"
+    assert installer._format_cuda_arch("8.6") == "compute_86,code=sm_86"
+    assert installer._format_cuda_arch("12.0") == "compute_120,code=sm_120a"
 
     # 2) CUDA 無し -> CPU のみ
     monkeypatch.setattr(installer, "find_nvcc", lambda: "")
@@ -512,3 +578,73 @@ def test_llm_server_calibration_grid_and_profile_env_writeback(tmp_path):
     assert saved_env["LK_GPU_MOE_DISPATCH"] == "1"
     assert saved_env["LK_MOE_ROW_MULT"] == "6"
     assert saved_env["LK_DFLY_GRAPH"] == "1"
+
+
+def test_llm_server_metrics_and_meminfo_frontend_wiring():
+    """llm-server が速度グラフ・VRAM/Host RAM 内訳のバックエンド一覧および UI に配線されている。"""
+    from llm_launcher import parallel_metrics as pm
+
+    assert "llm-server" in pm.PAR_BACKENDS
+    assert "llm-server" in pm.MEMINFO_BACKENDS
+    assert "drafter" in pm.MEMINFO_PARTS
+    assert "engram" in pm.RAM_PARTS
+
+    static = ROOT / "src" / "llm_launcher" / "static"
+    core_js = (static / "js" / "core.js").read_text(encoding="utf-8")
+    home_js = (static / "js" / "views" / "home.js").read_text(encoding="utf-8")
+    running_js = (static / "js" / "views" / "running.js").read_text(encoding="utf-8")
+
+    assert '"llm-server"' in core_js and "refreshVram" in core_js
+    assert '"llm-server"' in home_js and "PAR_SERVERS" in home_js
+    assert 'id="home-ram-alloc"' in home_js and "renderHomeRamAlloc" in home_js
+    assert '{k:"drafter"' in home_js and "RAM_PARTS" in home_js
+    assert "par-dual" in home_js and "プレフィル速度" in home_js
+    assert "parChoose(" in running_js and "メトリクス" in running_js
+
+
+def _write_fake_basalt(path: Path, meta_obj: dict) -> None:
+    import json
+    import struct
+
+    meta_bytes = json.dumps(meta_obj).encode("utf-8")
+    align = 2 * 1024 * 1024
+    total = align + ((len(meta_bytes) + align - 1) // align or 1) * align
+    buf = bytearray(total)
+    buf[0:8] = b"BASALTMF"
+    struct.pack_into("<IIQ", buf, 8, 2, 1, total)
+    buf[64:68] = b"meta"
+    struct.pack_into("<QQ", buf, 64 + 64, align, len(meta_bytes))
+    buf[align:align + len(meta_bytes)] = meta_bytes
+    path.write_bytes(buf)
+
+
+def test_basalt_pack_arch_and_llm_server_filter(tmp_path: Path):
+    """_basalt_pack_arch reads meta.arch or gguf_kv.general.architecture and filters llm-server packs."""
+    qwen4_pack = tmp_path / "Qwen4-35B-A3B-NVFP4.basalt"
+    _write_fake_basalt(qwen4_pack, {
+        "name": "Qwen4-35B-A3B",
+        "gguf_kv": {"general.architecture": "qwen4exp"},
+    })
+    gemma_pack = tmp_path / "Gemma4-26B-A4B.basalt"
+    _write_fake_basalt(gemma_pack, {
+        "arch": "gemma4",
+        "gguf_kv": {"general.architecture": "gemma4"},
+    })
+
+    assert models._basalt_pack_arch(qwen4_pack) == "qwen4exp"
+    assert models._basalt_pack_arch(gemma_pack) == "gemma4"
+    assert models.llm_server_basalt_ok("jesdga/Qwen4-35B-A3B-Basalt", {"name": qwen4_pack.name, "arch": "qwen4exp"})
+    assert not models.llm_server_basalt_ok("jesdga/Gemma4-Basalt", {"name": gemma_pack.name, "arch": "gemma4"})
+    assert models.llm_server_basalt_ok("jesdga/Hy4-flash-Basalt", {"name": "Hy4-flash-NVFP4.basalt", "arch": ""})
+    assert not models.llm_server_basalt_ok("jesdga/Ernie55-Basalt", {"name": "Ernie55.basalt", "arch": ""})
+
+    # Frontend wiring: setup.js & editor.js filter .basalt packs and auto-fill qwen4 .prof defaults
+    static = ROOT / "src" / "llm_launcher" / "static"
+    setup_js = (static / "setup.js").read_text(encoding="utf-8")
+    editor_js = (static / "js" / "views" / "editor.js").read_text(encoding="utf-8")
+    assert "function llmServerBasaltOk(" in setup_js
+    assert "qwen4_35b_profile" in setup_js
+    assert "qwen38_fn_profile" in setup_js
+    assert "llmServerBasaltOk" in editor_js
+
+

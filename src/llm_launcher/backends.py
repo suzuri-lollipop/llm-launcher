@@ -720,7 +720,8 @@ def build_basalt() -> dict[str, Any]:
     --engine-bin 付きで起動するため、GUI からは {llama_server} (= バックエンド設定で
     上書き可能な bin/basalt の解決結果) + サーバー起動フラグだけを出す。
     モデル本体の設定 (pack・コンテキスト長・expert 階層) は basalt_config.json の
-    "models" / "engine" 側に入るため、正表は serve/config.py build_parser のサーバー CLI。
+    "models" / "engine" 側に入るため、正表はサーバー CLI (0.8+ は data/flags.toml の [server] 節。
+    serve/config.py build_parser はこの表を読むだけ)。
     """
     b = "basalt"
     F = lambda flag, label, **kw: fld(b, flag, label, **kw)  # noqa: E731
@@ -740,6 +741,8 @@ def build_basalt() -> dict[str, Any]:
                "cpu = 低速だが VRAM 不使用 / GPU番号 = サイドカーをそのカードに常駐。未設定のまま保存すると画像は使えない"),
         F("--tokenizer", "トークナイザーディレクトリ",
           help="空 = リポジトリの pack/full/tokenizer (mock エンジン用。通常は触らない)"),
+        F("--media-cache", "画像埋め込みの再利用 (vision dynamic)", default_on=False,
+          help="--vision dynamic のとき、エンジンが対応していればメモリ上の画像埋め込みを再利用する"),
         # コンテキスト長 / KV 形式はモデル項目 (basalt_config.json の models[] に入る)。
         # section 省略だと既定の model に暗黙で入るため明示する
         F("--max-context", "コンテキスト長 (トークン)", section="model", placeholder="空=モデル既定 (8192)",
@@ -747,11 +750,12 @@ def build_basalt() -> dict[str, Any]:
           help="プロンプト+生成で 1 スロットが使う長さ。並列 (max-running) はこの長さを分割しない — "
                "KV はプールから各スロットへ必要量だけ配られる。設定 JSON の models に書かれる"),
         F("--kv", "KV キャッシュ形式", section="model", placeholder="空=モデル既定 (fp16)",
-          choices=["fp16", "int8", "fp8", "nvfp4", "k8v5", "q4_0", "k8v4"],
+          choices=["fp16", "int8", "fp8", "nvfp4", "k8v5", "k8v4"],
           help="系統で受け入れ値が違う (設定 JSON の models に書かれ、不正値は起動を拒否される): "
-               "Qwen3.8-Flash-Next / Qwen4-35B = fp16,int8,q4_0,nvfp4,k8v4,k8v5 / "
+               "Qwen3.8-Flash-Next / Qwen4-35B = fp16,int8,nvfp4,k8v4,k8v5 / "
                "Qwen3.8-27B・Qwen3.6-35B = fp16,int8,nvfp4,k8v5 / Hy4-flash・Gemma 4 = fp16,fp8 / "
-               "DeepSeek-V4.1・ERNIE 5.5 = fp8,fp16 / Inkling-2-Mini = fp16,fp8,int8,nvfp4"),
+               "DeepSeek-V4.1・ERNIE 5.5 = fp8,fp16 / Inkling-2-Mini・Muse Glimmer 1.5 = fp16,int8,fp8,nvfp4 / "
+               "Mistral 5 Nano = fp8,int8 / GLM-5.3-Flash = fp16"),
         F("--temperature", "既定 temperature (サンプリング)", section="model", ftype="float",
           placeholder="空=モデルファイルの既定",
           help="リクエストが temperature を書かないときの既定値 — モデルファイルの metadata より "
@@ -771,7 +775,8 @@ def build_basalt() -> dict[str, Any]:
                "発行するため、256K 級の長プロンプトでは --stall-seconds 既定60秒の stall 停止を招く "
                "(2026-12-12 Qwen4-35B-A3B 実測) — このランチャーは PLE 表を持つ系統では RAM に収まるマシンで ram を"
                "強制し direct を選ばせない。PLE 非搭載の系統はエンジンが起動を拒否する "
-               "(Inkling-2-Mini / Gemma 4 / ERNIE 5.5 / Qwen3.8-27B / Qwen3.6 / GLM)。設定 JSON の engine にはいる"),
+               "(Inkling-2-Mini / Gemma 4 / ERNIE 5.5 / Qwen3.8-27B / Qwen3.6 / GLM / Mistral 5 Nano / "
+               "Muse Glimmer 1.5)。設定 JSON の engine にはいる"),
         F("--stall-seconds", "無進捗でエンジンを停止する秒", section="sched", default_on=False,
           ftype="int", placeholder="空=既定 (60。0=停止しない)",
           help="1 リクエストの heartbeat (トークン / プロンプトチャンク / verify ウィンドウ) がこの秒止まると"
@@ -782,21 +787,24 @@ def build_basalt() -> dict[str, Any]:
           help="nvidia-smi の番号。先頭がメイン。all = 全 Blackwell カード。"
                "2 枚以上を指すときは gpu-mode が必須 (auto は v0.7.0 で拒否される)"),
         F("--gpu-mode", "複数 GPU の共有方式", section="parallel", ftype="select",
-          choices=["peer", "split", "tensor"],
+          choices=["peer", "split", "tensor", "pool"],
           help="2 枚以上を gpu で指すとき必須: peer=メインが全層を実行+他カードが補助 / split=層を分割 / "
-               "tensor=1 GPU 1 レプリカ (現行モデルは未実装が多い)。1 枚のときは書けない。"
-               "pool はエンジンが受け付けない方式名なので出さない"),
-        F("--max-running", "並列スロット数 (1-64)", section="parallel", ftype="int", placeholder="空=モデル最大 (64)",
+               "tensor=テンソル分割 (現行モデルは未実装が多い) / pool=サーバーが GPU ごとに 1 レプリカを起動して"
+               "リクエストを振り分ける (v0.10+)。家系ごとの受け入れは docs/models/index.md。1 枚のときは書けない"),
+        F("--max-running", "並列スロット数 (1-64)", section="parallel", ftype="int", placeholder="空=1 (上流既定)",
           help="同時実行リクエスト数の上限 (1..64。超過は到着順に待機)。KV は全員で共有プールから配られる — "
-               "増やしても総 KV は増えない"),
-        # --kv-pool は意図的に項目化しない (v0.7.0 で --slot-full-context の代替)。
-        # 上流既定の ON が、一覧の全モデルが受け付ける唯一の値だから:
-        #   - Hy4-flash / DeepSeek-V4.1-Flash は off を起動時に拒否する
-        #     ("caches always back from each card's KV pool")
-        #   - off は --max-running 2 以上が必須 (1 スロットでは拒否)
-        # 編集画面の OFF チェック 1 個が「no model passed its checks」で起動不能に
-        # なるため、生成 JSON には書かない (手書き basalt_config.json で使う運用は
-        # そのまま可能 — 生成物を指さない config は触らない)。
+               "増やしても総 KV は増えない。1 系列専用の家系 (GLM-5.3-Flash / Mistral 5 Nano) は"
+               "エンジンが拒否するため設定 JSON に書かない"),
+        # --kv-pool は v0.10 で on|full|N (トークン数) の値フラグになった (旧 on/off の off は廃止)。
+        # 旧 off は Hy4-flash / DeepSeek-V4.1-Flash が起動時に拒否したため項目化していなかったが、
+        # 現行の値はどれも「プールのまま床を確保する」意味なので全家系で安全。空 = on (上流既定)。
+        F("--kv-pool", "KV プールの床 (on / full / N)", section="parallel", placeholder="空=on (伸縮)",
+          help="on=会話に合わせて伸縮 (既定) / N (300000・300k・1M)=起動時に N トークン分を確保して床にする / "
+               "full=max-running × max-context を起動時に全確保。床が載らないと起動は拒否され、載る最大 N が"
+               "表示される。設定 JSON の models に書かれる"),
+        F("--pool-spread", "pool モードで負荷優先の振り分け", section="parallel", default_on=False,
+          help="gpu-mode pool のとき、セッション ID の無いリクエストを負荷優先 (空きがありプロンプト読み中でない"
+               "レプリカ) → 共通プレフィックスの順で振り分ける (既定 OFF)。セッションの親和性は保たれる"),
         F("--lazy", "遅延ロード (初回リクエストで起動)", section="sched", default_on=False,
           help="API は未ロードで待ち受け、最初のリクエストでロード (sidecar ビジョンは降ろす)"),
         F("--idle-unload", "アイドル自動アンロード秒", section="sched", ftype="float",
@@ -852,10 +860,13 @@ def build_llm_server() -> dict[str, Any]:
     fields = [
         F("--model", "モデル (.gguf / .basalt)",
           placeholder="GGUF (分割は先頭シャード) または .basalt ファイル",
-          help="GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等) または Basalt .basalt v2 パック (Hy4-flash)"),
+          help="GGUF v3 (Llama / Qwen2・3・4 / DeepSeek-V4.1 / Mistral / MoE 等) または Basalt .basalt v2/v3 パック (Hy4-flash / DeepSeek-V4.1-Flash)"),
         F("--tokenizer", "トークナイザーディレクトリ (任意)",
           placeholder="空 = モデル内蔵トークナイザー",
           help="HF トークナイザーディレクトリ (tokenizer.json)。省略時はモデル内蔵語彙を使用"),
+        F("--mmproj", "外部 Vision プロジェクタ (.gguf・任意)",
+          placeholder="空 = パック内蔵 vision/mmproj を自動読込",
+          help="マルチモーダル画像入力用の外部 mmproj GGUF。省略時は .basalt 内蔵 vision/mmproj を自動使用"),
         F("--chat-template", "チャットテンプレート (Jinja・任意)",
           placeholder="空 = モデル既定"),
         F("--device", "CUDA デバイス番号", section="parallel", placeholder="0"),
@@ -865,8 +876,11 @@ def build_llm_server() -> dict[str, Any]:
           placeholder="空 = 自動 (tokens = blocks × block-size)"),
         F("--block-size", "KV ブロックサイズ", section="sched", placeholder="空 = 既定 (16)"),
         F("--kv", "KV キャッシュ精度", section="cache",
-          choices=["auto", "int8", "f16", "f32"], default="auto",
-          help="CUDA: KV キャッシュ格納形式 (auto = 既定 FP16 / int8 = grouped-64 対称量子化・262K 等の長文省 VRAM 推奨 / f16 / f32)"),
+          choices=["auto", "fp4", "fp8", "int8", "f16", "f32"], default="auto",
+          help="CUDA: KV キャッシュ格納形式 (auto = DeepSeek41 は fp4・MLA は f16・標準は f32 / "
+               "fp4 = DeepSeek-V4.1 ネイティブ MXFP8 窓 + NVFP4 圧縮 KV + MXFP4 インデクサ (920 B/tok, 1M 文脈 ≒ 0.92 GiB) / "
+               "fp8 = ネイティブ FP8 E4M3 KV (Hy4/標準向け) / "
+               "int8 = grouped-64 対称量子化 / f16 / f32)"),
         F("--max-batched-tokens", "1ステップ総トークン予算", section="sched", placeholder="空 = 既定 (4096)"),
         F("--max-prefill-tokens", "1ステップ prefill 予算", section="sched", placeholder="空 = 既定 (3072)"),
         F("--chunk-cap", "リクエスト単位 chunk 上限", section="sched", placeholder="空 = 既定 (1024)"),
@@ -888,6 +902,11 @@ def build_llm_server() -> dict[str, Any]:
         F("--expert-slots", "GPU 常駐エキスパートスロット数", section="cache",
           placeholder="空 = 空き VRAM から自動決定"),
         F("--vram-reserve-mib", "VRAM 予約空き容量 (MiB)", section="cache", placeholder="1536"),
+        F("--ram-reserve-mib", "RAM 予約空き容量 (MiB)", section="cache", placeholder="4096",
+          help="排他的 RAM 配置および 3 層 SSD キャッシュ用に残すホスト RAM 予約量 (64GB 環境は 6144 推奨)"),
+        F("--record-expert-profile", "ルーティング記録先 (.prof)", section="cache",
+          placeholder="例: data/profiles/deepseek41-1214.prof",
+          help="稼働中の MoE エキスパートヒット回数を Basalt 互換 .prof へ定期保存"),
         F("--cpu-experts", "非常駐エキスパートを CPU 計算", section="cache",
           help="CUDA: GPU 非常駐エキスパートを NUMA-striped RAM から CPU 計算 (.basalt + --host-experts 時は自動有効)"),
         F("--no-cpu-experts", "CPU エキスパート計算を無効化", section="cache",
@@ -903,10 +922,19 @@ def build_llm_server() -> dict[str, Any]:
         F("--no-warm-engram", "Engram バックグラウンド温めを無効化", section="cache"),
         F("--backend", "計算バックエンド", section="exec", choices=["cuda", "cpu"], default="cuda",
           help="cuda = NVIDIA GPU (CUDA ビルド) / cpu = CPU (AVX2 / 純 Rust FP32 参照)"),
-        F("--spec", "投機デコード最大ドラフト数 (DFly2)", section="exec",
-          placeholder="空 = 自動 (.basalt は既定 5) / 0 = 無効"),
+        F("--spec", "投機的デコード最大ドラフト数 (DFly2 / MTP / DSpark)", section="exec",
+          placeholder="空 = 自動 (.basalt は既定 5 / Qwen4 MTP は 4) / 0 = 無効"),
         F("--no-suffix-draft", "n-gram SuffixDrafter 併用を無効化", section="exec",
           help="履歴 n-gram サフィックス一致による 0ms バイパスおよび DFly2 の最大窓 8 拡張を無効化"),
+        F("--dspark", "外部 DSpark ドラフタ (.gguf・任意)", section="exec",
+          placeholder="DeepSeek-V4.1-Flash 用外部 DSpark GGUF パス",
+          help="DeepSeek-V4.1-Flash 用 3-stage DSpark 投機的デコードドラフタ (.gguf)"),
+        F("--draft-experts", "DSpark ドラフタ常駐エキスパート数/段", section="exec",
+          placeholder="空 = 既定 (32 / 128, 約 2.31 GiB VRAM) / 0 = 全 128 常駐",
+          help="DeepSeek-V4.1-Flash DSpark の各ステージで GPU 0 VRAM に保持する上位エキスパート数 (32 推奨)"),
+        F("--dspark-profile", "DSpark ルーティングプロファイル (.prof・任意)", section="exec",
+          placeholder="空 = 内蔵 3x128 ランキング",
+          help="DSpark の 3x128 エキスパート保持順位を上書きする Basalt 互換 .prof パス"),
         F("--route-tail-skip", "損失的ルーティング: tail-skip 順位", section="exec",
           placeholder="0 = 無効 / Hy4-flash (top-16) 推奨は 8 (4 以下は非推奨)",
           help="CUDA decode 窓限定: 非常駐エキスパートの順位が R 以下 (0 始まり) ならスキップ。"
@@ -969,13 +997,15 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
     "basalt": {"config", "alias", "gpu", "gpu_mode", "tokenizer", "max_running", "idle_unload",
                "idle_sleep", "min_free_vram_mib", "max_payload_mib", "allowed_host",
                "cors_origin", "image_url_host", "image_dir", "script",
-               "max_context", "kv", "ple_io"},
+               "max_context", "kv", "ple_io", "kv_pool"},
     # llm-server: エンジン既定値に任せる任意項目は既定 OFF (--backend は既定 ON で cuda/cpu を明示)
-    "llm-server": {"tokenizer", "chat_template", "device", "kv_blocks", "block_size",
-                   "kv", "context_len", "max_seqs", "max_batched_tokens",
-                   "max_prefill_tokens", "chunk_cap", "decode_prefill_tokens",
-                   "decode_prefill_interval", "threads", "expert_slots", "vram_reserve_mib",
-                   "expert_profile", "route_tail_skip", "route_prior", "spec"},
+    "llm-server": {"tokenizer", "mmproj", "chat_template", "device", "kv", "kv_blocks", "block_size",
+                   "context_len", "max_seqs", "max_batched_tokens", "max_prefill_tokens",
+                   "chunk_cap", "decode_prefill_tokens", "decode_prefill_interval",
+                   "threads", "expert_slots", "vram_reserve_mib", "ram_reserve_mib",
+                   "expert_profile", "record_expert_profile", "dspark",
+                   "draft_experts", "dspark_profile",
+                   "route_tail_skip", "route_prior", "spec"},
 }
 
 # 常に送信する (無効化できない) 項目
@@ -1145,18 +1175,18 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "desc": "Strata 系フォークの Blackwell (sm_120) 向け MoE ローカル推論エンジン"
                 " (Qwen3.8-Flash-Next / DeepSeek-V4.1-Flash / Qwen4-35B-A3B / Qwen3.8-27B /"
                 " Qwen3.6-35B-A3B / Hy4-flash / Inkling-2-Mini / ERNIE-5.5-Flash / Gemma-4 /"
-                " GLM-5.3-Flash 等、"
+                " GLM-5.3-Flash / Mistral 5 Nano / Muse Glimmer 1.5 等、"
                 "OpenAI/Anthropic 互換)。"
                 "入口は cmake ビルドした bin/basalt の serve サブコマンドで、ラッパが "
                 "module/basalt/.venv (無ければ python3) で serve/server.py を起動する。"
                 "初回は セットアップタブ (📦) か module/basalt で "
-                "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=all "
-                "&& cmake --build build -j + pip install -r requirements.txt を実行する "
-                "(-DBASALT_MODELS は必須: Basalt 0.6.0 #731)。",
+                "uv sync (Python 依存は pyproject.toml + uv.lock。v0.8+ で requirements.txt は廃止) と "
+                "cmake --workflow --preset release (または cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "
+                "&& cmake --build build) を実行する。",
         # bin/basalt serve が --engine-bin 自身を付けて python サーバーを exec する
         "default_command": "{llama_server} serve",
         # serve はリポジトリ直下のパッケージ (未 install) → submodule を cwd にして実 import して判定。
-        # 依存 (jinja2 / numpy / psutil …) は requirements.txt 製なので setup 前は未検出になる
+        # 依存 (jinja2 / numpy / psutil …) は uv sync (v0.8+ の pyproject.toml + uv.lock) で入るので setup 前は未検出になる
         "check_module": "serve.server", "check_cwd": True, "health_path": "/health",
         "ready_markers": ["[server] ready"],
         "default_port": "8080",
@@ -1200,6 +1230,12 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
             {"name": "Gemma-4-12B (F8 pack)",
              "repo_id": "jesdga/Gemma-4-Basalt",
              "include": ["Gemma-4-12B-it-F8.basalt"]},
+            {"name": "Mistral-5-Nano-Preview (MXFP4 pack)",
+             "repo_id": "jesdga/Mistral-5-Nano-Basalt",
+             "include": ["Mistral-5-Nano-Preview-MXFP4.basalt"]},
+            {"name": "Muse-Glimmer-1.5-30B (NVFP4 pack)",
+             "repo_id": "jesdga/Muse-Glimmer-1.5-Basalt",
+             "include": ["Muse-Glimmer-1.5-30B-NVFP4.basalt"]},
         ],
     },
     "llm-server": {
@@ -1207,8 +1243,8 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "repo": "https://github.com/suzuri-lollipop/llm-server",
         "module_path": "module/llm-server", "kind": "binary",
         "desc": "Rust Core + C/C++・CUDA・ASM Kernels の次世代 LLM 推論エンジン (OpenAI / Anthropic 互換 + SSE)。"
-                "GGUF v3 (Llama / Qwen2・3・4 / Mistral / MoE 等、分割シャード対応) と"
-                " Basalt .basalt v2 パック (Hy4-flash) を単一バイナリで継続的バッチング実行する。"
+                "GGUF v3 (Llama / Qwen2・3・4 / DeepSeek-V4.1-Flash / Mistral / MoE 等、分割シャード対応) と"
+                " Basalt .basalt v2 パック (Hy4-flash / DeepSeek-V4.1-Flash v5・v8 STQ / Qwen4-35B-A3B・Qwen3.8-Flash-Next (qwen4exp)) を単一バイナリで実行する。"
                 "初回はセットアップタブ (📦) または module/llm-server で "
                 "cargo build --release -p server --features cuda を実行する。",
         "default_command": "{llama_server}",
@@ -1222,6 +1258,12 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
         "model_list": [
             {"name": "Qwen4-35B-A3B",
              "repo_id": "unsloth/Qwen4-35B-A3B-GGUF"},
+            {"name": "Qwen4-35B-A3B (NVFP4 .basalt・高速パック / 32 GiB)",
+             "repo_id": "jesdga/Qwen4-35B-A3B-Basalt",
+             "include": ["Qwen4-35B-A3B-NVFP4.basalt"]},
+            {"name": "Qwen3.8-Flash-Next (NVFP4 .basalt pack)",
+             "repo_id": "jesdga/Qwen3.8-Flash-Next-Basalt",
+             "include": ["Qwen3.8-FN-NVFP4-DQ6_K.basalt"]},
             {"name": "Qwen4-35B-A3B (abliterated)",
              "repo_id": "orcarouter/Qwen4-35B-A3B-abliterated-GGUF"},
             {"name": "Qwen4-35B-A3B (abliterated)",
@@ -1229,6 +1271,23 @@ _BACKEND_META: dict[str, dict[str, Any]] = {
             {"name": "Hy4-flash (NVFP4 pack)",
              "repo_id": "jesdga/Hy4-flash-Basalt",
              "include": ["Hy4-flash-NVFP4.basalt"]},
+            # DeepSeek-V4.1-Flash-1214 (4-author matrix: jesdga / unsloth / Xylolabs / AtomicChat)
+            # .basalt リポは 511GB ネイティブ pack の誤 DL を防ぐため実在ファイル名で include を明示する。
+            {"name": "DeepSeek-V4.1-Flash-1214 (jesdga UD-IQ1_M .basalt・公式安定 / 242 GiB)",
+             "repo_id": "jesdga/DeepSeek-V4.1-Flash-1214-Basalt",
+             "include": ["DeepSeek-V4.1-Flash-1214-UD-IQ1_M.basalt"]},
+            {"name": "DeepSeek-V4.1-Flash-1214 (unsloth GGUF・定番)",
+             "repo_id": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"},
+            {"name": "DeepSeek-V4.1-Flash-1214 (Xylolabs STQ-2.7bpw .basalt・高精度 / 315 GiB)",
+             "repo_id": "Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt",
+             "include": ["DeepSeek-V4.1-Flash-1214-STQ-2.7bpw.basalt"]},
+            {"name": "DeepSeek-V4.1-Flash-1214 (Xylolabs STQ-1.75bpw .basalt・省メモリ高速 / 253 GiB)",
+             "repo_id": "Xylolabs/DeepSeek-V4.1-Flash-1214-Basalt",
+             "include": ["DeepSeek-V4.1-Flash-1214-STQ-1.75bpw.basalt"]},
+            {"name": "DeepSeek-V4.1-Flash-1214 (AtomicChat GGUF・速度精度)",
+             "repo_id": "AtomicChat/DeepSeek-V4.1-Flash-1214-GGUF"},
+            {"name": "DeepSeek-V4.1-Flash-1214 (AtomicChat GSQ-RCO GGUF・超圧縮高精度)",
+             "repo_id": "AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF"},
         ],
     },
 }
@@ -1537,7 +1596,7 @@ def freetoken_yarn_override(values: dict[str, Any], root: Path) -> str | None:
 _BASALT_SERVER_KEYS = frozenset({
     "host", "port", "lazy", "max_payload_mib", "allowed_host", "cors_origin",
     "image_url_host", "image_dir", "image_remote_only", "open", "script",
-    "mock_engine", "tokenizer", "debug", "request_lines",
+    "mock_engine", "tokenizer", "debug", "request_lines", "pool_spread",
     # serve 0.7.1 は thinking-temperature を「サーバー共有の既定」として持つ
     # (serve/config.py build_parser)。models[] に置くと
     # 「models[0].thinking-temperature: a server option, set it under "server"」で
@@ -1547,8 +1606,13 @@ _BASALT_SERVER_KEYS = frozenset({
 _BASALT_MODEL_KEYS = frozenset({
     "alias", "gpu", "gpu_mode", "vision", "max_running", "idle_sleep",
     "idle_unload", "min_free_vram_mib", "fit_max_tokens", "max_context", "kv",
-    "temperature",
+    "temperature", "kv_pool", "media_cache",
 })
+# 1 系列専用の家系 (docs/models/index.md「Parallel slots: no: one sequence」)。エンジンが
+# --max-running を持たず起動を拒否するので、生成 JSON に max-running / kv-pool を書かない。
+_BASALT_SINGLE_SEQ_RE = re.compile(r"mistral[-_. ]?5|glm[-_. ]?5", re.I)
+# v0.10 の --kv-pool の値 (on / full / トークン数 N: 300000・300k・1M)
+_BASALT_KV_POOL_RE = re.compile(r"^(on|full|[1-9][0-9]{0,11}[kKM]?)$")   # serve/config.py KV_POOL_TOKENS
 # 純正パーサが "engine" にしか許さないエンジンフラグ (serve/config.py load_config_file:
 # サーバー / モデル項目を engine に書く方向和逆方向ともに拒否される。--ple-io /
 # --stall-seconds はサーバー CLI に無い純エンジンフラグなので engine に焼く)。
@@ -1627,15 +1691,15 @@ def _basalt_abs(value: str, root: Path) -> str:
 
 
 def basalt_legacy_values(values: dict[str, Any] | None) -> dict[str, Any]:
-    """v0.6 以前のキー名を v0.7.0 の現行キーへ寄せる (コピーを返す)。
+    """旧版のキー名 / 値を現行 (v0.10) のものへ寄せる (コピーを返す)。
 
     並列 = --parallel は v0.7.0 で --max-running になった。古いプロファイル /
     古いウィザード回答の値を黙って捨てず、現行のキーとして読めるようにする
     (ウィザードが書いた parallel="4" が config に届かない事故の対策)。
-    --slot-full-context (= --kv-pool の反転) は現行で項目化していないため、
-    古い値は変換せず落とす。ここで作った kv_pool が設定 JSON 経由で
-    --kv-pool off になると Hy4-flash / DeepSeek-V4.1-Flash の起動が止まる
-    (2026-12-07 実測: 「no model passed its checks」で exit 2)。
+    --slot-full-context (= 旧 --kv-pool の反転) は変換せず落とす。
+    --kv-pool は v0.10 で on|full|N の値フラグになった。旧 on/off 時代の真偽値や off は
+    現行パーサが拒否する (off はそもそも Hy4-flash / DeepSeek-V4.1-Flash が起動拒否した:
+    2026-12-07 実測) ので、現行の形だけを残して他は落とす。
     """
     out = dict(values or {})
     if "parallel" in out and "max_running" not in out:
@@ -1643,9 +1707,20 @@ def basalt_legacy_values(values: dict[str, Any] | None) -> dict[str, Any]:
     elif "parallel" in out:
         out.pop("parallel")
     out.pop("slot_full_context", None)
-    # kv_pool は生成 JSON に絶対に書かない値 (--kv-pool off を拒否する家系がある)
-    out.pop("kv_pool", None)
+    if "kv_pool" in out:
+        kp = out.get("kv_pool")
+        sval = str(kp if kp is not None else "").strip()
+        # "0" / "1" は旧チェックボックスの保存値 (1 トークンの床という意味の無い値に化けるので落とす)
+        if isinstance(kp, bool) or sval in ("0", "1") or not _BASALT_KV_POOL_RE.match(sval):
+            out.pop("kv_pool")
+        else:
+            out["kv_pool"] = sval
     return out
+
+
+def basalt_single_sequence(model: str) -> bool:
+    """1 系列専用の家系 (GLM-5.3-Flash / Mistral 5 Nano) の pack か (ファイル名で判定)。"""
+    return bool(_BASALT_SINGLE_SEQ_RE.search(os.path.basename(str(model or ""))))
 
 
 def _basalt_gpu_card_count(gpu: str) -> int:
@@ -1684,12 +1759,13 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
         if f["type"] == "bool":
             # チェックボックスはエディタが Python の True/False をそのまま保存する
             # (collectDraft の el.checked)。False (明示 OFF) は Basalt の
-            # BooleanOptionalAction では --no-<name> になるため JSON の false を書く。
-            # 現行の bool 項目 (--lazy / --open / --debug / --request-lines /
-            # --image-remote-only / --mock-engine / --fit-max-tokens) は全て store_true
+            # on-off (BooleanOptionalAction) では --no-<name> になるため JSON の false を書く。
+            # 現行の bool 項目は --pool-spread (on-off、既定 false なので false は無害) 以外
+            # (--lazy / --open / --debug / --request-lines / --image-remote-only /
+            # --mock-engine / --fit-max-tokens / --media-cache) が全て switch (store_true)
             # なので false は「フラグなし」に化けて無害。項目を追加するとき、相手が
-            # BooleanOptionalAction なら false を書く前に拒否されないか確認すること
-            # (--kv-pool はそれで Hy4-flash の起動が止まった)。値が無い (未設定) ときだけ
+            # on-off なら false を書く前に拒否されないか確認すること
+            # (旧 --kv-pool off はそれで Hy4-flash の起動が止まった)。値が無い (未設定) ときだけ
             # 書かない (上流既定に任せる)。
             if key not in values:
                 return (False, None)
@@ -1711,6 +1787,7 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
         return (bool(raw), raw)
 
     entry: dict[str, Any] = {"model": _basalt_abs(model, root)}
+    single_seq = basalt_single_sequence(model)
     for f in backend["fields"]:
         key = f["key"]
         if key in ("model", "config", "api_key"):
@@ -1750,6 +1827,13 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
         # all / 空 (枚数不明) はモードを焼く (2 枚以上の可能性が高い)。
         if key == "gpu_mode" and _basalt_gpu_card_count(str(values.get("gpu") or "")) == 1:
             continue
+        # 1 系列専用の家系は --max-running を持たず起動を拒否する (共有 KV プールも無い)
+        if key in ("max_running", "kv_pool") and single_seq:
+            continue
+        if key == "kv_pool" and not _BASALT_KV_POOL_RE.match(raw):
+            raise ValueError(f"{f['label']} は on / full / トークン数 (300000・300k・1M) で入力してください: {raw}")
+        if key == "kv_pool" and raw == "on":
+            continue   # 上流既定と同じなので書かない
         target = (cfg.setdefault("engine", {}) if key in _BASALT_ENGINE_KEYS
                   else cfg["server"] if key in _BASALT_SERVER_KEYS else entry)
         target[name] = val
@@ -1765,13 +1849,15 @@ def basalt_config_for(profile: dict[str, Any], *, root: Path) -> dict[str, Any]:
     return cfg
 
 
-def _normalize_llm_server_kv(raw: str) -> str:
-    """llm-server の旧プロファイル値 (fp8 / fp16) を現行 --kv (int8 / f16) へ正規化する。"""
+def _normalize_llm_server_kv(raw: str, *, legacy: bool = False) -> str:
+    """llm-server の KV 精度値を正規化する（旧 kv_cache_dtype=fp8 は互換のため int8 へ移行、明示 --kv fp8 はネイティブ FP8 のまま保持）。"""
     low = raw.lower()
-    if low == "fp8":
+    if legacy and low == "fp8":
         return "int8"
     if low == "fp16":
         return "f16"
+    if low in ("nvfp4", "mxfp4"):
+        return "fp4"
     return raw
 
 
@@ -1852,12 +1938,19 @@ def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str
         # command line > config file) ので、JSON の値にも同じ蓋が効く。
         ple_forced = (backend.get("id") == "basalt"
                       and basalt_ple_forced(str(values.get("model") or "")))
+        if backend.get("id") == "basalt":
+            # 旧キー / 旧形式の値 (parallel、真偽値の kv_pool 等) を現行の形へ (config 生成と同じ規則)
+            values = basalt_legacy_values(values)
+        bs_single_seq = (backend.get("id") == "basalt"
+                         and basalt_single_sequence(str(values.get("model") or "")))
         for field in ([] if profile.get("custom_only") else backend.get("fields", [])):
             key = field["key"]
             if key == "ple_io" and backend.get("id") == "basalt" and ple_forced:
                 argv += ["--ple-io", "ram"]
                 continue
             if cfg_active and key in _BASALT_CONFIG_DRIVEN_SKIP:
+                continue
+            if bs_single_seq and key in ("max_running", "kv_pool"):
                 continue
             # --ple-io / --stall-seconds は serve の argparse には無いが、serve は未知の
             # CLI 語をそのままエンジンへ渡す (serve/config.py split_engine_extras →
@@ -1883,13 +1976,15 @@ def render_argv(backend: dict[str, Any], profile: dict[str, Any], *, python: str
                 elif not bool(on.get(key, field.get("default_on", True))):
                     continue
             val = values.get(key)
+            from_legacy_kv = False
             if backend.get("id") == "llm-server" and key == "kv" and not str(val or "").strip():
                 val = values.get("kv_cache_dtype")
+                from_legacy_kv = val is not None
             if val is None:
                 continue
             sval = str(val).strip()
             if backend.get("id") == "llm-server" and key == "kv" and sval:
-                sval = _normalize_llm_server_kv(sval)
+                sval = _normalize_llm_server_kv(sval, legacy=from_legacy_kv)
             if field["type"] == "bool":
                 if sval.lower() in TRUTHY:
                     argv.append(field["flag"])

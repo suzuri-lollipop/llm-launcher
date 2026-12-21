@@ -1,12 +1,13 @@
 """Basalt バックエンド (module/basalt) とセットアップタブ統合の回帰テスト。
 
 Basalt は Strata 系フォークの Blackwell 向け MoE エンジンで、
-  1. サーバー CLI の正表は serve/config.py の build_parser から生成 (--engine-bin は
-     ラッパ専用なので落とす / ループ生成の sampling 系は gen_basalt が補う)
+  1. サーバー CLI の正表は data/flags.toml の [server] 節 (v0.8+。0.7 以前は serve/config.py の
+     build_parser) から生成 (--engine-bin はラッパ専用なので落とす)
   2. 起動入口はビルド済み bin/basalt の serve サブコマンド ({llama_server} トークン)。
      バイナリ未解決なら render_argv が「basalt が見つかりません」で止まる
   3. セットアップタブ (📦) のインストールは FreeToken 系と違い
-     clone (submodule 取得済みならスキップ) → .venv → pip install -r requirements.txt
+     clone (submodule 取得済みならスキップ) → .venv → uv sync --locked (v0.8+: pyproject.toml +
+     uv.lock。uv が無ければ pip で dependencies / 0.7 以前は -r requirements.txt)
      → cmake configure + build → verify (import serve.server + bin/basalt 実在)
   4. 設定 JSON: プロファイル作成時に basalt_config.json (v2) が data/launch/ に生成され、
      セットアップ完了時には module/basalt/basalt_config.json の雛形が置かれる
@@ -45,6 +46,11 @@ def test_table_is_generated_from_serve_config_argparse():
     assert table["--seed"]["type"] == "int"
     # サーバー CLI に無いエンジン本体フラグは出さない (本体設定は basalt_config.json 側)
     assert "--max-context" not in table
+    # v0.10: --kv-pool は on|full|N の値フラグ、pool モードの --pool-spread は on-off
+    if (ROOT / "module" / "basalt" / "data" / "flags.toml").exists():
+        assert table["--kv-pool"]["type"] == "str" and table["--kv-pool"]["default"] == "on"
+        assert table["--pool-spread"]["type"] == "bool"
+        assert table["--reasoning-effort"]["choices"][0] == "none"
 
 
 # ------------------------------------------------------------------ バックエンド定義
@@ -70,8 +76,8 @@ def test_required_and_default_off_fields():
     # bool の割り増しフラグも既定 OFF (毎起動で付け替える類ではない)
     for key in ("lazy", "mock_engine", "debug"):
         assert key in off
-    # --kv-pool は項目化しない (off を起動時に拒否する家系がある — 下記回帰テスト)
-    assert "kv_pool" not in {f["key"] for f in b["fields"]}
+    # --kv-pool (v0.10: on|full|N) は項目化したが既定送信しない (空 = 上流既定 on)
+    assert "kv_pool" in off
 
 
 def test_render_argv_builds_serve_command():
@@ -166,10 +172,12 @@ def test_plan_for_existing_submodule_skips_clone(monkeypatch, tmp_path: Path):
     assert "-e" not in install["argv"]
     # cmake は submodule 内を指す (cwd 基準の相対 argv)
     conf = next(s for s in steps if s["name"] == "cmake")
+    # -DBASALT_PYTHON_ENV=OFF: v0.8+ の python_env (ビルド毎の uv sync) は install step と二重になる
     assert conf["argv"] == ["cmake", "-S", ".", "-B", "build",
                             "-DCMAKE_BUILD_TYPE=Release",
                             "-DBASALT_MODELS=all",
-                            "-DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc"]
+                            "-DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc",
+                            "-DBASALT_PYTHON_ENV=OFF"]
     # -DBASALT_MODELS は必須 (Basalt 0.6.0 #731): 欠けていると configure が "BASALT_MODELS is
     # not set" で止まる。"all" はBASALT_BUILTIN_MODELS を追うので後から増えたモデルも取りこぼさない
     assert "-DBASALT_MODELS=all" in conf["argv"]
@@ -178,6 +186,70 @@ def test_plan_for_existing_submodule_skips_clone(monkeypatch, tmp_path: Path):
     for s in steps:
         if s["name"] in ("precheck", "verify"):
             assert "bin/basalt" in s["argv"][2]
+
+
+def _write_uv_project(mod: Path) -> None:
+    """Basalt v0.8+ の形: pyproject.toml (package = false) + uv.lock、requirements.txt なし。"""
+    mod.mkdir(parents=True, exist_ok=True)
+    (mod / "README.md").write_text("clone content", encoding="utf-8")
+    (mod / "pyproject.toml").write_text(
+        '[project]\nname = "basalt"\nversion = "0"\nrequires-python = ">=3.12, <3.15"\n'
+        'dependencies = [\n    "numpy==2.5.3",\n    "jinja2==3.1.6",   # comment\n]\n'
+        '[tool.uv]\npackage = false\n', encoding="utf-8")
+    (mod / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+
+def test_plan_v08_uses_uv_sync(monkeypatch, tmp_path: Path):
+    """v0.8+ (requirements.txt 廃止・pyproject.toml + uv.lock): uv があれば uv sync --locked。"""
+    _write_uv_project(tmp_path / "module" / "basalt")
+    monkeypatch.setattr("llm_launcher.installer.find_uv", lambda: "/opt/uv/bin/uv")
+    got = _plan(monkeypatch, tmp_path)
+    install = next(s for s in got["steps"] if s["name"] == "install")
+    assert install["argv"] == ["/opt/uv/bin/uv", "sync", "--locked", "--inexact"]
+    assert install["cwd"].endswith("module/basalt")
+    conf = next(s for s in got["steps"] if s["name"] == "cmake")
+    assert "-DBASALT_PYTHON_ENV=OFF" in conf["argv"]
+    from llm_launcher.installer import uv_sync_label
+    assert uv_sync_label(tmp_path, SPEC) == "uv sync --locked"
+
+
+def test_plan_v08_without_uv_installs_pyproject_deps_with_pip(monkeypatch, tmp_path: Path):
+    """uv が無いときは package = false で -e . が使えないので dependencies を pip に直接渡す。"""
+    _write_uv_project(tmp_path / "module" / "basalt")
+    monkeypatch.setattr("llm_launcher.installer.find_uv", lambda: "")
+    got = _plan(monkeypatch, tmp_path)
+    install = next(s for s in got["steps"] if s["name"] == "install")
+    assert install["argv"][1:4] == ["-m", "pip", "install"]
+    assert install["argv"][-2:] == ["numpy==2.5.3", "jinja2==3.1.6"]
+    assert "-e" not in install["argv"] and "-r" not in install["argv"]
+
+
+def test_plan_uses_ninja_for_fresh_build_dir(monkeypatch, tmp_path: Path):
+    """Ninja が在れば新規 build/ は -G Ninja (上流推奨)。既存 build/ は生成器を変えない。"""
+    mod = tmp_path / "module" / "basalt"
+    _write_uv_project(mod)
+    monkeypatch.setattr("llm_launcher.installer.find_uv", lambda: "/opt/uv/bin/uv")
+
+    def which(name):  # noqa: ANN001
+        return f"/usr/bin/{name}" if name in ("cmake", "ninja") else None
+
+    monkeypatch.setattr("llm_launcher.installer.find_nvcc", lambda: "/usr/local/cuda/bin/nvcc")
+
+    async def fake(self, job, spec, steps):  # noqa: ANN001
+        fake.steps = steps
+    monkeypatch.setattr(InstallManager, "_run_install", fake)
+    monkeypatch.setattr("llm_launcher.installer.shutil.which", which)
+    mgr = _manager(tmp_path)
+    asyncio.run(mgr.start_install("basalt"))
+    conf = next(s for s in fake.steps if s["name"] == "cmake")["argv"]
+    assert conf[:3] == ["cmake", "-G", "Ninja"]
+    # 既存 build/ (CMakeCache.txt あり) は -G を付けない
+    (mod / "build").mkdir()
+    (mod / "build" / "CMakeCache.txt").write_text("", encoding="utf-8")
+    mgr2 = InstallManager(tmp_path, JsonStore(tmp_path / "data" / "installs2.json", []))
+    asyncio.run(mgr2.start_install("basalt"))
+    conf2 = next(s for s in fake.steps if s["name"] == "cmake")["argv"]
+    assert "-G" not in conf2
 
 
 def test_plan_without_clone_starts_with_git_clone(monkeypatch, tmp_path: Path):
@@ -517,13 +589,27 @@ def test_legacy_parallel_key_maps_to_max_running():
 
 
 def test_kv_pool_is_never_written_to_generated_config():
-    """--kv-pool off はHy4-flash / DeepSeek-V4.1-Flash が起動時に拒否し、1 スロットでも
-    拒否される (--kv-pool off takes --max-running 2 or more)。生成 JSON が false を書いた
-    瞬間に「no model passed its checks」で起動不能になる (2026-12-07 実測) ため、
-    プロファイルに値が残っていても絶対に書かない。"""
-    for stale in (False, True, "0", "1", "on", ""):
+    """旧 --kv-pool off はHy4-flash / DeepSeek-V4.1-Flash が起動時に拒否し、1 スロットでも
+    拒否された (2026-12-07 実測)。v0.10 で --kv-pool は on|full|N の値フラグになり off は廃止。
+    旧形式 (真偽値・"0"/"1"・off) が残ったプロファイルからは絶対に書かず、既定の on も書かない。"""
+    for stale in (False, True, "0", "1", "on", "off", "", "true"):
         prof = {"values": {"model": "m.basalt", "kv_pool": stale}, "on": None}
         assert "kv-pool" not in backends.basalt_config_for(prof, root=Path("/r"))["models"][0]
+
+
+def test_kv_pool_v010_values_are_written():
+    """v0.10 の --kv-pool の値 (full / トークン数 N) は models[] に書く。不正値は保存時に止める。"""
+    for good in ("full", "300k", "1M", "300000"):
+        prof = {"values": {"model": "m.basalt", "kv_pool": good}, "on": None}
+        assert backends.basalt_config_for(prof, root=Path("/r"))["models"][0]["kv-pool"] == good
+    # 1 系列専用の家系 (Mistral 5 Nano / GLM-5.3-Flash) は --max-running も KV プールも持たない
+    prof = {"values": {"model": "models/Mistral-5-Nano-Preview-MXFP4.basalt", "kv_pool": "full",
+                       "max_running": "4"}, "on": None}
+    entry = backends.basalt_config_for(prof, root=Path("/r"))["models"][0]
+    assert "kv-pool" not in entry and "max-running" not in entry
+    argv = backends.render_argv(backends.BACKENDS["basalt"], prof, python="py",
+                                binary="/x/bin/basalt", root=Path("/r"))
+    assert "--max-running" not in argv and "--kv-pool" not in argv
 
 
 def test_gpu_auto_is_dropped_from_config():

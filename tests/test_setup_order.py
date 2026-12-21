@@ -274,8 +274,15 @@ def test_wizard_basalt_filters_kv_and_context_by_family():
     # 受け入れ値は clone の docs/models/index.md / adapter の検証と同じ集合
     assert 'hy4flash:   ["fp16", "fp8"]' in WIZARD_JS
     assert 'deepseek41: ["fp8", "fp16"]' in WIZARD_JS
-    assert 'qwen4exp:   ["fp16", "int8", "q4_0", "nvfp4", "k8v4", "k8v5"]' in WIZARD_JS
+    # v0.10: qwen4exp の q4_0 は廃止 (docs/models/index.md の --kv 行)
+    assert 'qwen4exp:   ["fp16", "int8", "nvfp4", "k8v4", "k8v5"]' in WIZARD_JS
     assert 'inkling2:   ["fp16", "fp8", "int8", "nvfp4"]' in WIZARD_JS
+    # v0.10 で増えた家系 (Mistral 5 Nano / Muse Glimmer 1.5)
+    assert 'mistral5:   ["fp8", "int8"]' in WIZARD_JS
+    assert 'museglimmer: ["fp16", "int8", "fp8", "nvfp4"]' in WIZARD_JS
+    # 1 系列専用の家系は --max-running を拒否するので並列の質問を出さない
+    assert 'const BS_SINGLE_SEQ = new Set(["glm5next", "mistral5"]);' in WIZARD_JS
+    assert "if (cfg.par && BS_SINGLE_SEQ.has(W.bsModel.family)) delete cfg.par;" in WIZARD_JS
     # 学習長を超えるコンテキスト選択肢は描画しない (超えは --rope-scaling yarn が要る)
     assert "const BS_CTX_MAX = { qwen35: 262144, gemma4: 262144 };" in WIZARD_JS
     assert "cfg.ctx.opts.filter(o => Number(o[0]) <= cap)" in WIZARD_JS
