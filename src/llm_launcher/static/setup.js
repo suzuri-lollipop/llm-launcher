@@ -1540,8 +1540,9 @@ function cfKvBytes(kv, model) {
   if (model && model.ernie) return 48 * 1024;
   const k = String(kv || "").toLowerCase();
   if (k === "fp8" || k === "int8" || k === "fp8_per_token_head") return 48 * 1024;
-  if (k === "q4_0") return 24 * 1024;
+  if (k === "q4_0" || k === "nvfp4" || k === "fp4") return 24 * 1024;
   if (k === "k8v4") return 36 * 1024;
+  if (k === "k8v5") return 44 * 1024;
   return 96 * 1024;   // bf16 / fp16 / auto / 不明 = 非圧縮 (保守的)
 }
 
@@ -1614,15 +1615,15 @@ const BS_CTX_MAX = { qwen35: 262144, gemma4: 262144 };
    など) は peer で 2 枚目が「would hold nothing」として落ちる (2026-12-07 実測:
    ウィザード既定の all+peer で Qwen4-35B-A3B が exit 1)。出典の無い家系 (glm52b) と
    家系不明は表に出さない = 単一カードのみ勧め、複数枚は明示選択に任せる。 */
-const BS_GPU_MODE = {   /* v0.10 docs/models/index.md の gpu-mode peer / split 行 */
-  qwen4exp:   { peer: 4, split: 8 },
+const BS_GPU_MODE = {   /* v0.11 docs/models/index.md / adapter gpu_modes() */
+  qwen4exp:   { peer: 4, split: 8, tensor: 2 },
   deepseek41: { peer: 5, split: false },
   hy4flash:   { peer: 4, split: false },
   qwen35:     { peer: 2, split: 8 },
   inkling2:   { peer: 2, split: 2 },
   ernie55:    { peer: 6, split: false },
   glm5next:   { peer: 2, split: false },
-  mistral5:   { peer: 6, split: false },
+  mistral5:   { peer: 6, split: false, tensor: 2 },
   museglimmer: { peer: false, split: 8 },
 };
 /* PLE (Engram / n-gram) テーブルの目安 GiB — --ple-io ram が確保する RAM 量として推奨に出す。
@@ -2405,6 +2406,10 @@ async function renderConfig() {
         cfg.ctx = { ...cfg.ctx, opts: fit,
           hint: cfg.ctx.hint + ` — このモデルの学習長は ${CF_TOK(String(cap))} まで (超える長さは --rope-scaling yarn が要り、エンジンが拒否します)` };
       }
+      if (W.bsModel.family === "museglimmer") {
+        cfg.ctx = { ...cfg.ctx,
+          hint: cfg.ctx.hint + " — Muse Glimmer 1.5 は 24GB 級 1 枚だと 1M が VRAM に収まらない場合があるため、1M を使うときは 2 枚 split を推奨します" };
+      }
     }
     /* 家系が受け入れる gpu-mode だけ出す (範囲外はエンジンが起動を拒否する —
        GLM-5.2B は split 拒否、Qwen4-35B-A3B は peer で 2 枚目が「would hold
@@ -2416,10 +2421,11 @@ async function renderConfig() {
       const gopts = [];
       if (gm.peer) gopts.push(["peer", `peer — メイン+補助 (最大${gm.peer}枚)`, ""]);
       if (gm.split) gopts.push(["split", `split — 層を分割 (最大${gm.split}枚)`, ""]);
+      if (gm.tensor) gopts.push(["tensor", `tensor — 全層を並列分割 (最大${gm.tensor}枚)`, ""]);
       cfg.tp = { ...cfg.tp,
                  gpuMode: { ...cfg.tp.gpuMode, opts: gopts,
                    hint: "2 枚以上の GPU を使うときの共有方式です (1 枚では使いません — エンジンが拒否)。"
-                       + "peer=メインが全層を実行+他カードが補助 / split=層を分割。"
+                       + "peer=メインが全層を実行+他カードが補助 / split=層を分割 / tensor=全層を 2 枚で並列分割。"
                        + `このモデル (${W.bsModel.family || "系統不明"}) の受け入れ: ${gopts.map(o => o[0]).join(" / ")}` } };
     }
   }
