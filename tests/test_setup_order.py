@@ -313,7 +313,9 @@ def test_wizard_basalt_gpu_mode_follows_the_family():
     家系不明は従来どおり両方式 (既定が単一カードなので明示選択になる)。"""
     assert "const BS_GPU_MODE = {" in WIZARD_JS
     assert "glm5next:   { peer: 2, split: false }," in WIZARD_JS
-    assert "qwen4exp:   { peer: 4, split: 8 }," in WIZARD_JS
+    assert "qwen4exp:   { peer: 4, split: 8, tensor: 2 }," in WIZARD_JS
+    assert "mistral5:   { peer: 6, split: false, tensor: 2 }," in WIZARD_JS
+    assert "museglimmer: { peer: false, split: 8 }," in WIZARD_JS
     assert "const gm = BS_GPU_MODE[W.bsModel.family] || { peer: 8, split: 8 };" in WIZARD_JS
     # 家系判定 (W.bsModel 代入) より後に gpuMode の出し分けがなければならない
     assert WIZARD_JS.index("W.bsModel = bsModelInfo(") < WIZARD_JS.index(

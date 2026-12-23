@@ -51,6 +51,10 @@ def test_table_is_generated_from_serve_config_argparse():
         assert table["--kv-pool"]["type"] == "str" and table["--kv-pool"]["default"] == "on"
         assert table["--pool-spread"]["type"] == "bool"
         assert table["--reasoning-effort"]["choices"][0] == "none"
+        # v0.11: --vision-cache-mib / --listen-fd / --log-colors
+        assert table["--vision-cache-mib"]["type"] == "int" and table["--vision-cache-mib"]["default"] == 1024
+        assert table["--listen-fd"]["type"] == "int"
+        assert table["--log-colors"]["choices"] == ["auto", "on", "off"]
 
 
 # ------------------------------------------------------------------ バックエンド定義
@@ -360,10 +364,21 @@ def test_generated_config_passes_basalt_own_parser(tmp_path: Path):
 
     prof = _profile(model="models/Q.basalt", gpu="0,1", host="0.0.0.0", port="8080",
                     max_running="4", kv="int8", max_context="32768", gpu_mode="peer",
-                    temperature="0.1")
+                    temperature="0.1", vision_cache_mib="2048")
     cfg = backends.basalt_config_for(prof, root=tmp_path)
+    assert cfg["models"][0]["vision-cache-mib"] == 2048
     r = load(cfg)
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+    # Muse Glimmer 1.5: 1M context + nvfp4 KV + 2GPU split
+    muse = _profile(model="models/Muse-Glimmer-1.5-30B-NVFP4.basalt", gpu="all",
+                    gpu_mode="split", host="0.0.0.0", port="8080", max_running="4",
+                    kv="nvfp4", max_context="1048576", vision="dynamic")
+    muse_cfg = backends.basalt_config_for(muse, root=tmp_path)
+    assert muse_cfg["models"][0]["max-context"] == 1048576
+    assert muse_cfg["models"][0]["kv"] == "nvfp4"
+    assert muse_cfg["models"][0]["gpu-mode"] == "split"
+    r_muse = load(muse_cfg)
+    assert r_muse.returncode == 0 and "ok" in r_muse.stdout, r_muse.stderr
     seed = INSTALL_SPECS["basalt"]["config_seed"]["doc"]
     r = load(seed)
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr

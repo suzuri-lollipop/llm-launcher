@@ -743,6 +743,9 @@ def build_basalt() -> dict[str, Any]:
           help="空 = リポジトリの pack/full/tokenizer (mock エンジン用。通常は触らない)"),
         F("--media-cache", "画像埋め込みの再利用 (vision dynamic)", default_on=False,
           help="--vision dynamic のとき、エンジンが対応していればメモリ上の画像埋め込みを再利用する"),
+        F("--vision-cache-mib", "画像/動画エンコードキャッシュ (MiB)", section="model", default_on=False,
+          ftype="int", placeholder="空=1024 (0=無効)",
+          help="エンコード済み画像・動画のサーバー側キャッシュ上限 (MiB、v0.11+)。0 で保持無効。設定 JSON の models にはいる"),
         # コンテキスト長 / KV 形式はモデル項目 (basalt_config.json の models[] に入る)。
         # section 省略だと既定の model に暗黙で入るため明示する
         F("--max-context", "コンテキスト長 (トークン)", section="model", placeholder="空=モデル既定 (8192)",
@@ -789,7 +792,7 @@ def build_basalt() -> dict[str, Any]:
         F("--gpu-mode", "複数 GPU の共有方式", section="parallel", ftype="select",
           choices=["peer", "split", "tensor", "pool"],
           help="2 枚以上を gpu で指すとき必須: peer=メインが全層を実行+他カードが補助 / split=層を分割 / "
-               "tensor=テンソル分割 (現行モデルは未実装が多い) / pool=サーバーが GPU ごとに 1 レプリカを起動して"
+               "tensor=全層を 2 枚で並列分割 (Qwen4-35B-A3B / Mistral 5 Nano・v0.11+) / pool=サーバーが GPU ごとに 1 レプリカを起動して"
                "リクエストを振り分ける (v0.10+)。家系ごとの受け入れは docs/models/index.md。1 枚のときは書けない"),
         F("--max-running", "並列スロット数 (1-64)", section="parallel", ftype="int", placeholder="空=1 (上流既定)",
           help="同時実行リクエスト数の上限 (1..64。超過は到着順に待機)。KV は全員で共有プールから配られる — "
@@ -997,7 +1000,7 @@ DEFAULT_OFF_KEYS: dict[str, set[str]] = {
     "basalt": {"config", "alias", "gpu", "gpu_mode", "tokenizer", "max_running", "idle_unload",
                "idle_sleep", "min_free_vram_mib", "max_payload_mib", "allowed_host",
                "cors_origin", "image_url_host", "image_dir", "script",
-               "max_context", "kv", "ple_io", "kv_pool"},
+               "max_context", "kv", "ple_io", "kv_pool", "vision_cache_mib"},
     # llm-server: エンジン既定値に任せる任意項目は既定 OFF (--backend は既定 ON で cuda/cpu を明示)
     "llm-server": {"tokenizer", "mmproj", "chat_template", "device", "kv", "kv_blocks", "block_size",
                    "context_len", "max_seqs", "max_batched_tokens", "max_prefill_tokens",
@@ -1606,7 +1609,7 @@ _BASALT_SERVER_KEYS = frozenset({
 _BASALT_MODEL_KEYS = frozenset({
     "alias", "gpu", "gpu_mode", "vision", "max_running", "idle_sleep",
     "idle_unload", "min_free_vram_mib", "fit_max_tokens", "max_context", "kv",
-    "temperature", "kv_pool", "media_cache",
+    "temperature", "kv_pool", "media_cache", "vision_cache_mib",
 })
 # 1 系列専用の家系 (docs/models/index.md「Parallel slots: no: one sequence」)。エンジンが
 # --max-running を持たず起動を拒否するので、生成 JSON に max-running / kv-pool を書かない。
@@ -1618,7 +1621,7 @@ _BASALT_KV_POOL_RE = re.compile(r"^(on|full|[1-9][0-9]{0,11}[kKM]?)$")   # serve
 # --stall-seconds はサーバー CLI に無い純エンジンフラグなので engine に焼く)。
 _BASALT_ENGINE_KEYS = frozenset({"ple_io", "stall_seconds"})
 _BASALT_INT_KEYS = frozenset({"max_running", "min_free_vram_mib", "max_payload_mib",
-                              "max_context", "stall_seconds"})
+                              "max_context", "stall_seconds", "vision_cache_mib"})
 _BASALT_FLOAT_KEYS = frozenset({"idle_unload", "idle_sleep", "temperature", "thinking_temperature"})
 _BASALT_LIST_KEYS = frozenset({"allowed_host", "cors_origin", "image_url_host", "image_dir"})
 _BASALT_PATH_KEYS = frozenset({"model", "tokenizer", "image_dir"})

@@ -208,6 +208,23 @@
   "help": "start the API unloaded; load on first request; a sidecar image encoder is dropped, --vision dynamic stays",
   "type": "bool"
  },
+ "--listen-fd": {
+  "aliases": [],
+  "help": "serve the client APIs on the listening TCP socket open on descriptor FD (Linux; systemd socket activation passes 3) instead of binding --host and --port. --web-port still binds its own port",
+  "metavar": "FD",
+  "type": "int"
+ },
+ "--log-colors": {
+  "aliases": [],
+  "choices": [
+   "auto",
+   "on",
+   "off"
+  ],
+  "help": "console log colors: auto (terminal only), on (always), or off (never); overrides BASALT_LOG_COLORS (default auto)",
+  "metavar": "MODE",
+  "type": "str"
+ },
  "--max-loaded-models": {
   "aliases": [],
   "default": 1,
@@ -487,6 +504,14 @@
   "metavar": "MODE|GPU",
   "scope": "entry",
   "type": "str"
+ },
+ "--vision-cache-mib": {
+  "aliases": [],
+  "default": 1024,
+  "help": "server cache for encoded images and videos in MiB per vision encoder (default 1024, 0 disables retention)",
+  "metavar": "MIB",
+  "scope": "entry",
+  "type": "int"
  },
  "--vision-exe": {
   "aliases": [],

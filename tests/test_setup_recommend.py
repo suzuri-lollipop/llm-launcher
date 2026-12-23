@@ -703,3 +703,30 @@ def test_llm_server_kv_recommendation_uses_int8_for_long_context_or_tight_vram()
     assert got["pro6000_262k"]["rec"]["kv"] == "int8"
     assert got["pro6000_32k"]["rec"]["kv"] == "auto"
     assert got["pro4000_32k"]["rec"]["kv"] == "int8"
+
+
+def test_basalt_nvfp4_and_k8v5_kv_bytes_and_muse_1m_recommendation():
+    """nvfp4 / fp4 は 4-bit (24 KiB/tok)、k8v5 は 44 KiB/tok で予算計算する。
+    Muse Glimmer 1.5 で nvfp4 を選んだとき、実機 24GB 1 枚 (24467 MiB) では 512K 推奨、
+    2 枚 split (48GB) や 32GB カードでは 1M (1048576) が推奨される。"""
+    muse = {"family": "museglimmer", "kv": ["fp16", "int8", "fp8", "nvfp4"],
+            "ctxMax": 1048576, "pleGiB": 0, "known": True}
+    hw2 = _hw([{"index": "0", "name": "RTX PRO 4000", "mem_total_mib": 24467, "compute_cap": "12.0"},
+               {"index": "1", "name": "RTX PRO 4000", "mem_total_mib": 24467, "compute_cap": "12.0"}])
+    got = _run([
+        {"kind": "kvbytes", "name": "nvfp4", "kv": "nvfp4", "model": muse},
+        {"kind": "kvbytes", "name": "fp4", "kv": "fp4"},
+        {"kind": "kvbytes", "name": "k8v5", "kv": "k8v5"},
+        {"kind": "rec", "name": "muse_1gpu", "backend": "basalt", "sys": hw2,
+         "sel": _sel(ctx="1048576", kv="nvfp4", par="4", gpu="0"), "engine": None, "model": muse},
+        {"kind": "rec", "name": "muse_2gpu", "backend": "basalt", "sys": hw2,
+         "sel": _sel(ctx="1048576", kv="nvfp4", par="4", gpu="all"), "engine": None, "model": muse},
+        {"kind": "rec", "name": "muse_5090", "backend": "basalt", "sys": _hw([_gpu(32, cc=12.0)]),
+         "sel": _sel(ctx="1048576", kv="nvfp4", par="4", gpu="0"), "engine": None, "model": muse},
+    ])
+    assert got["nvfp4"]["bytes"] == 24 * 1024
+    assert got["fp4"]["bytes"] == 24 * 1024
+    assert got["k8v5"]["bytes"] == 44 * 1024
+    assert got["muse_1gpu"]["rec"]["ctx"] == "524288"
+    assert got["muse_2gpu"]["rec"]["ctx"] == "1048576"
+    assert got["muse_5090"]["rec"]["ctx"] == "1048576"
